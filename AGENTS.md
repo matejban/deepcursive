@@ -48,6 +48,8 @@ pitaj claude --pisi "zadatak"    # smije mijenjati datoteke
 ## Dizajn i review (EGM)
 Instaliran je plugin Elephant-Goldfish Model (Claude oba računa i `agy`). Njegove skillove (`/egm:egm-brainstorm`, `/egm:egm-draft`, `/egm:egm-review`, `/egm:egm-review-loop`, `/egm:egm-drift-report`…) pokreće samo Matej. Ti ih ne možeš sam pozvati, ali ih predloži kad imaju smisla: prije većeg modula (brainstorm → draft → review) i za review dokumenata. Dizajn dokumenti modula idu u `docs/designs/` u repou.
 
+**Obavezno:** prije svake veće odluke (arhitektura, eval, format podataka, API) i prije pokretanja dugog treninga stani i predloži Mateju `/egm:egm-review <dokument odluke>`, uz popis datoteka koje treba dati kao kontekst. **Ne pokreći dugi trening dok review nije riješen** (`/egm:egm-resolve`). Dok čekaš, smiješ raditi na stvarima koje ne ovise o toj odluci (npr. brzi PoC, priprema podataka). Ishod reviewa zapiši u bilješku odluke (odjeljak "Review").
+
 ## Kontinuirano poboljšavanje (/goal)
 Matej može postaviti cilj ugrađenom naredbom `/goal <uvjet>`. Nakon svakog koraka zaseban provjeravač ocjenjuje je li uvjet ispunjen, a ti nastavljaš raditi dok ne bude. Uvjet se uvijek veže uz evaluaciju, npr.:
 
