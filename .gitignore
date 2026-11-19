@@ -1,0 +1,24 @@
+# Data (never commit: personal notes, large datasets)
+data/
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+*.egg-info/
+.pytest_cache/
+dist/
+build/
+
+# Models / outputs
+*.pt
+*.ckpt
+*.safetensors
+outputs/
+runs/
+
+# macOS
+.DS_Store
+
+# Local Claude settings
+.claude/settings.local.json
