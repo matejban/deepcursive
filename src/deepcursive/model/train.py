@@ -1,0 +1,344 @@
+"""Training loop for the formula model: resumable, time-boxed, self-reporting.
+
+The same function runs locally (MPS, under nohup) and on Colab (CUDA, with
+the run directory on Google Drive). A run can be stopped at any time and
+continued with the same command: everything needed is in ``last.pt``.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+import time
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+
+import numpy as np
+import torch
+
+from . import progress
+from .data import HUMAN, BatchSampler, TokenSet, collate, load_meta
+from .inkcode import InkCodec
+from .latex_tokens import LatexVocab
+from .net import InkTransformer, ModelConfig, preset
+
+
+@dataclass
+class TrainConfig:
+    prepared_dir: str
+    run_dir: str
+    run_name: str = "run"
+    preset: str = "s"
+    dropout: float = 0.1
+    use_synthetic: bool = True
+    synthetic_fraction: float | None = 0.4  # share of synthetic samples per epoch
+    max_tokens: int = 16384  # padded ink tokens per batch
+    max_batch: int = 256
+    lr: float = 4e-4
+    min_lr_ratio: float = 0.05
+    warmup_steps: int = 1000
+    total_steps: int = 60000
+    weight_decay: float = 0.05
+    grad_clip: float = 1.0
+    eval_every: int = 1000
+    checkpoint_every: int = 500
+    checkpoint_minutes: float = 10.0
+    val_samples: int = 2000
+    max_hours: float | None = None  # stop cleanly after this long (Colab blocks)
+    device: str = "auto"
+    amp: str = "auto"  # auto | on | off
+    seed: int = 0
+    sample_temperature: float = 0.7
+    notify: bool = False
+    notes_path: str | None = None  # Markdown note mirrored after each evaluation
+    notes_attachments: str | None = None
+    preview_formulas: list[str] = field(default_factory=lambda: list(progress.PREVIEW_FORMULAS))
+
+
+def pick_device(name: str = "auto") -> torch.device:
+    if name != "auto":
+        return torch.device(name)
+    if torch.cuda.is_available():
+        return torch.device("cuda")
+    if torch.backends.mps.is_available():
+        return torch.device("mps")
+    return torch.device("cpu")
+
+
+def lr_at(step: int, config: TrainConfig) -> float:
+    if step < config.warmup_steps:
+        return config.lr * (step + 1) / config.warmup_steps
+    span = max(1, config.total_steps - config.warmup_steps)
+    t = min(1.0, (step - config.warmup_steps) / span)
+    floor = config.lr * config.min_lr_ratio
+    return floor + 0.5 * (config.lr - floor) * (1 + math.cos(math.pi * t))
+
+
+def _atomic_save(obj: dict, path: Path) -> None:
+    tmp = path.with_name(path.name + ".tmp")
+    torch.save(obj, tmp)
+    os.replace(tmp, path)
+
+
+def _to_device(batch: dict[str, np.ndarray], device: torch.device) -> dict[str, torch.Tensor]:
+    return {key: torch.from_numpy(value).to(device) for key, value in batch.items()}
+
+
+def load_checkpoint_model(path: Path, device: torch.device | str = "cpu") -> tuple[InkTransformer, InkCodec, LatexVocab, dict]:
+    """Build a model from a checkpoint (``last.pt`` or ``best.pt``) for inference."""
+    checkpoint = torch.load(path, map_location="cpu", weights_only=False)
+    codec = InkCodec.from_config(checkpoint["codec"])
+    vocab = LatexVocab(checkpoint["latex_vocab"])
+    model = InkTransformer(ModelConfig(**checkpoint["model_config"]), codec)
+    model.load_state_dict(checkpoint["model"])
+    model.to(device).eval()
+    return model, codec, vocab, checkpoint
+
+
+@torch.no_grad()
+def sample_formulas(
+    model: InkTransformer,
+    codec: InkCodec,
+    vocab: LatexVocab,
+    labels: list[str],
+    seed: int = 0,
+    temperature: float = 0.7,
+    top_p: float = 0.95,
+    max_len: int = 1024,
+) -> list[list[np.ndarray]]:
+    """Generate ink (model units) for each LaTeX label, human style."""
+    device = next(model.parameters()).device
+    rows = [vocab.encode(label) for label in labels]
+    width = max(len(row) for row in rows)
+    latex = torch.zeros(len(rows), width, dtype=torch.long)
+    for i, row in enumerate(rows):
+        latex[i, : len(row)] = torch.tensor(row)
+    generator = torch.Generator().manual_seed(seed)
+    tokens = model.generate(
+        latex.to(device), max_len=max_len, temperature=temperature, top_p=top_p, generator=generator
+    )
+    return [codec.decode(row) for row in tokens]
+
+
+@torch.no_grad()
+def validation_loss(model: InkTransformer, data: TokenSet, indices: np.ndarray, device, autocast, max_tokens: int) -> float:
+    model.eval()
+    order = indices[np.argsort(data.ink_lengths()[indices], kind="stable")]
+    total, count, start = 0.0, 0, 0
+    while start < len(order):
+        end = start
+        while end < len(order) and (end - start + 1) * data.ink_len(order[end]) <= max_tokens:
+            end += 1
+        end = max(end, start + 1)
+        batch = _to_device(collate([data.get(i) for i in order[start:end]]), device)
+        n = int((batch["ink"][:, 1:] != 0).sum())
+        with autocast():
+            loss = model.loss(batch["latex"], batch["source"], batch["ink"])
+        total += float(loss) * n
+        count += n
+        start = end
+    model.train()
+    return total / max(count, 1)
+
+
+def train(config: TrainConfig, log=print) -> dict:
+    """Run (or continue) training. Returns a small summary dict."""
+    run_dir = Path(config.run_dir)
+    (run_dir / "progress").mkdir(parents=True, exist_ok=True)
+    prepared = Path(config.prepared_dir)
+    codec, vocab, _ = load_meta(prepared)
+    device = pick_device(config.device)
+
+    splits = ("train", "symbols", "synthetic") if config.use_synthetic else ("train", "symbols")
+    data = TokenSet.load(prepared, splits)
+    valid = TokenSet.load(prepared, ("valid",))
+    rng = np.random.default_rng(config.seed)
+    val_indices = rng.choice(len(valid), size=min(config.val_samples, len(valid)), replace=False)
+    sampler = BatchSampler(
+        data,
+        max_tokens=config.max_tokens,
+        max_batch=config.max_batch,
+        seed=config.seed,
+        synthetic_fraction=config.synthetic_fraction if config.use_synthetic else None,
+    )
+
+    model_config = preset(config.preset, codec.vocab_size, len(vocab), dropout=config.dropout)
+    torch.manual_seed(config.seed)
+    model = InkTransformer(model_config, codec).to(device)
+    decay = [p for p in model.parameters() if p.dim() >= 2]
+    no_decay = [p for p in model.parameters() if p.dim() < 2]
+    optimizer = torch.optim.AdamW(
+        [{"params": decay, "weight_decay": config.weight_decay}, {"params": no_decay, "weight_decay": 0.0}],
+        lr=config.lr,
+        betas=(0.9, 0.98),
+    )
+    use_amp = config.amp == "on" or (config.amp == "auto" and device.type == "cuda")
+    scaler = torch.amp.GradScaler(device.type, enabled=use_amp and device.type == "cuda")
+
+    def autocast():
+        return torch.autocast(device_type=device.type, dtype=torch.float16, enabled=use_amp)
+
+    state = {"step": 0, "epoch": 0, "batch_in_epoch": 0, "best_val_loss": None, "hours": 0.0}
+    last_path = run_dir / "last.pt"
+    if last_path.exists():
+        checkpoint = torch.load(last_path, map_location="cpu", weights_only=False)
+        model.load_state_dict(checkpoint["model"])
+        optimizer.load_state_dict(checkpoint["optimizer"])
+        if checkpoint.get("scaler") and scaler.is_enabled():
+            scaler.load_state_dict(checkpoint["scaler"])
+        state.update(checkpoint["state"])
+        log(f"resumed from step {state['step']} ({state['hours']:.2f} h so far)")
+    else:
+        (run_dir / "config.json").write_text(json.dumps(asdict(config), indent=2), encoding="utf-8")
+        log(
+            f"new run: preset {config.preset}, {model.num_parameters() / 1e6:.1f}M parameters, device {device}, "
+            f"amp {use_amp}, {len(data)} training inks"
+        )
+
+    def checkpoint_payload() -> dict:
+        return {
+            "model": model.state_dict(),
+            "model_config": model_config.to_dict(),
+            "codec": codec.to_config(),
+            "latex_vocab": vocab.tokens,
+            "train_config": asdict(config),
+            "state": dict(state),
+        }
+
+    def save_last() -> None:
+        payload = checkpoint_payload()
+        payload["optimizer"] = optimizer.state_dict()
+        payload["scaler"] = scaler.state_dict() if scaler.is_enabled() else None
+        _atomic_save(payload, last_path)
+
+    def mirror() -> None:
+        if config.notes_path and config.notes_attachments:
+            try:
+                progress.mirror_to_notes(
+                    run_dir, Path(config.notes_path), Path(config.notes_attachments), config.run_name
+                )
+            except OSError as error:  # the notes folder is a nicety, never fatal
+                log(f"could not mirror progress to notes: {error}")
+
+    def announce(message: str) -> None:
+        log(message)
+        if config.notify:
+            progress.notify(f"DeepCursive: {config.run_name}", message)
+
+    def evaluate(train_loss: float | None, tokens_per_s: float | None) -> None:
+        val = validation_loss(model, valid, val_indices, device, autocast, config.max_tokens)
+        improved = state["best_val_loss"] is None or val < state["best_val_loss"]
+        if improved:
+            state["best_val_loss"] = val
+            _atomic_save(checkpoint_payload(), run_dir / "best.pt")
+        inks = sample_formulas(
+            model, codec, vocab, config.preview_formulas, seed=config.seed, temperature=config.sample_temperature
+        )
+        title = f"{config.run_name} · step {state['step']} · {state['hours']:.1f} h · val loss {val:.3f}"
+        progress.preview_sheet(config.preview_formulas, inks, title=title).save(
+            run_dir / "progress" / f"step_{state['step']:06d}.png"
+        )
+        progress.append_metrics(
+            run_dir,
+            {
+                "step": state["step"],
+                "epoch": state["epoch"],
+                "hours": round(state["hours"], 4),
+                "train_loss": train_loss,
+                "val_loss": val,
+                "best_val_loss": state["best_val_loss"],
+                "tokens_per_s": tokens_per_s,
+                "lr": lr_at(state["step"], config),
+            },
+        )
+        mirror()
+        log(
+            f"eval step {state['step']}: val {val:.4f}"
+            + (f", train {train_loss:.4f}" if train_loss is not None else "")
+            + (" (best)" if improved else "")
+        )
+
+    started = time.monotonic()
+    hours_before = state["hours"]
+    last_checkpoint = time.monotonic()
+    milestones = {int(config.total_steps * f) for f in (0.1, 0.25, 0.5, 0.75)}
+    if state["step"] == 0:
+        announce(f"trening krenuo ({config.preset}, {device.type})")
+    stop_reason = "finished"
+    model.train()
+    losses: list[float] = []
+    tokens_seen, window_started = 0, time.monotonic()
+
+    try:
+        while state["step"] < config.total_steps:
+            batches = sampler.epoch_batches(state["epoch"])
+            while state["batch_in_epoch"] < len(batches) and state["step"] < config.total_steps:
+                indices = batches[state["batch_in_epoch"]]
+                batch = _to_device(collate([data.get(i) for i in indices]), device)
+                for group in optimizer.param_groups:
+                    group["lr"] = lr_at(state["step"], config)
+                optimizer.zero_grad(set_to_none=True)
+                with autocast():
+                    loss = model.loss(batch["latex"], batch["source"], batch["ink"])
+                scaler.scale(loss).backward()
+                scaler.unscale_(optimizer)
+                torch.nn.utils.clip_grad_norm_(model.parameters(), config.grad_clip)
+                scaler.step(optimizer)
+                scaler.update()
+
+                state["step"] += 1
+                state["batch_in_epoch"] += 1
+                state["hours"] = hours_before + (time.monotonic() - started) / 3600
+                tokens_seen += int((batch["ink"] != 0).sum())
+                if state["step"] % 20 == 0:
+                    losses.append(float(loss))
+                    if not math.isfinite(losses[-1]):
+                        raise FloatingPointError(f"loss became {losses[-1]} at step {state['step']}")
+                if state["step"] % 200 == 0:
+                    rate = tokens_seen / (time.monotonic() - window_started)
+                    log(
+                        f"step {state['step']}/{config.total_steps} loss {np.mean(losses[-10:]):.4f} "
+                        f"{rate / 1e3:.1f}k tok/s {state['hours']:.2f} h"
+                    )
+
+                if state["step"] % config.eval_every == 0 or state["step"] == config.total_steps:
+                    rate = tokens_seen / (time.monotonic() - window_started)
+                    evaluate(float(np.mean(losses[-50:])) if losses else None, rate)
+                    tokens_seen, window_started = 0, time.monotonic()
+                    save_last()
+                    last_checkpoint = time.monotonic()
+                    if state["step"] == config.eval_every:
+                        announce(f"prva evaluacija: val gubitak {state['best_val_loss']:.3f}")
+                elif (
+                    state["step"] % config.checkpoint_every == 0
+                    or time.monotonic() - last_checkpoint > config.checkpoint_minutes * 60
+                ):
+                    save_last()
+                    last_checkpoint = time.monotonic()
+                if state["step"] in milestones:
+                    announce(
+                        f"{100 * state['step'] // config.total_steps} % gotovo, {state['hours']:.1f} h, "
+                        f"val gubitak {state['best_val_loss'] if state['best_val_loss'] is not None else float('nan'):.3f}"
+                    )
+                if config.max_hours is not None and (time.monotonic() - started) / 3600 >= config.max_hours:
+                    stop_reason = "time limit"
+                    break
+            if stop_reason != "finished":
+                break
+            if state["batch_in_epoch"] >= len(batches):
+                state["epoch"] += 1
+                state["batch_in_epoch"] = 0
+    except KeyboardInterrupt:
+        stop_reason = "interrupted"
+    except Exception as error:
+        save_last()
+        announce(f"trening pao na koraku {state['step']}: {error}")
+        raise
+
+    save_last()
+    if stop_reason == "finished":
+        announce(f"trening gotov: {state['step']} koraka, {state['hours']:.1f} h, najbolji val {state['best_val_loss']:.3f}")
+    else:
+        announce(f"trening zaustavljen ({stop_reason}) na koraku {state['step']}, {state['hours']:.1f} h; nastavlja se istom naredbom")
+    return {"stop_reason": stop_reason, **state}
