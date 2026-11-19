@@ -1,0 +1,322 @@
+"""Formula engine: matplotlib mathtext layout + handwritten symbols.
+
+mathtext (fontset ``dejavusans``) turns LaTeX into positioned font glyphs and
+rule rectangles. Every glyph is then replaced by a handwritten symbol from the
+bank, scaled to the box of the glyph; rules (fraction bars, overlines) become
+slightly wobbly hand-drawn lines and the radical sign is drawn in one stroke
+together with its overline.
+
+The engine also accepts the *normalized* LaTeX of MathWriting labels as far as
+mathtext can lay it out (``\\le``, ``\\ne``, ``\\lt``, ``\\limits``... are
+translated). Anything mathtext cannot parse (matrices, ``\\underbrace``,
+multi-line formulas) raises :class:`UnsupportedFormula`.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from functools import lru_cache
+
+import matplotlib
+import numpy as np
+from matplotlib.font_manager import FontProperties
+from matplotlib.mathtext import MathTextParser
+
+from .. import handdrawn
+from ..glyphs import GlyphWriter, Jitter, glyph_metrics
+from ..ink import FormulaInk, Stroke
+from ..symbols import SymbolBank, default_bank
+from .base import UnsupportedFormula
+
+# mathtext is laid out at this size and divided back to em units; a large
+# value keeps mathtext's rounding of the box height negligible.
+_LAYOUT_SIZE = 1000.0
+
+_RADICAL = 0x221A
+
+# Control words mathtext does not know -> equivalent it does.
+_ALIASES: dict[str, str] = {
+    "le": r"\leq",
+    "ge": r"\geq",
+    "ne": r"\neq",
+    "lt": "<",
+    "gt": ">",
+    "iff": r"\Leftrightarrow",
+    "implies": r"\Rightarrow",
+    "impliedby": r"\Leftarrow",
+    "land": r"\wedge",
+    "lor": r"\vee",
+    "lnot": r"\neg",
+    "gets": r"\leftarrow",
+    "tfrac": r"\frac",
+    "cfrac": r"\dfrac",
+    "stackrel": r"\overset",
+    "lvert": "|",
+    "rvert": "|",
+    "lVert": r"\|",
+    "rVert": r"\|",
+    "mbox": r"\text",
+    "textrm": r"\text",
+    "textnormal": r"\text",
+    "textbf": r"\mathbf",
+    "textit": r"\mathit",
+    "bm": r"\boldsymbol",
+    "dotsc": r"\ldots",
+    "dotsb": r"\cdots",
+    "dotsm": r"\cdots",
+    "square": r"\boxdot",
+    "mathds": r"\mathbb",
+    "R": r"\mathbb{R}",
+    "N": r"\mathbb{N}",
+    "Z": r"\mathbb{Z}",
+    "Q": r"\mathbb{Q}",
+    "C": r"\mathbb{C}",
+}
+
+# Control words that only tune TeX's layout: dropped.
+_DROPPED = frozenset(
+    "limits nolimits displaystyle textstyle scriptstyle scriptscriptstyle "
+    "big Big bigg Bigg bigl bigr bigm Bigl Bigr Bigm biggl biggr biggm Biggl Biggr Biggm "
+    "nonumber notag middle".split()
+)
+
+# Control words taking one braced argument that is dropped with them.
+_DROPPED_WITH_ARG = ("label", "tag")
+
+# Constructs that need a layout mathtext does not have.
+_UNSUPPORTED = re.compile(r"\\(begin|end|hline|cline|multicolumn|underbrace|overbrace|over|choose|atop)\b")
+
+_CONTROL_WORD = re.compile(r"\\([A-Za-z]+)\*?")
+
+
+def normalize_latex(latex: str, *, inline: bool = False) -> str:
+    """Translate (MathWriting-normalized) LaTeX to what mathtext accepts.
+
+    Raises :class:`UnsupportedFormula` for constructs known to be impossible.
+    """
+    text = latex.strip()
+    if not text:
+        raise UnsupportedFormula("empty formula")
+    match = _UNSUPPORTED.search(text)
+    if match:
+        raise UnsupportedFormula(f"unsupported construct \\{match.group(1)}")
+    if re.search(r"\\\\", text):
+        raise UnsupportedFormula("multi-line formula")
+    if re.search(r"(?<!\\)&", text):
+        raise UnsupportedFormula("alignment tab outside of a supported environment")
+    if re.search(r"(?<!\\)\$", text):
+        raise UnsupportedFormula("stray $")
+    for name in _DROPPED_WITH_ARG:
+        text = re.sub(r"\\%s\*?\s*\{[^{}]*\}" % name, "", text)
+    text = text.replace(r"\not\in", r"\notin").replace(r"\not=", r"\neq")
+    text = text.replace(r"\&", r"\text{&}")
+
+    def replace(match: re.Match) -> str:
+        name = match.group(1)
+        if name in _DROPPED:
+            return " "
+        if name == "frac" and not inline:
+            return r"\dfrac"  # people write fractions full size
+        if name in _ALIASES:
+            alias = _ALIASES[name]
+            # Keep a separator so that "\le x" does not become "\leqx".
+            return alias + " " if alias[-1].isalpha() else alias
+        return match.group(0).rstrip("*") if name == "operatorname" else match.group(0)
+
+    text = _CONTROL_WORD.sub(replace, text)
+    if not text.strip():
+        raise UnsupportedFormula("empty formula")
+    return text
+
+
+@dataclass(frozen=True)
+class LaidGlyph:
+    """A font glyph of the layout. ``(x, y)`` is its origin; em units, y down."""
+
+    codepoint: int
+    font_path: str
+    fontsize: float  # em (1.0 = base size, 0.7 = first script level...)
+    x: float
+    y: float
+
+    def box(self) -> tuple[float, float, float, float] | None:
+        """Ink box ``(xmin, ymin, xmax, ymax)`` of the font glyph, y down."""
+        m = glyph_metrics(self.font_path, self.codepoint)
+        if m is None:
+            return None
+        return (
+            self.x + m.xmin * self.fontsize,
+            self.y - m.ymax * self.fontsize,
+            self.x + m.xmax * self.fontsize,
+            self.y - m.ymin * self.fontsize,
+        )
+
+
+@dataclass(frozen=True)
+class FormulaLayout:
+    """mathtext layout in em units, origin at the left end of the baseline."""
+
+    glyphs: tuple[LaidGlyph, ...]
+    rules: tuple[tuple[float, float, float, float], ...]  # xmin, ymin, xmax, ymax
+    width: float
+    height: float  # above the baseline
+    depth: float  # below the baseline
+
+
+_PARSER: MathTextParser | None = None
+
+
+@lru_cache(maxsize=2048)
+def _layout_cached(prepared: str) -> FormulaLayout:
+    global _PARSER
+    if _PARSER is None:
+        _PARSER = MathTextParser("path")
+    prop = FontProperties(size=_LAYOUT_SIZE, math_fontfamily="dejavusans")
+    with matplotlib.rc_context({"mathtext.default": "it", "mathtext.fallback": "cm"}):
+        parsed = _PARSER.parse(f"${prepared}$", dpi=72, prop=prop)
+    k = 1.0 / _LAYOUT_SIZE
+    glyphs = []
+    for item in parsed.glyphs:
+        # (font, fontsize, codepoint, [glyph index,] x, y); y is up from the baseline.
+        font, fontsize, codepoint = item[0], item[1], item[2]
+        ox, oy = item[-2], item[-1]
+        glyphs.append(
+            LaidGlyph(int(codepoint), str(font.fname), float(fontsize) * k, float(ox) * k, -float(oy) * k)
+        )
+    rules = []
+    for x, y, w, h in parsed.rects:
+        rules.append((float(x) * k, -float(y + h) * k, float(x + w) * k, -float(y) * k))
+    depth = float(parsed.depth) * k
+    return FormulaLayout(
+        glyphs=tuple(glyphs),
+        rules=tuple(rules),
+        width=float(parsed.width) * k,
+        height=float(parsed.height) * k - depth,
+        depth=depth,
+    )
+
+
+def layout_formula(latex: str, *, inline: bool = False) -> FormulaLayout:
+    """Lay out LaTeX with mathtext. Raises :class:`UnsupportedFormula`."""
+    prepared = normalize_latex(latex, inline=inline)
+    try:
+        layout = _layout_cached(prepared)
+    except UnsupportedFormula:
+        raise
+    except Exception as exc:  # mathtext raises ValueError with a pyparsing message
+        reason = str(exc).strip().splitlines()
+        raise UnsupportedFormula(reason[-1] if reason else type(exc).__name__) from None
+    if not layout.glyphs and not layout.rules:
+        raise UnsupportedFormula("formula has no visible content")
+    return layout
+
+
+class MathtextEngine:
+    """``FormulaEngine`` that needs no training: layout + symbol bank.
+
+    ``MathtextEngine()`` loads the generic bank built from MathWriting on first
+    use. ``style_seed`` selects the "hand" (which variants of each symbol are
+    used); the ``rng`` given to :meth:`render` drives everything else.
+    """
+
+    name = "mathtext"
+    #: ``render`` accepts ``inline=True`` (text-style fractions).
+    supports_inline = True
+
+    def __init__(
+        self,
+        bank: SymbolBank | None = None,
+        *,
+        style_seed: int = 0,
+        pool_size: int | None = 2,
+        jitter: Jitter | None = None,
+        writer: GlyphWriter | None = None,
+    ):
+        self._bank = bank
+        self._style_seed = style_seed
+        self._pool_size = pool_size
+        self._jitter = jitter
+        self._writer = writer
+
+    @property
+    def writer(self) -> GlyphWriter:
+        if self._writer is None:
+            bank = self._bank if self._bank is not None else default_bank()
+            self._writer = GlyphWriter(
+                bank, style_seed=self._style_seed, pool_size=self._pool_size, jitter=self._jitter
+            )
+        return self._writer
+
+    def supports(self, latex: str, *, inline: bool = False) -> bool:
+        """Whether :meth:`render` can lay out ``latex`` (needs no symbol bank)."""
+        try:
+            layout_formula(latex, inline=inline)
+        except UnsupportedFormula:
+            return False
+        return True
+
+    def layout(self, latex: str, *, inline: bool = False) -> FormulaLayout:
+        return layout_formula(latex, inline=inline)
+
+    def render(self, latex: str, rng: np.random.Generator, *, inline: bool = False) -> FormulaInk:
+        layout = layout_formula(latex, inline=inline)
+        writer = self.writer
+        strokes: list[Stroke] = []
+        used_rules: set[int] = set()
+        for glyph in layout.glyphs:
+            if glyph.codepoint == _RADICAL:
+                strokes.append(self._radical(glyph, layout, used_rules, rng))
+                writer.coverage.record(_RADICAL, "procedural", "radical")
+                continue
+            if not writer.can_write(glyph.codepoint, glyph.font_path):
+                if chr(glyph.codepoint).isspace():
+                    continue
+                raise UnsupportedFormula(f"no way to write U+{glyph.codepoint:04X}")
+            placed = writer.write(glyph.codepoint, glyph.font_path, glyph.fontsize, glyph.x, glyph.y, rng)
+            strokes.extend(placed.strokes)
+        for i, (x0, y0, x1, y1) in enumerate(layout.rules):
+            if i in used_rules:
+                continue
+            if (x1 - x0) >= (y1 - y0):
+                y = 0.5 * (y0 + y1)
+                strokes.append(
+                    handdrawn.wobbly_line(
+                        (x0 + float(rng.normal(-0.005, 0.01)), y + float(rng.normal(0.0, 0.006))),
+                        (x1 + float(rng.normal(0.01, 0.012)), y + float(rng.normal(0.0, 0.006))),
+                        rng,
+                        wobble=0.01,
+                        max_wobble=0.018,
+                    )
+                )
+            else:
+                x = 0.5 * (x0 + x1)
+                strokes.append(handdrawn.wobbly_line((x, y0), (x, y1), rng, wobble=0.01, max_wobble=0.018))
+        return FormulaInk(strokes=strokes, width=layout.width, height=layout.height, depth=layout.depth)
+
+    @staticmethod
+    def _radical(
+        glyph: LaidGlyph, layout: FormulaLayout, used_rules: set[int], rng: np.random.Generator
+    ) -> Stroke:
+        """Radical sign and its overline (the rule that starts at its top right)."""
+        box = glyph.box()
+        if box is None:
+            box = (glyph.x, glyph.y - 0.8 * glyph.fontsize, glyph.x + 0.6 * glyph.fontsize, glyph.y)
+        left, top, right, bottom = box
+        tol = 0.12 * glyph.fontsize
+        best = None
+        for i, (x0, y0, x1, y1) in enumerate(layout.rules):
+            if i in used_rules or (x1 - x0) < (y1 - y0):
+                continue
+            # The overline starts where the radical ends and sits on top of it.
+            if abs(x0 - right) <= tol and abs(y1 - top) <= tol:
+                miss = abs(x0 - right) + abs(y1 - top)
+                if best is None or miss < best[0]:
+                    best = (miss, i)
+        end = None
+        if best is not None:
+            used_rules.add(best[1])
+            x0, y0, x1, y1 = layout.rules[best[1]]
+            top = 0.5 * (y0 + y1)
+            end = x1
+        return handdrawn.radical(left, right, top, bottom, end, rng, unit=glyph.fontsize)
