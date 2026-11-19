@@ -34,15 +34,8 @@ def remote_size(url: str) -> int:
         return int(response.headers["Content-Length"])
 
 
-def download(url: str, dest: Path) -> None:
-    total = remote_size(url)
-    done = dest.stat().st_size if dest.exists() else 0
-    if done == total:
-        print(f"already downloaded: {dest} ({total / 1e9:.2f} GB)")
-        return
-    if done > total:
-        dest.unlink()
-        done = 0
+def _fetch_from(url: str, dest: Path, done: int, total: int) -> int:
+    """Append bytes ``done..`` of ``url`` to ``dest``; return the new size."""
     request = urllib.request.Request(url, headers={"Range": f"bytes={done}-"})
     last_report = time.monotonic()
     with urllib.request.urlopen(request, timeout=60) as response, dest.open("ab") as out:
@@ -52,9 +45,25 @@ def download(url: str, dest: Path) -> None:
             if time.monotonic() - last_report > 15:
                 last_report = time.monotonic()
                 print(f"  {done / 1e9:.2f} / {total / 1e9:.2f} GB", flush=True)
-    if done != total:
-        raise SystemExit(f"incomplete download ({done} of {total} bytes); run again to resume")
-    print(f"downloaded: {dest}")
+    return done
+
+
+def download(url: str, dest: Path, max_attempts: int = 20) -> None:
+    total = remote_size(url)
+    for attempt in range(1, max_attempts + 1):
+        done = dest.stat().st_size if dest.exists() else 0
+        if done > total:
+            dest.unlink()
+            done = 0
+        if done == total:
+            print(f"downloaded: {dest} ({total / 1e9:.2f} GB)")
+            return
+        try:
+            _fetch_from(url, dest, done, total)
+        except (OSError, TimeoutError) as error:  # stalls and resets: resume
+            print(f"  attempt {attempt} interrupted ({error}); resuming", flush=True)
+            time.sleep(min(30, 2 * attempt))
+    raise SystemExit(f"download still incomplete after {max_attempts} attempts; run again to resume")
 
 
 def extract(archive: Path, target_root: Path) -> None:

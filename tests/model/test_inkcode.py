@@ -1,0 +1,103 @@
+import math
+
+import numpy as np
+import pytest
+
+from deepcursive.model.inkcode import BOS, EOS, InkCodec, normalize
+
+
+def _circle(cx, cy, r, n=60):
+    t = np.linspace(0, 2 * math.pi, n)
+    return np.stack([cx + r * np.cos(t), cy + r * np.sin(t)], axis=1)
+
+
+def _line(x0, y0, x1, y1, n=30):
+    return np.stack([np.linspace(x0, x1, n), np.linspace(y0, y1, n)], axis=1)
+
+
+def _distance_to_polyline(points, polyline):
+    a, b = polyline[:-1], polyline[1:]
+    ab = b - a
+    denom = np.maximum((ab**2).sum(1), 1e-12)
+    t = np.clip(((points[:, None, :] - a[None]) * ab[None]).sum(2) / denom[None], 0, 1)
+    proj = a[None] + t[..., None] * ab[None]
+    return np.linalg.norm(points[:, None, :] - proj, axis=2).min(1)
+
+
+INK = [_circle(0.5, 0.0, 0.5), _line(1.5, -0.6, 1.5, 0.6), _line(2.0, 0.0, 9.0, 0.0), np.array([[9.5, 0.3]])]
+
+
+@pytest.mark.parametrize("codec", [InkCodec(), InkCodec(levels=(1,)), InkCodec(step=0.08, n_dirs=72)])
+def test_roundtrip_is_close(codec):
+    tokens = codec.encode(INK)
+    assert tokens[0] == BOS and tokens[-1] == EOS
+    assert tokens.max() < codec.vocab_size
+    decoded = codec.decode(tokens)
+    assert len(decoded) == len(INK)
+    for original, restored in zip(INK[:3], decoded[:3]):
+        assert _distance_to_polyline(original, restored.astype(np.float64)).max() < 0.08
+    assert len(decoded[3]) == 1  # the dot survives as a single point
+    np.testing.assert_allclose(decoded[3][0], INK[3][0], atol=0.05)
+
+
+def test_adaptive_steps_shorten_straight_lines():
+    line = [_line(0, 0, 8, 0)]
+    fixed = InkCodec(levels=(1,)).encode(line)
+    adaptive = InkCodec(levels=(1, 2, 4)).encode(line)
+    assert len(adaptive) < len(fixed) / 3
+
+
+def test_errors_do_not_accumulate_over_long_inks():
+    # 40 symbols in a row: the last one must land where it was written
+    strokes = [_circle(1.2 * i + 0.5, 0.2 * math.sin(i), 0.4) for i in range(40)]
+    codec = InkCodec()
+    decoded = codec.decode(codec.encode(strokes))
+    assert _distance_to_polyline(strokes[-1], decoded[-1].astype(np.float64)).max() < 0.08
+
+
+def test_delta_table_matches_decode():
+    codec = InkCodec()
+    tokens = codec.encode(INK)
+    positions = np.cumsum(codec.delta_table()[tokens], axis=0)
+    decoded = codec.decode(tokens)
+    np.testing.assert_allclose(positions[-2], decoded[-1][-1], atol=1e-4)  # before EOS
+    kinds = codec.token_kinds()
+    assert kinds[tokens[1]] == 2 and kinds[tokens[2]] == 3 and kinds[tokens[3]] == 1
+
+
+def test_jump_grid_is_fine_near_zero_and_covers_long_jumps():
+    values = InkCodec().jump_values
+    assert np.all(np.diff(values) > 0)
+    assert values[len(values) // 2] == 0.0
+    assert values[-1] >= 60 and values[0] <= -60
+    near = np.abs(values) <= 3.0
+    assert np.diff(values[near]).max() <= 0.05 + 1e-9
+    far = values[values > 3.0]
+    assert (np.diff(far) / far[:-1]).max() < 0.031
+
+
+def test_decode_tolerates_malformed_sequences():
+    codec = InkCodec()
+    step = codec.step_offset + 5
+    assert codec.decode([]) == []
+    assert len(codec.decode([BOS, step, step, EOS])) == 1  # steps without a jump
+    assert len(codec.decode([BOS, codec.jx_offset + 3])) == 1  # truncated jump
+    tokens = codec.encode(INK)
+    assert len(codec.decode(tokens[: len(tokens) // 2])) >= 1
+
+
+def test_config_roundtrip():
+    codec = InkCodec(step=0.08, levels=(1, 2))
+    assert InkCodec.from_config(codec.to_config()) == codec
+
+
+def test_normalize_unit_and_origin():
+    strokes = [_circle(100, 50, 10), _circle(140, 50, 10), _line(90, 80, 150, 80)]
+    normalized, unit = normalize(strokes)
+    assert unit == pytest.approx(20, rel=0.05)
+    points = np.concatenate(normalized)
+    assert points[:, 0].min() == pytest.approx(0, abs=1e-6)
+    assert points[:, 1].min() == pytest.approx(-points[:, 1].max(), abs=1e-6)
+    assert normalize([]) == ([], 1.0)
+    dots, unit = normalize([np.array([[0.0, 0.0]]), np.array([[5.0, 0.0]])])
+    assert unit > 0 and len(dots) == 2
