@@ -121,6 +121,56 @@ stacked fractions with evenly spaced rows; `\boxed` (hand-drawn box),
 `\dfrac`/`\tfrac`, `\limits`, spacing commands; `\displaystyle` is ignored. On all 15,674 labels of MathWriting's `valid` split the
 engine lays out 100 % (`python scripts/mathtext_support.py --limit 0`).
 
+## Your own handwriting
+
+The generic hand comes from many MathWriting writers. To write with your own
+symbols, fill in a template on the reMarkable once (about an hour) and build a
+*style pack* from it:
+
+```bash
+deepcursive template -o template.pdf          # also writes template.json
+# copy template.pdf to the tablet, write every symbol 8 times, export as PDF
+deepcursive build-style filled.pdf --template template.json --name me
+deepcursive styles                            # installed packs
+render notes.md -o notes.pdf --style me --verbose
+```
+
+- **Template**: 13 pages of 445 × 594 pt, 160 symbols (letters, digits,
+  `č ć š ž đ`, punctuation, Greek, operators, relations, big operators) plus
+  two optional rows for personal habits (slashed zero, one with a flag).
+  Every symbol has 8 cells with a faint baseline and x-height guide and a
+  small typeset label; look-alikes are named (`small L`, `capital i`,
+  `digit one`, `vertical bar`, `sum sign (big)` vs `capital Sigma`…). Rows
+  are ordered by how often the symbols occur in MathWriting labels and in
+  Croatian text. `template.json` describes every cell (page, label, variant,
+  box, baseline, x-height) and the registration marks.
+- **build-style** reads the pen strokes of the export, finds the registration
+  marks (corner and row squares, a page/template code at the bottom), so
+  scaled, reordered or missing pages are handled and a PDF from another
+  template is refused. Every stroke goes to the cell that holds most of its
+  length; symbols are normalized exactly like the generic MathWriting
+  symbols. The pack goes to `<data>/styles/NAME/` (`bank.npz`, `meta.json`,
+  `report.json`, `variants.json`) and the report lists symbols found,
+  variants per symbol, empty cells, suspicious cells (ink at the border,
+  unusual stroke counts; cells with far too many strokes are left out) and
+  strokes outside every cell.
+- **render --style NAME** uses the pack and falls back to the generic hand
+  per symbol; `--verbose` lists which glyphs came from where. Without the
+  MathWriting data only the pack is used.
+
+Strokes of any reMarkable export (e.g. to collect writing samples):
+
+```bash
+deepcursive extract notes.pdf -o notes.strokes.json [--words]
+```
+
+Points are in PDF points, origin top-left, `y` down, in writing order with
+their width; template lines thinner than `--min-width` (0.8 pt) are dropped.
+`--words` adds groups of consecutive strokes that form words.
+
+A personal style pack contains your handwriting: keep it out of public
+repositories unless you mean to publish it.
+
 ## Python API
 
 ```python
