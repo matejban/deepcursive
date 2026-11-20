@@ -125,9 +125,10 @@ def epoch_stats(data: TokenSet, sampler: BatchSampler, scale_to_full: bool) -> d
     measured constants; tokens per step comes from the sampler either way.
     """
     lengths = data.ink_lengths()
-    indices = sampler.epoch_indices(0)
+    indices = sampler.epoch_rows(0)
     batches = sampler.epoch_batches(0)
     tokens_per_step = float(lengths[indices].sum() / len(batches))
+    source = data.source_of_rows(indices)
     if scale_to_full:
         human_tokens = HUMAN_INKS * HUMAN_MEAN_TOKENS
         if not (data.source == SYNTHETIC).any():
@@ -139,8 +140,8 @@ def epoch_stats(data: TokenSet, sampler: BatchSampler, scale_to_full: bool) -> d
             synthetic_inks = min(SYNTHETIC_INKS, HUMAN_INKS * f / (1 - f)) if f < 1 else SYNTHETIC_INKS
         synthetic_tokens = synthetic_inks * SYNTHETIC_MEAN_TOKENS
     else:
-        human_tokens = float(lengths[indices][data.source[indices] == HUMAN].sum())
-        synthetic_tokens = float(lengths[indices][data.source[indices] == SYNTHETIC].sum())
+        human_tokens = float(lengths[indices][source == HUMAN].sum())
+        synthetic_tokens = float(lengths[indices][source == SYNTHETIC].sum())
     return {
         "tokens_per_epoch_human_m": round(human_tokens / 1e6, 2),
         "tokens_per_epoch_synthetic_m": round(synthetic_tokens / 1e6, 2),
@@ -189,6 +190,7 @@ def measure(
     max_attention: int | None = None,
     max_memory_gb: float | None = None,
     empty_cache_every: int = 1,
+    smoothing: float = 0.1,
 ) -> dict:
     """Train on batches cut by ``BatchSampler`` for ``steps`` steps; report
     real (non-pad) ink tokens per second and peak memory.
@@ -225,7 +227,7 @@ def measure(
         latex, source, ink = (torch.from_numpy(batch[k]).to(device) for k in ("latex", "source", "ink"))
         optimizer.zero_grad(set_to_none=True)
         with torch.autocast(device_type=device.type, dtype=torch.float16, enabled=amp):
-            loss = model.loss(latex, source, ink)
+            loss = model.loss(latex, source, ink, smoothing=smoothing)  # the trainer's default loss
         scaler.scale(loss).backward()
         scaler.step(optimizer)
         scaler.update()
