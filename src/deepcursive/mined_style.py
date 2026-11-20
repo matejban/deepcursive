@@ -134,8 +134,28 @@ def _typicality(symbols: Sequence[Symbol]) -> np.ndarray:
     return med / max(float(np.median(med)), 1e-6)
 
 
+# Calibrated by eye on the contact sheets of the first real pack (tinf): above
+# EXCLUDE_SCORE nearly every variant was a mis-cut or a misread symbol; between
+# FLAG_SCORE and EXCLUDE_SCORE about half were. Labels with fewer than
+# FEW_VARIANTS variants cannot be judged against their siblings, so there the
+# shape must also agree with other writers (rank <= FEW_MAX_RANK); a label the
+# reference does not know (rank 0) cannot be checked and is dropped.
+EXCLUDE_SCORE = 2.2
+FLAG_SCORE = 1.7
+FEW_VARIANTS = 8
+FEW_MAX_RANK = 5
+# Dots are tiny; a "dot" taller or wider than this share of the em was a dash
+# the judge read as \cdot (all such variants in tinf were).
+DOT_LABELS = frozenset({".", "\\cdot", "\\dot"})
+DOT_MAX_EM = 0.18
+
+
 def rank_variants(records: Sequence[dict], symbols: Sequence[Symbol]) -> list[dict]:
-    """Score, flags and exclusion of every variant of one label (``records`` aligned with ``symbols``)."""
+    """Score, flags and exclusion of every variant of one label (``records`` aligned with ``symbols``).
+
+    ``flags`` is non-empty only for variants worth a second look (score at least
+    ``FLAG_SCORE``); ``reasons`` always lists what raised the score.
+    """
     n = len(records)
     typ = _typicality(symbols)
     counts = Counter(len(s.strokes) for s in symbols)
@@ -145,26 +165,38 @@ def rank_variants(records: Sequence[dict], symbols: Sequence[Symbol]) -> list[di
     out = []
     for k in range(n):
         r, s = records[k], symbols[k]
-        flags, score = [], float(typ[k])
+        reasons, score = [], float(typ[k])
         if n >= 4 and typ[k] > 1.5:
-            flags.append(f"unlike the others (x{typ[k]:.1f})")
+            reasons.append(f"unlike the others (x{typ[k]:.1f})")
             score += 1.0
-        rank = r.get("shape_rank", 0)
+        rank = r.get("shape_rank")
         if rank and rank > 5:
-            flags.append(f"shape closer to {', '.join(r.get('shape_top', [])[:3])}")
+            reasons.append(f"shape closer to {', '.join(r.get('shape_top', [])[:3])}")
             score += 0.8
         if r.get("status") == "partial":
-            flags.append("formula only partly matched")
+            reasons.append("formula only partly matched")
             score += 0.3
         if n >= 4 and len(s.strokes) != mode and counts[len(s.strokes)] <= max(1, 0.2 * n):
-            flags.append(f"{len(s.strokes)} strokes (usual {mode})")
+            reasons.append(f"{len(s.strokes)} strokes (usual {mode})")
             score += 0.4
         if n >= 4 and med_size > 0 and not 0.5 <= s.source_size / med_size <= 2.0:
-            flags.append(f"size x{s.source_size / med_size:.1f}")
+            reasons.append(f"size x{s.source_size / med_size:.1f}")
             score += 0.6
-        # Left out: unlike its own siblings AND unlike the label among other writers.
-        excluded = n >= 4 and typ[k] > 1.8 and bool(rank and rank > 10)
-        out.append({"score": round(score, 3), "flags": flags, "excluded": excluded})
+        excluded = score > EXCLUDE_SCORE
+        # Unlike its own siblings AND unlike the label among other writers.
+        excluded |= n >= 4 and typ[k] > 1.8 and bool(rank and rank > 10)
+        if n < FEW_VARIANTS and rank is not None and (rank == 0 or rank > FEW_MAX_RANK):
+            excluded = True
+            if rank == 0:
+                reasons.append("no reference shape to check against")
+        em = r.get("em_pt") or 0.0
+        if r.get("label") in DOT_LABELS and em > 0 and s.source_size / em > DOT_MAX_EM:
+            excluded = True
+            reasons.append(f"too large for a dot ({s.source_size / em:.2f} em)")
+        flags = reasons if score >= FLAG_SCORE else []
+        if n <= 2:  # nothing to compare with: always worth a look
+            flags = reasons + [f"only {n} variant{'s' if n > 1 else ''}"]
+        out.append({"score": round(score, 3), "flags": flags, "reasons": reasons, "excluded": bool(excluded)})
     return out
 
 
@@ -205,14 +237,15 @@ def build_mined_pack(mined: Path | Sequence[dict], name: str, *, out_dir: Path |
     for label in sorted(by_label):
         pairs = by_label[label]
         ranks = rank_variants([p[0] for p in pairs], [p[1] for p in pairs])
-        order = sorted(range(len(pairs)), key=lambda k: (bool(ranks[k]["flags"]), ranks[k]["score"]))
+        order = sorted(range(len(pairs)), key=lambda k: ranks[k]["score"])
         number = 0
         kept = []
         for k in order:
             r, sym = pairs[k]
             info = ranks[k]
             if info["excluded"]:
-                excluded.append({"label": label, "source": r["id"], "flags": info["flags"]})
+                excluded.append({"label": label, "source": r["id"], "score": info["score"],
+                                 "reasons": info["reasons"]})
                 continue
             number += 1
             kept.append(sym)
@@ -223,7 +256,7 @@ def build_mined_pack(mined: Path | Sequence[dict], name: str, *, out_dir: Path |
                 "label": label, "number": number, "source": r["id"], "strokes": len(sym.strokes),
                 "size_pt": round(size, 3), "baseline": round((r["baseline_y"] - ymin) / size, 4),
                 "em_pt": r.get("em_pt"), "page": r["page"], "latex": r["latex"], "status": r["status"],
-                "score": info["score"], "flags": info["flags"],
+                "score": info["score"], "flags": info["flags"], "reasons": info["reasons"],
             })
         if len(kept) >= min_variants:
             symbols[label] = kept

@@ -92,6 +92,33 @@ def test_rank_variants_flags_outliers(synthetic_bank):
     assert ranks[6]["score"] > max(r["score"] for r in ranks[:6])
 
 
+def test_few_variants_need_a_matching_reference_shape(synthetic_bank):
+    x = synthetic_bank.variants("x")
+    syms = [x[0], x[1], x[0]]
+    recs = [{"status": "full", "shape_rank": 1}, {"status": "full", "shape_rank": 9},
+            {"status": "full", "shape_rank": 0}]
+    ranks = rank_variants(recs, syms)
+    assert [r["excluded"] for r in ranks] == [False, True, True]
+    assert any("no reference" in f for f in ranks[2]["reasons"])
+    # Without any reference reading (no shape_rank at all) nothing is dropped for it.
+    assert not any(r["excluded"] for r in rank_variants([{"status": "full"}] * 3, syms))
+
+
+def test_rare_labels_are_always_flagged(synthetic_bank):
+    syms = synthetic_bank.variants("x")[:2]
+    ranks = rank_variants([{"status": "full", "shape_rank": 1}] * 2, syms)
+    assert all(r["flags"] and not r["excluded"] for r in ranks)
+    assert ranks[0]["flags"][-1] == "only 2 variants"
+
+
+def test_a_dash_read_as_cdot_is_dropped(synthetic_bank):
+    dash = synthetic_bank.variants("x")[0]  # any mark larger than a dot
+    rec = {"status": "full", "label": r"\cdot", "em_pt": dash.source_size}  # 1.0 em
+    assert rank_variants([rec], [dash])[0]["excluded"]
+    rec["em_pt"] = dash.source_size * 20  # 0.05 em: a real dot
+    assert not rank_variants([rec], [dash])[0]["excluded"]
+
+
 def test_review_sheets_and_prune(mined, data_dir, tmp_path, capsys):
     build_mined_pack(mined, "mine")
     review = tmp_path / "review"

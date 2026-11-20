@@ -13,7 +13,8 @@ rerun only reads new chunks):
    ``alignment.json`` (per formula: status and reason);
 4. the style pack ``<data>/styles/NAME`` and the review sheets
    ``review/`` (:mod:`deepcursive.mined_style`);
-5. ``lines/lines.jsonl`` and a PNG per text line (:mod:`deepcursive.notes`).
+5. only with ``--stages ...,lines``: ``lines/lines.jsonl`` and a PNG per text
+   line (:mod:`deepcursive.notes`).
 
 Everything written here is personal data: keep ``--out`` under the
 git-ignored data directory.
@@ -93,7 +94,8 @@ def main(argv=None) -> int:
     ap.add_argument("--eval-python", default=None, help="python of .venv-eval (default: DEEPCURSIVE_EVAL_PYTHON)")
     ap.add_argument("--max-tokens", type=int, default=200)
     ap.add_argument("--no-judge", action="store_true", help="only use cached readings")
-    ap.add_argument("--stages", default="segment,judge,align,pack,review,lines")
+    ap.add_argument("--stages", default="segment,judge,align,pack,review",
+                    help="comma list; add 'lines' to also cut text lines (off by default)")
     args = ap.parse_args(argv)
     stages = set(args.stages.split(","))
     out = args.out
