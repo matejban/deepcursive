@@ -526,7 +526,11 @@ def layout_table(dl: DocumentLayout, table: Table) -> None:
                      max(0.0, float(pts[:, 1].max())))
         x0 = o.text_left + 0.5 * (o.text_width - box.width)
         x0 = max(o.text_left - 0.5 * o.pitch, x0)
-        dl.pages.place(box, x0, wobble=False, block=True)
+        # Footnotes of the cells go to the bottom of the page this part is on.
+        notes = [n for r in range(start, end) for _, _, _, words in grid[r] for w in words
+                 for n in w.footnotes]
+        note_lines = dl._note_lines(tuple(notes), o.font_size) if notes else None
+        dl.pages.place(box, x0, wobble=False, block=True, notes=note_lines)
     if table.caption and not table.caption_above:
         dl.caption(table.caption)
 

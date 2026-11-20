@@ -1,0 +1,52 @@
+"""Regression tests for the findings of the second review of the renderer
+(content lost or distorted without a report, formula breaking, macros)."""
+
+import numpy as np
+
+from deepcursive.document import Document, Footnote, Note, Paragraph, Table, TableCell, Text, plain_text
+from deepcursive.engines.mathtext import MathtextEngine
+from deepcursive.glyphs import GlyphWriter, Jitter
+from deepcursive.latex import parse_latex
+from deepcursive.layout import DocumentLayout, InkSetter, LayoutOptions
+
+QUIET = dict(line_slant=0.0, baseline_wobble=0.0, margin_jitter=0.0)
+
+
+def _setter(bank, **opts):
+    writer = GlyphWriter(bank, jitter=Jitter.none())
+    mathtext = MathtextEngine(bank, writer=writer)
+    return InkSetter(writer, mathtext, mathtext, LayoutOptions(**{**QUIET, **opts}), np.random.default_rng(0),
+                     warn=lambda m: None)
+
+
+def _layout(bank, blocks, **opts):
+    setter = _setter(bank, **opts)
+    layout = DocumentLayout(setter, setter.opt, setter.rng)
+    pages = layout.run(Document(blocks))
+    return pages, layout, setter
+
+
+def _body(src: str, preamble: str = "") -> list:
+    return parse_latex(preamble + "\\begin{document}\n" + src + "\n\\end{document}").blocks
+
+
+def _content(blocks):
+    return [b for b in blocks if not isinstance(b, Note)]
+
+
+def _notes(blocks):
+    return [b.issue for b in blocks if isinstance(b, Note)]
+
+
+# -- 1. footnotes in tables ---------------------------------------------------
+
+
+def test_footnote_in_a_table_cell_is_written_at_the_page_bottom(synthetic_bank):
+    cell = TableCell([Text("masa"), Footnote(1, (Text("Mjeri se u kilogramima."),))])
+    table = Table([[cell, TableCell([Text("osnovna")])]], ["l", "l"], [None, None], [1, 1, 1], [1, 1])
+    pages, layout, setter = _layout(synthetic_bank, [table])
+    o = setter.opt
+    assert len(pages) == 1
+    note_strokes = [s for s in pages[0].strokes if float(s[:, 1].max()) > (o.last_row - 2) * o.pitch]
+    # The rule above the notes and the note text ("Mjeri se u kilogramima.").
+    assert len(note_strokes) > 10
