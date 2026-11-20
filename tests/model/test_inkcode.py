@@ -70,10 +70,11 @@ def test_jump_grid_is_fine_near_zero_and_covers_long_jumps():
     assert np.all(np.diff(values) > 0)
     assert values[len(values) // 2] == 0.0
     assert values[-1] >= 60 and values[0] <= -60
-    near = np.abs(values) <= 3.0
+    near = np.abs(values) <= 6.0
     assert np.diff(values[near]).max() <= 0.05 + 1e-9
-    far = values[values > 3.0]
-    assert (np.diff(far) / far[:-1]).max() < 0.031
+    assert values[values > 0].min() == pytest.approx(0.05)
+    far = values[values > 6.0]
+    assert (np.diff(far) / far[:-1]).max() < 0.021
 
 
 def test_decode_tolerates_malformed_sequences():

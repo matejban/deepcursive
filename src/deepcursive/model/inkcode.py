@@ -86,13 +86,13 @@ def normalize(strokes: Sequence[Stroke]) -> tuple[list[np.ndarray], float]:
 
 @dataclass(frozen=True)
 class InkCodec:
-    step: float = 0.1
-    levels: tuple[int, ...] = (1, 2, 4)
+    step: float = 0.05
+    levels: tuple[int, ...] = (1, 2, 4, 8)
     n_dirs: int = 96
     chord_tol: float = 0.02
     jump_lin: float = 0.05
-    jump_lin_bins: int = 60
-    jump_growth: float = 1.03
+    jump_lin_bins: int = 120  # linear bins up to +-6 units ...
+    jump_growth: float = 1.02  # ... then geometric up to +-jump_max
     jump_max: float = 60.0
 
     # ---- vocabulary layout -------------------------------------------------

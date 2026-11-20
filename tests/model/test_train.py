@@ -7,6 +7,7 @@ import pytest
 import torch
 
 from deepcursive.model import progress
+from deepcursive.model.inkcode import InkCodec
 from deepcursive.model.train import TrainConfig, load_checkpoint_model, lr_at, train
 
 N_STEPS = 44
@@ -130,7 +131,7 @@ def test_permanent_snapshots(runs):
     assert snapshot["state"]["step"] == 15
     # the snapshot taken before the stop survived the resume unchanged and is loadable
     model, codec, vocab, _ = load_checkpoint_model(runs["b_dir"] / "snapshots" / "step_000015.pt")
-    assert codec.vocab_size == 941 and len(vocab) > 4
+    assert codec.vocab_size == InkCodec().vocab_size and len(vocab) > 4
     assert not model.training
 
 
