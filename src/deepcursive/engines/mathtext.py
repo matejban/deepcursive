@@ -34,6 +34,7 @@ from matplotlib.mathtext import MathTextParser
 from .. import handdrawn
 from ..glyphs import PUA_ALIASES, GlyphWriter, Jitter, glyph_metrics
 from ..ink import FormulaInk, Stroke
+from ..lengths import skip_row_spacing
 from ..symbols import SymbolBank, default_bank
 from .base import UnsupportedFormula
 
@@ -280,7 +281,14 @@ def _matrix_body(env: str, body: str, spec: str | None = None, inline: bool = Fa
     the measured width of the widest cell of its column.
     """
     body = re.sub(r"\\(hline|cline\{[^{}]*\})", " ", body)
-    rows = re.split(r"\\\\(?:\s*\[[^\]]*\])?", body)
+    rows = []
+    start = 0
+    for m in re.finditer(r"\\\\", body):
+        if m.start() < start:
+            continue
+        rows.append(body[start : m.start()])
+        start = skip_row_spacing(body, m.end())
+    rows.append(body[start:])
     while rows and not rows[-1].strip():
         rows.pop()
     if not rows:

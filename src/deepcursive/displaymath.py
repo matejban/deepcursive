@@ -16,6 +16,7 @@ import re
 from dataclasses import dataclass, field
 
 from .document import Block, DisplayMath, MathRows
+from .lengths import skip_row_spacing
 
 # Environments laid out as rows (numbered unless starred).
 ROW_ENVS = {
@@ -82,7 +83,7 @@ def _depth_scan(text: str):
 
 
 def split_rows(text: str) -> list[str]:
-    """Split at top-level ``\\\\`` (an optional ``[2pt]`` after it is dropped)."""
+    """Split at top-level ``\\\\`` (a ``[2pt]`` spacing after it is dropped, other brackets are kept)."""
     rows: list[str] = []
     start = 0
     skip_to = -1
@@ -91,11 +92,7 @@ def split_rows(text: str) -> list[str]:
             continue
         if depth == 0 and text.startswith("\\\\", i):
             rows.append(text[start:i])
-            j = i + 2
-            m = re.match(r"\*?\s*\[[^\]]*\]", text[j:])
-            if m:
-                j += m.end()
-            start = skip_to = j
+            start = skip_to = skip_row_spacing(text, i + 2)
     rows.append(text[start:])
     return rows
 

@@ -50,3 +50,32 @@ def test_footnote_in_a_table_cell_is_written_at_the_page_bottom(synthetic_bank):
     note_strokes = [s for s in pages[0].strokes if float(s[:, 1].max()) > (o.last_row - 2) * o.pitch]
     # The rule above the notes and the note text ("Mjeri se u kilogramima.").
     assert len(note_strokes) > 10
+
+
+# -- 2. square brackets after \\ ------------------------------------------------
+
+
+def test_brackets_after_a_line_break_are_text_unless_they_are_a_length():
+    from deepcursive.document import LineBreak
+
+    para = _content(_body("Prvi redak.\\\\\n[Važna napomena] Drugi.\\\\[2pt] Treći.\\\\*[1ex] Četvrti."))[0]
+    assert plain_text(para.inlines) == "Prvi redak.\n[Važna napomena] Drugi.\nTreći.\nČetvrti."
+    assert sum(isinstance(x, LineBreak) for x in para.inlines) == 3
+
+
+def test_brackets_after_a_row_break_in_align_and_tables_are_kept():
+    from deepcursive.displaymath import split_rows
+
+    assert split_rows(r"x &= 1 \\ [0, 1] &\subset R") == ["x &= 1 ", " [0, 1] &\\subset R"]
+    assert split_rows(r"a \\[2pt] b \\[\baselineskip] c \\[-1.5mm] d") == ["a ", " b ", " c ", " d"]
+    rows = _content(_body(r"\begin{align} x &= 1 \\ [0, 1] &\subset \mathbb{R} \end{align}"))[0].rows
+    assert rows[1] == ["[0, 1]", r"\subset \mathbb{R}"]
+    table = _content(_body("\\begin{tabular}{ll} a & b \\\\\n[x] & y \\end{tabular}"))[0]
+    assert plain_text(table.rows[1][0].inlines) == "[x]"
+
+
+def test_brackets_after_a_matrix_row_break_are_kept():
+    from deepcursive.engines.mathtext import _matrix_body
+
+    assert "[0, 1]" in _matrix_body("pmatrix", r"a \\ [0, 1]")
+    assert "[2pt]" not in _matrix_body("pmatrix", r"a \\[2pt] b")

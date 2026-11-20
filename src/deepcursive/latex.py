@@ -61,6 +61,7 @@ from .document import (
     merge_text,
     plain_text,
 )
+from .lengths import TEXTWIDTH_EM, length_em, skip_row_spacing
 from .macros import expand_macros
 from .tables import parse_tabular
 
@@ -134,24 +135,6 @@ _SYMBOLS = {
 }
 _TEXT_SPACES = {" ": 0.33, ",": 0.17, ";": 0.28, ":": 0.22, "!": 0.0, "quad": 1.0, "qquad": 2.0,
                 "enspace": 0.5, "thinspace": 0.17, "enskip": 0.5, "space": 0.33}
-
-# Length units in ems of 10 pt text (LaTeX article: \textwidth = 345 pt).
-_UNITS = {"em": 1.0, "ex": 0.43, "pt": 0.1, "bp": 0.1, "mm": 0.2845, "cm": 2.845, "in": 7.227,
-          "pc": 1.2}
-TEXTWIDTH_EM = 34.5
-
-
-def length_em(spec: str) -> float | None:
-    """A LaTeX length (``2cm``, ``0.5\\textwidth``, ``1em``) in ems, or ``None``."""
-    spec = spec.strip()
-    m = re.fullmatch(r"(-?[\d.]*)\s*\\(textwidth|linewidth|columnwidth|hsize)", spec)
-    if m:
-        return float(m.group(1) or 1.0) * TEXTWIDTH_EM
-    m = re.fullmatch(r"(-?[\d.]+)\s*([a-z]{2})(\s*(plus|minus).*)?", spec)
-    if m and m.group(2) in _UNITS:
-        return float(m.group(1)) * _UNITS[m.group(2)]
-    return None
-
 
 # Verbatim material in which "%" is not a comment.
 _VERBATIM_SPAN = re.compile(
@@ -371,9 +354,7 @@ class _InlineParser:
         if text.startswith("\\\\", i):
             flush()
             out.append(LineBreak())
-            j = i + 2
-            m = re.match(r"\*?(\s*\[[^\]]*\])?", text[j:])
-            return j + (m.end() if m else 0)
+            return skip_row_spacing(text, i + 2)
         m = re.match(r"\\([A-Za-z]+|.)(\*?)", text[i:])
         if m is None:
             return i + 1
