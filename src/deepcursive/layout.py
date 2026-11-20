@@ -879,22 +879,30 @@ class DocumentLayout:
             first_left = None
             marker = None
             text_x = marker_x + o.pitch
+            label = getattr(item, "label", None) or [Text(item.marker)]
             if getattr(item, "kind", "") == "description":
                 # Bold label at the start of the first line, the rest indented.
-                inlines = [Text(item.marker, "b"), Text(" "), *inlines]
+                bold = [Text(x.text, "".join(sorted(set(x.style + "b")))) if isinstance(x, Text) else x
+                        for x in label]
+                inlines = [*bold, Text(" "), *inlines]
                 first_left = marker_x
                 text_x = marker_x + 1.5 * o.pitch
                 self.paragraph(inlines, size, text_x, first_left=first_left)
                 continue
             if item.marker not in ("-", ""):
-                marker = self.setter.word(item.marker, size)
+                if getattr(item, "label", None):
+                    words = inline_words(label, self.setter, size)
+                    self._collect_setter_issues()
+                    marker = self._line_box(words, o.word_gap * size, size)
+                else:
+                    marker = self.setter.word(item.marker, size)
                 indent = max(o.pitch, math.ceil((marker.width + 0.3 * size) / (0.5 * o.pitch)) * 0.5 * o.pitch)
                 if indent <= 0.4 * (o.text_right - marker_x):
                     text_x = marker_x + indent
                 else:
                     # A long label: write it as the start of the item's first
                     # line instead of hanging it in the margin.
-                    inlines = [Text(item.marker + " "), *inlines]
+                    inlines = [*label, Text(" "), *inlines]
                     first_left = marker_x
                     marker = None
             lines = self.paragraph(inlines, size, text_x, first_left=first_left)

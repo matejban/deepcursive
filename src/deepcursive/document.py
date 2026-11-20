@@ -73,6 +73,9 @@ class ListItem:
     #: ``"description"``: the marker is a bold label written at the start of
     #: the first line, the following lines are indented.
     kind: str = ""
+    #: The label of ``\\item[...]`` as inline items (it may hold math);
+    #: ``marker`` is its plain text.
+    label: list[Inline] | None = None
 
 
 @dataclass

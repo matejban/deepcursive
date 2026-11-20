@@ -21,9 +21,11 @@ from .document import (
     Document,
     Heading,
     Inline,
+    Issue,
     ListBlock,
     ListItem,
     Math,
+    Note,
     Paragraph,
     Rule,
     Text,
@@ -240,7 +242,9 @@ def parse_markdown(source: str) -> Document:
             while i < n and "|" in lines[i] and lines[i].strip():
                 table_lines.append(lines[i])
                 i += 1
-            blocks.append(parse_pipe_table(table_lines, parse_inline))
+            table_issues: list[Issue] = []
+            blocks.append(parse_pipe_table(table_lines, parse_inline, table_issues))
+            blocks.extend(Note(issue) for issue in table_issues)
             continue
 
         heading = _HEADING.match(stripped)

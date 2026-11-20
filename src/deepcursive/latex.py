@@ -259,6 +259,7 @@ class _InlineParser:
         def ref(m: re.Match) -> str:
             value = st.ref(m.group(2))
             if value is None:
+                self.issue("unknown", m.group(0), "reference to an unknown label")
                 return r"\text{(?)}"
             return r"\text{(%s)}" % value if m.group(1) == "eqref" else r"\text{%s}" % value
 
@@ -655,11 +656,14 @@ class _Parser:
         self.flush()
         st = self.state
         blocks = parse_display(body, env, st.numbering)
+        issues: list[Issue] = []
+        inline = _InlineParser(st, issues)
         for block in blocks:
             if isinstance(block, DisplayMath):
-                block.latex = _InlineParser(st, []).math(block.latex)
+                block.latex = inline.math(block.latex)
             elif isinstance(block, MathRows):
-                block.rows = [[_InlineParser(st, []).math(c) for c in row] for row in block.rows]
+                block.rows = [[inline.math(c) for c in row] for row in block.rows]
+        self.notes(issues)
         self.blocks.extend(blocks)
 
     # -- lists ---------------------------------------------------------------
@@ -685,16 +689,16 @@ class _Parser:
         command = "bibitem" if env == "thebibliography" else "item"
         for n, (label, content) in enumerate(_split_items(body, command), start=1):
             kind = ""
+            label_inlines = None
             if env == "thebibliography":
                 marker = f"[{n}]"
                 if label is not None:
                     self.state.citations[label.strip()] = str(n)
             elif label is not None:
+                label_inlines = self.inline(label)
+                marker = plain_text(label_inlines).strip() or "-"
                 if env == "description":
-                    marker = plain_text(self.inline(label)).strip() or "-"
                     kind = "description"
-                else:
-                    marker = plain_text(self.inline(label)).strip() or "-"
             else:
                 marker = f"{n}." if env == "enumerate" else "-"
             sub = _Parser(self.state, list_level=level + 1)
@@ -706,7 +710,7 @@ class _Parser:
                     continue
                 if isinstance(block, Paragraph):
                     add(ListItem(block.inlines, marker=marker if first else "", level=min(level, 3),
-                                 kind=kind if first else ""))
+                                 kind=kind if first else "", label=label_inlines if first else None))
                 elif isinstance(block, ListBlock):
                     for item in block.items:
                         add(item)
@@ -714,7 +718,7 @@ class _Parser:
                     out.append(block)
                 first = False
             if first and kind == "description":  # a label without text
-                add(ListItem([Text("")], marker=marker, level=min(level, 3), kind=kind))
+                add(ListItem([Text("")], marker=marker, level=min(level, 3), kind=kind, label=label_inlines))
         return notes + out
 
     # -- floats ----------------------------------------------------------------
@@ -960,10 +964,15 @@ class _Parser:
             self.blocks.append(CodeBlock([ln.rstrip() for ln in lines]))
         elif name in _TABULAR_ENVS:
             self.flush()
+            caption = None
+            if name in ("longtable", "supertabular"):
+                body, caption = self._table_caption(body)
             issues: list[Issue] = []
             table = parse_tabular(name, body, self.inline_cell(issues), issues)
             self.notes(issues)
             if table is not None:
+                if caption is not None:
+                    table.caption, table.caption_above = caption
                 self.blocks.append(table)
         elif name in ("table", "figure", "wrapfigure", "wraptable", "subfigure"):
             kind = "table" if "table" in name else "figure"
@@ -1006,6 +1015,40 @@ class _Parser:
         else:
             self.issue("unknown", "\\begin{%s}" % name, "unknown environment; its content is kept")
             self.run_sub(body)
+
+    def _table_caption(self, body: str) -> tuple[str, tuple[list[Inline], bool] | None]:
+        """Take the ``\\caption`` (and its ``\\label``) out of a ``longtable`` body.
+
+        Returns the body without them and ``(caption, above)``: the caption
+        inlines with "Table N: " and whether it came before the first row.
+        """
+        m = re.search(r"\\caption\*?\s*(\[[^\]]*\])?\s*(?=\{)", body)
+        grp = _braced(body, m.end()) if m else None
+        if grp is None:
+            return body, None
+        end = grp[1]
+        lab = re.match(r"\s*\\label\s*\{([^{}]*)\}", body[end:])
+        st = self.state
+        st.tables += 1
+        number = str(st.tables)
+        st.current_label = number
+        if lab:
+            st.numbering.labels[lab.group(1).strip()] = number
+            end += lab.end()
+        row_end = re.match(r"\s*\\\\", body[end:])
+        if row_end:
+            end += row_end.end()
+        before = body[: m.start()]
+        spec = _arg(before, 0)
+        if spec is not None:
+            before = before[spec[1] :]
+        before = re.sub(r"\\(hline|toprule|midrule|bottomrule|endhead|endfirsthead)\b", "", before)
+        above = not before.strip()
+        issues: list[Issue] = []
+        inlines = merge_text([Text(f"{st.name('table')} {number}: "),
+                              *_InlineParser(st, issues).parse(grp[0])])
+        self.notes(issues)
+        return body[: m.start()] + body[end:], (inlines, above)
 
     def run_sub(self, body: str) -> None:
         """Parse ``body`` with the same settings (paragraph boundaries around it)."""

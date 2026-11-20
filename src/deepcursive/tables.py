@@ -128,7 +128,6 @@ def parse_tabular(env: str, body: str, inline: Callable[[str], list[Inline]],
     text = text[grp[1] :]
     # longtable heads (\endhead...) are just rows.
     text = re.sub(r"\\(endhead|endfirsthead|endfoot|endlastfoot)\b", "", text)
-    text = re.sub(r"\\caption\s*\{[^{}]*\}\s*(\\\\)?", "", text) if env == "longtable" else text
 
     rows: list[list[TableCell]] = []
     hrules: list[int] = []
@@ -201,15 +200,42 @@ def is_pipe_separator(line: str) -> bool:
 
 
 def _pipe_cells(line: str) -> list[str]:
+    """Cells of a pipe-table row.
+
+    A ``|`` inside inline math (``$|x|$``) or a code span does not end a
+    cell; ``\\|`` is a literal bar outside math and stays ``\\|`` (a norm)
+    inside it.
+    """
     body = _PIPE_ROW.match(line).group(1)
     cells, buf, k = [], [], 0
+    math = False  # inside $...$
+    code = ""  # the backtick run that opened a code span
     while k < len(body):
         ch = body[k]
-        if ch == "\\" and k + 1 < len(body) and body[k + 1] == "|":
-            buf.append("|")
+        if code:
+            if body.startswith(code, k):
+                buf.append(code)
+                k += len(code)
+                code = ""
+                continue
+            buf.append(ch)
+            k += 1
+            continue
+        if ch == "\\" and k + 1 < len(body):
+            nxt = body[k + 1]
+            buf.append(nxt if nxt == "|" and not math else ch + nxt)
             k += 2
             continue
-        if ch == "|":
+        if ch == "`":
+            run = re.match(r"`+", body[k:]).group(0)
+            if body.find(run, k + len(run)) >= 0:
+                code = run
+            buf.append(run)
+            k += len(run)
+            continue
+        if ch == "$":
+            math = not math
+        if ch == "|" and not math:
             cells.append("".join(buf).strip())
             buf = []
         else:
@@ -219,8 +245,13 @@ def _pipe_cells(line: str) -> list[str]:
     return cells
 
 
-def parse_pipe_table(lines: list[str], inline: Callable[[str], list[Inline]]) -> Table:
-    """Markdown pipe table: header row, ``---`` separator row, body rows."""
+def parse_pipe_table(lines: list[str], inline: Callable[[str], list[Inline]],
+                     issues: list[Issue] | None = None) -> Table:
+    """Markdown pipe table: header row, ``---`` separator row, body rows.
+
+    Cells beyond the number of columns are left out (as in GFM) and
+    reported in ``issues``.
+    """
     header = _pipe_cells(lines[0])
     seps = _pipe_cells(lines[1])
     align = []
@@ -236,6 +267,9 @@ def parse_pipe_table(lines: list[str], inline: Callable[[str], list[Inline]]) ->
     rows = [header] + [_pipe_cells(line) for line in lines[2:]]
     out = []
     for row in rows:
+        extra = [c for c in row[ncols:] if c]
+        if extra and issues is not None:
+            issues.append(Issue("lost", " | ".join(row), f"table row has more cells than the {ncols} columns"))
         row = (row + [""] * ncols)[:ncols]
         out.append([TableCell(inline(c)) for c in row])
     align = (align + ["l"] * ncols)[:ncols]

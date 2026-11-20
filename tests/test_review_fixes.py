@@ -176,3 +176,69 @@ def test_long_equation_without_sums_breaks_at_the_relation():
     assert [ln.latex.split()[0] for ln in lines][1:] == ["="]
     assert len(lines) == 2
     assert all(measure(ln.latex) + ln.indent <= 0.6 * total + 1e-6 for ln in lines)
+
+
+# -- 5. references in math, longtable captions, list labels, pipe tables -----------
+
+
+def test_unknown_reference_in_a_formula_is_reported():
+    for src in (r"\[ x = \eqref{nema} \]", r"Tekst $\ref{nema_je}$.",
+                r"\begin{align} a &= \ref{nema} \end{align}"):
+        notes = _notes(_body(src))
+        assert [n.kind for n in notes] == ["unknown"], src
+    # A known one is resolved without a report.
+    blocks = _body(r"\begin{equation} a = 1 \label{eq:a} \end{equation} \[ b = \eqref{eq:a} \]")
+    assert not _notes(blocks)
+    assert _content(blocks)[1].latex == r"b = \text{(1)}"
+
+
+def test_longtable_caption_is_kept():
+    src = (r"\begin{longtable}{|l|l|} \caption{Rezultati}\\ \hline U & I \\ \hline 1 & 2 \\ \hline"
+           r"\end{longtable}")
+    table = _content(_body(src))[0]
+    assert plain_text(table.caption) == "Table 1: Rezultati"
+    assert table.caption_above
+    assert [[plain_text(c.inlines) for c in row] for row in table.rows] == [["U", "I"], ["1", "2"]]
+
+
+def test_list_labels_keep_their_math():
+    from deepcursive.document import Math
+
+    blocks = _content(_body(r"\begin{description}\item[$\alpha$-član] x\end{description}"
+                            r"\begin{itemize}\item[$\beta$)] y\end{itemize}"))
+    first, second = blocks[0].items[0], blocks[1].items[0]
+    assert first.label is not None and Math(r"\alpha") in first.label
+    assert second.label is not None and Math(r"\beta") in second.label
+
+
+def test_list_label_with_math_is_written_as_a_formula(synthetic_bank):
+    from deepcursive.document import ListBlock, ListItem, Math
+
+    for kind, marker in (("description", r"$\alpha$"), ("", r"$\alpha$)")):
+        label = [Math(r"\alpha")] + ([Text(")")] if not kind else [])
+        item = ListItem([Text("x")], marker=marker, kind=kind, label=label)
+        setter = _setter(synthetic_bank)
+        formulas, words = [], []
+        real_formula, real_word = setter.formula, setter.word
+        setter.formula = lambda latex, *a, **k: formulas.append(latex) or real_formula(latex, *a, **k)
+        setter.word = lambda text, *a, **k: words.append(text) or real_word(text, *a, **k)
+        layout = DocumentLayout(setter, setter.opt, setter.rng)
+        layout.run(Document([ListBlock([item])]))
+        assert not setter.unsupported and not layout.issues
+        # The label is the formula alpha, not the letters of "$\alpha$".
+        assert formulas == [r"\alpha"], kind
+        assert not any("$" in w or "alpha" in w for w in words), kind
+
+
+def test_pipe_table_keeps_bars_inside_math_and_reports_extra_cells():
+    from deepcursive.markdown import parse_markdown
+
+    md = "| a | b |\n|---|---|\n| $|x|$ | $\\|v\\|$ |\n| 1 | 2 | 3 |\n"
+    doc = parse_markdown(md)
+    table = _content(doc.blocks)[0]
+    cells = [[plain_text(c.inlines) for c in row] for row in table.rows]
+    assert cells[1] == ["$|x|$", "$\\|v\\|$"]
+    assert [n.kind for n in _notes(doc.blocks)] == ["lost"]
+    # A plain escaped bar outside math is a literal bar (GFM).
+    doc = parse_markdown("| a |\n|---|\n| x \\| y |\n")
+    assert plain_text(_content(doc.blocks)[0].rows[1][0].inlines) == "x | y"
