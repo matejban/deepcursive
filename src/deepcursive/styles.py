@@ -341,12 +341,16 @@ def assign_strokes(
         best = int(np.argmax(score))
         owner.append(best if score.sum() >= 0.5 and score[best] > 0.0 else -1)
         shares.append(score)
-    # Dots and accents that went over a border of their cell. A short stroke
-    # near the top border of the cell below (including above row 0), or
-    # reaching into the cell beside, goes to whichever of these cells has the
-    # other ink nearest to it within a finite distance threshold. A lone short
-    # stroke (comma, period, dash, c, o) stays in its own cell unless it sits
-    # right over the top border of the cell below and closely adjoins its ink.
+    # Dots and accents that went over a border of their cell. When a short
+    # stroke shares its cell with other ink, compare its distance to the ink of
+    # the cell below (near the top border) or beside (when crossing the border)
+    # against its own cell's other ink. When it is the ONLY stroke of its cell
+    # (or stray above row 0), distinguish a standalone short symbol (comma,
+    # period, dash, c, o) from an accent/dot belonging to a neighbour's body:
+    # move down only when it sits below the upper baseline near the lower top
+    # border and within 2*x_height of the lower ink, and move sideways only
+    # when a substantial share crosses into the neighbour (or <50% is in its
+    # own cell) within x_height of the neighbour's ink.
     pts_all = [np.asarray(p, dtype=np.float64) for p in strokes]
     members: dict[int, list[int]] = {}
     for i, o in enumerate(owner):
@@ -377,9 +381,9 @@ def assign_strokes(
                 d = cells[j]
                 if ext > 0.8 * d.x_height or not (d.x0 <= cx < d.x1):
                     continue
-                if d.y0 - 0.2 * (d.y1 - d.y0) <= y1 <= d.y0 + 0.5 * d.x_height:
+                if d.y0 - 0.5 * d.x_height <= y1 <= d.y0 + 0.5 * d.x_height:
                     g = gap(i, j)
-                    if g <= d.x_height and g < best_g:
+                    if g < best_g and g <= 2.0 * d.x_height:
                         best_j, best_g = j, g
             if best_j >= 0:
                 moved[i] = best_j
@@ -396,21 +400,27 @@ def assign_strokes(
             if d.x0 <= cx < d.x1:
                 if has_other:
                     near_top = d.y0 - 0.2 * (d.y1 - d.y0) <= y1 <= d.y0 + 0.5 * d.x_height
-                    max_g = d.x_height
+                    max_g = float("inf")
                 else:
                     near_top = y0 > c.baseline and d.y0 - 0.5 * d.x_height <= y1 <= d.y0 + 0.5 * d.x_height
-                    max_g = 0.8 * d.x_height
+                    max_g = 2.0 * d.x_height
                 if near_top:
                     g = gap(i, j)
-                    if g <= max_g and g < best_g:
+                    if g < best_g and g <= max_g:
                         best_j, best_g = j, g
-        if has_other:
-            for dc in (-1, 1):
-                j = index.get((c.page, c.row, c.col + dc))
-                if j is not None and shares[i][j] > 0.0:
-                    g = gap(i, j)
-                    if g <= cells[j].x_height and g < best_g:
-                        best_j, best_g = j, g
+        for dc in (-1, 1):
+            j = index.get((c.page, c.row, c.col + dc))
+            if j is None or shares[i][j] <= 0.0:
+                continue
+            if has_other:
+                max_g = float("inf")
+            elif shares[i][j] >= 0.2 or shares[i][o] < 0.5:
+                max_g = cells[j].x_height
+            else:
+                continue
+            g = gap(i, j)
+            if g < best_g and g <= max_g:
+                best_j, best_g = j, g
         moved[i] = best_j
     owner = moved
     per_cell: dict[int, list[int]] = {}

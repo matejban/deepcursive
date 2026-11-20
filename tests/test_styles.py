@@ -579,21 +579,133 @@ def test_single_stroke_short_symbols_stay_in_their_cell():
 
 def test_caron_above_row_zero_attaches_to_cell_below():
     tpl = build_template()
-    # Repro 3: caron written just above y0=44 of row 0 ('č' on page 3, 'Ž' on page 10).
-    for page_idx, expected_label in ((2, "č"), (9, "Ž")):
+    # Repro 3: caron written just above y0=44 of row 0 ('č' on page 3, 'Ž' on page 10)
+    # with realistic letter heights (capital top at baseline - 17 = 53 pt).
+    for page_idx, expected_label, top_offset in ((2, "č", 14.0), (9, "Ž", 17.0)):
         cells = tpl.cells_on(page_idx)
         c0 = cells[0]
         assert c0.row == 0 and c0.label == expected_label
-        caron = np.array([[c0.x0 + 18.0, 42.5], [c0.x0 + 20.0, 43.8], [c0.x0 + 22.0, 42.5]])
-        base = np.array([[c0.x0 + 22.0, 46.0], [c0.x0 + 17.0, 50.0], [c0.x0 + 22.0, 54.0]])
+        cx = 0.5 * (c0.x0 + c0.x1)
+        caron = np.array([[cx - 2.0, 42.5], [cx, 43.8], [cx + 2.0, 42.5]])
+        base = np.array([[cx - 4.0, c0.baseline - top_offset], [cx + 4.0, c0.baseline - top_offset],
+                         [cx - 4.0, c0.baseline], [cx + 4.0, c0.baseline]])
         per_cell, stray = assign_strokes([caron, base], cells)
         assert per_cell == {0: [0, 1]} and stray == []
 
         # A stray scribble in the top margin far from the cell ink (or above an empty cell) stays stray.
-        far_mark = np.array([[c0.x0 + 18.0, 38.0], [c0.x0 + 20.0, 39.5]])
-        low_base = np.array([[c0.x0 + 18.0, 62.0], [c0.x0 + 22.0, 70.0]])
+        far_mark = np.array([[cx - 2.0, 38.0], [cx, 39.5]])
+        low_base = np.array([[cx - 2.0, 62.0], [cx + 2.0, 70.0]])
         per_cell, stray = assign_strokes([far_mark, low_base], cells)
         assert per_cell == {0: [1]} and stray == [0]
         per_cell, stray = assign_strokes([caron], cells)
         assert per_cell == {} and stray == [0]
 
+
+def _border_case(name: str):
+    """Build (cells, strokes, expected_per_cell, expected_stray) for assign_strokes table tests."""
+    tpl = build_template()
+    if name in ("comma_low_above_plus", "comma_low_above_tall_glyph", "period_low_above_plus"):
+        cells = tpl.cells_on(3)  # page 4: cell 48 is ',', cell 56 is '+'
+        assert cells[48].label == "," and cells[56].label == "+"
+        if name == "comma_low_above_plus":
+            s0 = np.array([[90.0, 310.0], [89.0, 316.2]])
+            s1 = np.array([[85.0, 346.0], [95.0, 346.0]])
+        elif name == "comma_low_above_tall_glyph":
+            s0 = np.array([[90.0, 310.0], [89.0, 316.2]])
+            s1 = np.array([[90.0, 326.5], [90.0, 350.0]])
+        else:
+            s0 = np.array([[90.0, 316.5]])
+            s1 = np.array([[85.0, 346.0], [95.0, 346.0]])
+        return cells, [s0, s1], {48: [0], 56: [1]}, []
+
+    if name in ("dash_95_5_far_neighbour", "dash_95_5_near_neighbour"):
+        cells_p4 = tpl.cells_on(3)
+        c0, c1 = cells_p4[0], cells_p4[1]
+        dash = np.array([[c0.x1 - 5.7, c0.baseline - 3.0], [c0.x1 + 0.3, c0.baseline - 3.0]])
+        if name == "dash_95_5_far_neighbour":
+            nb = np.array([[c1.x0 + 15.0, c1.baseline - 3.0], [c1.x0 + 25.0, c1.baseline - 3.0]])
+        else:
+            nb = np.array([[c1.x0 + 2.0, c1.baseline - 3.0], [c1.x0 + 10.0, c1.baseline - 3.0]])
+        return [c0, c1], [dash, nb], {0: [0], 1: [1]}, []
+
+    if name in (
+        "caron_high_above_C_filled_upper_Z",
+        "caron_high_above_C_wholly_in_upper_Z",
+        "caron_high_above_C_empty_upper",
+        "caron_high_wholly_in_empty_upper",
+    ):
+        cells = tpl.cells_on(8)  # page 9: cell 72 is 'Z', cell 80 is 'Č'
+        u, d = cells[72], cells[80]
+        assert u.label == "Z" and d.label == "Č"
+        cx = 0.5 * (d.x0 + d.x1)
+        z_body = np.array([[cx - 5.0, u.baseline - 17.0], [cx + 5.0, u.baseline - 17.0],
+                           [cx - 5.0, u.baseline], [cx + 5.0, u.baseline]])
+        if "wholly" in name:
+            caron = np.array([[cx - 2.0, d.y0 - 2.5], [cx, d.y0 - 0.5], [cx + 2.0, d.y0 - 2.5]])
+            c_body = np.array([[cx, d.baseline - 17.0], [cx - 5.0, d.baseline - 8.5], [cx + 4.0, d.baseline]])
+        else:
+            caron = np.array([[cx - 2.0, d.y0 - 1.5], [cx, d.y0 + 0.8], [cx + 2.0, d.y0 - 1.5]])
+            c_body = np.array([[cx + 4.0, d.baseline - 17.0], [cx - 4.0, d.baseline - 8.5], [cx + 4.0, d.baseline]])
+        if "empty" in name:
+            return cells, [caron, c_body], {80: [0, 1]}, []
+        return cells, [z_body, caron, c_body], {72: [0], 80: [1, 2]}, []
+
+    if name in ("i_dot_30_70_empty_neighbour", "i_dot_30_70_filled_neighbour"):
+        cells_p1 = tpl.cells_on(0)  # page 1: row 8 is 'i' (cells 64, 65)
+        c0, c1 = cells_p1[64], cells_p1[65]
+        assert c0.label == "i" and c1.label == "i"
+        stem = np.array([[c0.x1 - 2.5, c0.baseline - 8.5], [c0.x1 - 2.5, c0.baseline]])
+        dot = np.array([[c0.x1 - 0.9, c0.baseline - 11.0], [c0.x1 + 2.1, c0.baseline - 11.0]])  # 30% c0, 70% c1
+        if name == "i_dot_30_70_empty_neighbour":
+            return [c0, c1], [stem, dot], {0: [0, 1]}, []
+        stem_c1 = np.array([[c1.x0 + 22.0, c1.baseline - 8.5], [c1.x0 + 22.0, c1.baseline]])
+        return [c0, c1], [stem, dot, stem_c1], {0: [0, 1], 1: [2]}, []
+
+    if name in ("caron_above_row0_Z_cap_height", "caron_above_row0_c_lower",
+                "stray_margin_far_above_row0", "caron_above_empty_row0"):
+        page_idx = 2 if name == "caron_above_row0_c_lower" else 9
+        cells = tpl.cells_on(page_idx)
+        c0 = cells[0]
+        cx = 0.5 * (c0.x0 + c0.x1)
+        caron = np.array([[cx - 2.0, 42.5], [cx, 43.8], [cx + 2.0, 42.5]])
+        if name == "caron_above_row0_Z_cap_height":
+            body = np.array([[cx - 5.0, c0.baseline - 17.0], [cx + 5.0, c0.baseline - 17.0],
+                             [cx - 5.0, c0.baseline], [cx + 5.0, c0.baseline]])
+            return cells, [caron, body], {0: [0, 1]}, []
+        if name == "caron_above_row0_c_lower":
+            body = np.array([[cx + 3.0, c0.baseline - 14.0], [cx - 3.0, c0.baseline - 7.0],
+                             [cx + 3.0, c0.baseline]])
+            return cells, [caron, body], {0: [0, 1]}, []
+        if name == "stray_margin_far_above_row0":
+            far = np.array([[cx - 2.0, 38.0], [cx, 39.5]])
+            low = np.array([[cx - 2.0, 62.0], [cx + 2.0, 70.0]])
+            return cells, [far, low], {0: [1]}, [0]
+        return cells, [caron], {}, [0]
+
+    raise ValueError(name)
+
+
+ASSIGN_STROKES_CASE_NAMES = [
+    "comma_low_above_plus",
+    "comma_low_above_tall_glyph",
+    "period_low_above_plus",
+    "dash_95_5_far_neighbour",
+    "dash_95_5_near_neighbour",
+    "caron_high_above_C_filled_upper_Z",
+    "caron_high_above_C_wholly_in_upper_Z",
+    "caron_high_above_C_empty_upper",
+    "caron_high_wholly_in_empty_upper",
+    "i_dot_30_70_empty_neighbour",
+    "i_dot_30_70_filled_neighbour",
+    "caron_above_row0_Z_cap_height",
+    "caron_above_row0_c_lower",
+    "stray_margin_far_above_row0",
+    "caron_above_empty_row0",
+]
+
+
+@pytest.mark.parametrize("case_name", ASSIGN_STROKES_CASE_NAMES)
+def test_assign_strokes_border_cases(case_name):
+    cells, strokes, want_per_cell, want_stray = _border_case(case_name)
+    per_cell, stray = assign_strokes(strokes, cells)
+    assert per_cell == want_per_cell and stray == want_stray
