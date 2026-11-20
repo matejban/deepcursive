@@ -743,3 +743,28 @@ def test_negative_slant_prefers_left_leaning_variants():
     writer.target_slant = -0.4
     writer.prefer_slant(-0.15)
     assert writer.effective_slant == pytest.approx(-0.4)
+
+
+def test_airy_table_caption_above_stays_with_table_across_page_break(synthetic_bank):
+    """A table caption placed above the table must not be stranded alone at the bottom of a page."""
+    opt = replace(LAYOUT_PRESETS["airy"], **QUIET)
+    table = Table(
+        [[TableCell([Text(f"r{i}")])] for i in range(4)],
+        ["l"],
+        [None],
+        [1, 1],
+        [1] * 5,
+        {},
+        caption=[Text("Tablica 1: Opis")],
+        caption_above=True,
+    )
+    blocks = [Paragraph([Text("redak")]) for _ in range(9)] + [table]
+    setter = _setter(synthetic_bank, opt)
+    pages = layout_document(Document(blocks), setter)
+    assert len(pages) == 2
+    # Table is on page 2, and the caption strokes appear above its top horizontal rule on page 2.
+    h1 = [s for s in pages[1].strokes if np.ptp(s[:, 0]) > 20 and np.ptp(s[:, 1]) < 4]
+    assert h1
+    top_rule = min(float(s[:, 1].min()) for s in h1)
+    caption_on_p1 = [s for s in pages[1].strokes if float(s[:, 1].max()) < top_rule - 2.0]
+    assert len(caption_on_p1) > 5

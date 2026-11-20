@@ -15,6 +15,7 @@ is not split across pages unless it is taller than a page.
 
 from __future__ import annotations
 
+import math
 import re
 from typing import TYPE_CHECKING, Callable
 
@@ -512,6 +513,13 @@ def layout_table(dl: DocumentLayout, table: Table) -> None:
         start = end
 
     if table.caption and table.caption_above:
+        if chunks:
+            s0, e0 = chunks[0]
+            top0 = rule_y.get(s0, baselines[s0] - rows_out[s0][2] - clearance)
+            bot0 = rule_y.get(e0, baselines[e0 - 1] + rows_out[e0 - 1][3] + clearance)
+            table_rows = int(math.ceil((bot0 - top0) * scale / o.pitch))
+            cap_rows = max(1 + o.extra_skip, o.min_line_rows) + 1 + o.extra_skip
+            dl.pages.keep_rows(min(o.last_row - o.first_row, cap_rows + table_rows))
         dl.caption(table.caption)
     dl.pages.skip(1)
     for start, end in chunks:
