@@ -249,6 +249,37 @@ def test_multipage_rmdoc_archive_structure_and_determinism():
         assert len(rm.read_rm_page(zf.read(f"{doc_id}/{page_ids[2]}.rm"))) == 1
 
 
+def test_rmdoc_zip_timestamps_are_deterministic_and_clamped_to_1980(monkeypatch):
+    import time
+
+    pytest.importorskip("rmscene")
+
+    p1 = Page([np.array([[10.0, 20.0], [50.0, 60.0]], dtype=np.float32)])
+    kwargs = dict(
+        name="Determinism",
+        doc_id="11111111-1111-4111-8111-111111111111",
+        page_ids=["22222222-2222-4222-8222-222222222221"],
+        author_id=UUID("33333333-3333-4333-8333-333333333333"),
+        timestamp_ms=1700000000000,  # 2023-11-14 22:13:20 UTC
+    )
+    monkeypatch.setattr(time, "localtime", lambda *_a: time.struct_time((2024, 1, 2, 3, 4, 6, 1, 2, 0)))
+    a = rm.render_rmdoc([p1], **kwargs)
+    monkeypatch.setattr(time, "localtime", lambda *_a: time.struct_time((2026, 11, 20, 16, 5, 34, 4, 324, 0)))
+    b = rm.render_rmdoc([p1], **kwargs)
+    assert a == b
+    with zipfile.ZipFile(io.BytesIO(a)) as zf:
+        for info in zf.infolist():
+            assert info.date_time == (2023, 11, 14, 22, 13, 20)
+            assert info.compress_type == zipfile.ZIP_DEFLATED
+
+    # Pre-1980 timestamps are clamped to 1980-01-01 00:00:00 UTC instead of raising ValueError.
+    for old_ts in (0, -1_000_000):
+        old_arch = rm.render_rmdoc([p1], **{**kwargs, "timestamp_ms": old_ts})
+        with zipfile.ZipFile(io.BytesIO(old_arch)) as zf:
+            for info in zf.infolist():
+                assert info.date_time == (1980, 1, 1, 0, 0, 0)
+
+
 def test_page_order_keys_strictly_increasing_past_650():
     keys = rm._page_order_keys(700)
     assert len(keys) == 700

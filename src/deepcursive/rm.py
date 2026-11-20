@@ -16,6 +16,7 @@ import json
 import time
 import zipfile
 from collections.abc import Iterator, Sequence
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
@@ -381,6 +382,33 @@ def _build_metadata(name: str, timestamp_ms: int) -> dict[str, Any]:
     }
 
 
+_ZIP_EPOCH_S = datetime(1980, 1, 1, tzinfo=timezone.utc).timestamp()
+_ZIP_MAX_S = datetime(2107, 12, 31, 23, 59, 58, tzinfo=timezone.utc).timestamp()
+
+
+def _zip_datetime(timestamp_ms: int) -> tuple[int, int, int, int, int, int]:
+    """UTC ``ZipInfo.date_time`` derived from Unix ms, clamped to valid ZIP years (>= 1980)."""
+    secs = timestamp_ms / 1000.0
+    if secs <= _ZIP_EPOCH_S:
+        return (1980, 1, 1, 0, 0, 0)
+    if secs >= _ZIP_MAX_S:
+        return (2107, 12, 31, 23, 59, 58)
+    dt = datetime.fromtimestamp(secs, tz=timezone.utc)
+    return (dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second)
+
+
+def _write_zip_entry(
+    zf: zipfile.ZipFile,
+    arcname: str,
+    data: bytes,
+    date_time: tuple[int, int, int, int, int, int],
+) -> None:
+    info = zipfile.ZipInfo(arcname, date_time=date_time)
+    info.compress_type = zipfile.ZIP_DEFLATED
+    info.external_attr = 0o600 << 16
+    zf.writestr(info, data)
+
+
 def render_rmdoc(
     pages: Sequence[Page],
     *,
@@ -431,12 +459,13 @@ def render_rmdoc(
     ).encode("utf-8")
     metadata_json = json.dumps(_build_metadata(name, now_ms), indent=4).encode("utf-8")
 
+    date_time = _zip_datetime(now_ms)
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-        zf.writestr(f"{doc_uuid}.content", content_json)
-        zf.writestr(f"{doc_uuid}.metadata", metadata_json)
+        _write_zip_entry(zf, f"{doc_uuid}.content", content_json, date_time)
+        _write_zip_entry(zf, f"{doc_uuid}.metadata", metadata_json, date_time)
         for pid, payload in zip(pids, rm_payloads, strict=True):
-            zf.writestr(f"{doc_uuid}/{pid}.rm", payload)
+            _write_zip_entry(zf, f"{doc_uuid}/{pid}.rm", payload, date_time)
     return buf.getvalue()
 
 
