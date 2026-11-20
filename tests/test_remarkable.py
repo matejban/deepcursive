@@ -365,3 +365,50 @@ def test_xref_rows_of_20_and_19_bytes(eol, monkeypatch):
     pages = read_pdf(pdf)
     assert len(pages) == 3
     np.testing.assert_allclose(pages[2].strokes[0].points, [[10, 90], [50, 50]])
+
+
+def test_layout_of_a_real_export_page():
+    """The structure of a real reMarkable export (tinf.pdf, checked by hand).
+
+    The grid is drawn in device pixels (``0.317 0 0 -0.317 0 594 cm``) as
+    0.5 px gray lines set with ``SCN`` in a named RGB colour space; the ink is
+    under a second, nested ``cm`` (3.15 px per unit, y flipped), with an
+    ``ExtGState`` and a line width of 1.2687 units, and every stroke path
+    starts with a lone ``0 0 m`` before its real ``m``. Expected: the grid is
+    gray and 0.159 pt wide (dropped by the width filter), the ink is 1.269 pt
+    wide, black, and the lone moveto paints nothing.
+    """
+    content = b"""
+    /GSa gs /CSp cs /CSp CS
+    0.317180616 0 0 -0.317180616 0 594 cm
+    q q Q Q q
+    q 1 0 0 1 0 52 cm /CSp CS 0.752941191 0.752941191 0.752941191 SCN
+      0.500000000 w 2 J 2 j []0  d 0 0 m 1404 0 l S Q
+    q 1 0 0 1 702 0 cm /CSp CS 0.752941191 0.752941191 0.752941191 SCN
+      0.500000000 w 2 J 2 j []0  d 0 0 m 0 1872 l S Q
+    q 1 0 0 1 702 0 cm /CSp CS 0 0 0 SCN 1 w 2 J 2 j []0  d Q Q
+    q
+    3.1527779 0 0 -3.1527779 0 1872.75 cm
+    0 0 0 RG 0 0 0 rg 1 w 0 J 0 j
+    /FXE1 gs q 0 0 0 rg 0 0 0 RG 1.26872241 w 1 J 1 j 0 0 m 40.0 570.0 m 42.0 566.0 l 45.0 568.0 l S Q
+    q 0 0 0 rg 0 0 0 RG 1.26872241 w 1 J 1 j 0 0 m 50.0 560.0 m 50.0 560.0 l S Q
+    Q
+    """
+    resources = ("/ColorSpace << /CSp /DeviceRGB >> /ExtGState << /GSa << /Type /ExtGState >> "
+                 "/FXE1 << /Type /ExtGState >> >>")
+    pdf = make_pdf([{"contents": [(content, True)], "resources": resources,
+                     "attrs": "/MediaBox [0 0 445 594]"}])
+    (page,) = read_pdf(pdf)
+    assert (page.width, page.height) == (445.0, 594.0)
+    grid = [s for s in page.strokes if s.width < 0.5]
+    ink = [s for s in page.strokes if s.width >= 0.5]
+    assert len(grid) == 2 and len(ink) == 2  # the lone "0 0 m" painted nothing
+    assert all(s.width == pytest.approx(0.1586, abs=1e-3) for s in grid)
+    assert all(s.color == pytest.approx((0.7529, 0.7529, 0.7529), abs=1e-3) for s in grid)
+    assert all(s.width == pytest.approx(1.2687, abs=1e-3) and s.is_ink() for s in ink)
+    # Device-to-page: x * 3.1528 * 0.31718 pt, y flipped twice -> y down in points.
+    k = 3.1527779 * 0.317180616
+    np.testing.assert_allclose(ink[0].points[0], [40.0 * k, (1872.75 - 570.0 * 3.1527779) * 0.317180616],
+                               atol=1e-3)
+    (pen,) = extract_strokes(pdf)
+    assert len(pen.strokes) == 2  # the grid is gone
