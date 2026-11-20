@@ -348,3 +348,42 @@ def test_export_that_restores_the_ctm_before_stroking(small, tmp_path):
     by_source = {v.source: v for lab in bank.labels() for v in bank.variants(lab)}
     for key, strokes in filled.cells.items():
         assert ink_distance(by_source[key].strokes, normalized(strokes).strokes) < 0.01, key
+
+
+# --------------------------------------------------------------------------
+# registration
+# --------------------------------------------------------------------------
+
+
+def _assert_recovered(bank, filled, tol=0.01):
+    by_source = {v.source.split(":")[0]: v for lab in bank.labels() for v in bank.variants(lab)}
+    assert set(by_source) == set(filled.cells)
+    for key, strokes in filled.cells.items():
+        assert by_source[key].label == filled.labels[key]
+        assert ink_distance(by_source[key].strokes, normalized(strokes).strokes) < tol, key
+
+
+def test_white_page_background_does_not_hide_the_marks(small, tmp_path):
+    tpl, pdf, person = small
+    filled = rm_sim.fill_template(tpl, person, seed=13, empty=0.0)
+    export = rm_sim.export_pdf(tpl, pdf, filled, background=True)
+    page = read_pdf(export)[0]
+    assert page.fills[0].bbox() == pytest.approx((0, 0, 445, 1872 * rm_sim.RM_SCALE), abs=0.01) and page.fills[0].color == (1,)
+    reg = styles.register_page(page, tpl)
+    assert reg is not None and reg.registered and reg.marks_found >= 4 + 13
+    bank, rep = build_style(export, tpl, "x", out_dir=tmp_path / "x")
+    assert rep.unregistered_pages == [] and rep.warnings == []
+    _assert_recovered(bank, filled)
+
+
+@pytest.mark.parametrize("corner", [0, 1, 2, 3])
+def test_a_missing_corner_mark_is_not_replaced_by_a_smaller_mark(small, tmp_path, corner):
+    tpl, pdf, person = small
+    filled = rm_sim.fill_template(tpl, person, seed=14, empty=0.0)
+    export = rm_sim.export_pdf(tpl, pdf, filled, drop_corner=corner, display=(0.95, 9.0, 4.0))
+    for page in read_pdf(export):
+        reg = styles.register_page(page, tpl)
+        # Three corners still fix the map; it is exact (no mark taken for another).
+        assert reg is not None and reg.residual < 0.01, reg
+    bank, rep = build_style(export, tpl, "x", out_dir=tmp_path / "x")
+    _assert_recovered(bank, filled)

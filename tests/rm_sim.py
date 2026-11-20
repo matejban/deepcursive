@@ -181,6 +181,12 @@ def _f(v: float) -> str:
     return f"{v:.3f}"
 
 
+def _g(v: float) -> str:
+    """A number the way the template writer prints it."""
+    t = f"{v:.3f}".rstrip("0").rstrip(".")
+    return "0" if t in ("-0", "") else t
+
+
 def _cr_controls(px: np.ndarray):
     n = len(px)
     for i in range(n - 1):
@@ -221,6 +227,8 @@ def export_pdf(
     marks: bool = True,
     reverse: bool = False,
     pen: str = "nested",
+    background: bool = False,
+    drop_corner: int | None = None,
 ) -> bytes:
     """reMarkable-like export of the filled template.
 
@@ -234,6 +242,10 @@ def export_pdf(
     * ``"restore"``: every stroke is built as ``q <cm> <path> Q`` and stroked
       after the ``Q`` with the width in points, so the path coordinates must
       be taken under the CTM of construction (ISO 32000-1 8.5.2).
+
+    ``background`` paints a white page-sized ``re f`` (in pixels) under everything (an
+    opaque page background, as many exporters write). ``drop_corner`` (0..3:
+    TL, TR, BL, BR) leaves that corner mark out, like a cropped export.
     """
     rng = np.random.default_rng(seed + 1)
     W, H = 445.0, 594.0
@@ -242,6 +254,15 @@ def export_pdf(
     if not marks:
         # Background flattened: drop every filled path (labels and marks).
         streams = [re.sub(rb"[^\n]* f\n", b"", s) for s in streams]
+
+    if drop_corner is not None:
+        out_streams = []
+        for page, st in enumerate(streams):
+            (m,) = [m for m in tpl.marks_on(page, "corner") if m.index == drop_corner]
+            line = f"{_g(m.x0)} {_g(H - m.y1)} {_g(m.x1 - m.x0)} {_g(m.y1 - m.y0)} re f\n".encode()
+            assert line in st, line
+            out_streams.append(st.replace(line, b"", 1))
+        streams = out_streams
 
     def to_export(pts: np.ndarray) -> np.ndarray:
         return pts * scale + np.array([dx, dy])
@@ -265,7 +286,9 @@ def export_pdf(
         # Stream 1 (uncompressed): grid + template, the template scaled into
         # place: user space y-up, so the y offset is measured from the bottom.
         e, f = dx, H - (scale * H + dy)
-        grid = ["q 0.25 w 0.8 0.8 0.8 RG"]
+        # The background in device pixels (1404 x 1872: aspect exactly 0.75).
+        grid = [f"q {RM_SCALE:.6f} 0 0 {-RM_SCALE:.6f} 0 {H:.0f} cm 1 g 0 0 1404 1872 re f Q"] if background else []
+        grid.append("q 0.25 w 0.8 0.8 0.8 RG")
         x = 16.49
         while x < W:
             grid.append(f"{_f(x)} 0 m {_f(x)} {_f(H)} l S")

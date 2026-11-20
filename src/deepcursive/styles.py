@@ -89,17 +89,70 @@ class _Square:
     size: float
 
 
-def _squares(fills: Sequence[FillShape]) -> list[_Square]:
+def _luminance(color: Sequence[float]) -> float:
+    """0 (black) .. 1 (white) for a gray, RGB or CMYK colour (black if unknown)."""
+    c = [min(max(float(v), 0.0), 1.0) for v in color]
+    if len(c) == 1:
+        return c[0]
+    if len(c) == 3:
+        return 0.30 * c[0] + 0.59 * c[1] + 0.11 * c[2]
+    if len(c) == 4:
+        return 1.0 - min(1.0, 0.30 * c[0] + 0.59 * c[1] + 0.11 * c[2] + c[3])
+    return 0.0
+
+
+def _squares(fills: Sequence[FillShape], page_w: float, page_h: float) -> list[_Square]:
+    """Dark filled squares small enough to be registration marks.
+
+    A page background (often a white page-sized ``re f``) or any other large
+    or light rectangle is not a mark.
+    """
+    limit = 0.05 * max(page_w, page_h)
     out = []
     for f in fills:
-        if not f.is_rectangle():
+        if not f.is_rectangle() or _luminance(f.color) > 0.5:
             continue
         x0, y0, x1, y1 = f.bbox()
         w, h = x1 - x0, y1 - y0
         if w <= 0 or h <= 0 or not (0.75 <= w / h <= 1.33):
             continue
-        out.append(_Square(0.5 * (x0 + x1), 0.5 * (y0 + y1), float(np.sqrt(w * h))))
+        size = float(np.sqrt(w * h))
+        if size > limit:
+            continue
+        out.append(_Square(0.5 * (x0 + x1), 0.5 * (y0 + y1), size))
     return out
+
+
+# Template corner marks (Mark.index: 0 TL, 1 TR, 2 BL, 3 BR) in clockwise order.
+_CLOCKWISE = (0, 1, 3, 2)
+
+
+def _page_corners(squares: Sequence[_Square], W: float, H: float) -> dict[int, _Square]:
+    """Corner marks of an export page by page corner (0 TL, 1 TR, 2 BR, 3 BL).
+
+    In each quarter of the page the square nearest the page corner is a
+    corner mark only if it is about as large as the largest of the four:
+    row marks and code bits are 3/5 of a corner mark, so a cropped corner is
+    reported missing instead of being replaced by a smaller mark.
+    """
+    nearest: dict[int, _Square] = {}
+    for k, (tx, ty) in enumerate(((0.0, 0.0), (W, 0.0), (W, H), (0.0, H))):
+        quarter = [s for s in squares if (s.cx < 0.5 * W) == (tx == 0.0) and (s.cy < 0.5 * H) == (ty == 0.0)]
+        if quarter:
+            nearest[k] = min(quarter, key=lambda s: (s.cx - tx) ** 2 + (s.cy - ty) ** 2)
+    if not nearest:
+        return {}
+    big = max(s.size for s in nearest.values())
+    return {k: s for k, s in nearest.items() if s.size >= 0.8 * big}
+
+
+def _similarity_like(A: Affine, max_aniso: float = 1.06) -> bool:
+    """Uniform scale + rotation (+ shift), no mirror: what a tablet can do."""
+    M = A[:, :2]
+    if np.linalg.det(M) <= 0:
+        return False
+    sv = np.linalg.svd(M, compute_uv=False)
+    return bool(sv[1] > 0 and sv[0] / sv[1] <= max_aniso and 0.2 < float(np.sqrt(sv[0] * sv[1])) < 5.0)
 
 
 @dataclass
@@ -110,39 +163,16 @@ class PageRegistration:
     marks_found: int
     registered: bool  # False: no marks, page order and identity assumed
     residual: float = 0.0  # RMS error of the mark fit (pt)
+    rotation: int = 0  # how the template is turned on the export page (degrees, clockwise)
 
 
-def register_page(page: PdfPage, tpl: Template) -> PageRegistration | None:
-    """Locate the template page in an export page from its marks.
-
-    Returns ``None`` if the page has no registration marks. Raises
-    :class:`TemplateError` if the marks say the page belongs to another
-    template.
-    """
+def _read_code(A: Affine, squares: Sequence[_Square], tpl: Template):
+    """Bits of the page code under the map ``A`` (template -> export)."""
     g = tpl.geometry
-    squares = _squares(page.fills)
-    if len(squares) < 4:
-        return None
-    big = max(s.size for s in squares)
-    candidates = [s for s in squares if s.size >= 0.6 * big]
-    if len(candidates) < 4:
-        return None
-    W, H = page.width, page.height
-    corners_export = []
-    for tx, ty in ((0.0, 0.0), (W, 0.0), (0.0, H), (W, H)):
-        best = min(candidates, key=lambda s: (s.cx - tx) ** 2 + (s.cy - ty) ** 2)
-        corners_export.append((best.cx, best.cy))
-    if len({c for c in corners_export}) < 4:
-        return None
-    # Any page has the same corner positions.
-    template_corners = [m.center for m in sorted(tpl.marks_on(0, "corner"), key=lambda m: m.index)]
-    A = fit_affine(np.array(template_corners), np.array(corners_export))
     scale = float(np.sqrt(abs(np.linalg.det(A[:, :2]))))
-    if not (0.2 < scale < 5.0):
-        return None
     tol = 0.45 * g.code_pitch * scale
 
-    def present(center: tuple[float, float], size: float) -> _Square | None:
+    def present(center, size):
         p = apply_affine(A, np.array([center]))[0]
         best, best_d = None, tol
         for s in squares:
@@ -152,35 +182,67 @@ def register_page(page: PdfPage, tpl: Template) -> PageRegistration | None:
         return best
 
     value = 0
-    matched_src, matched_dst = list(template_corners), list(corners_export)
+    matched: list[tuple[tuple[float, float], tuple[float, float]]] = []
     for bit in range(g.code_bits):
         x = g.code_left + bit * g.code_pitch + 0.5 * g.code_mark
         y = g.code_top + 0.5 * g.code_mark
         s = present((x, y), g.code_mark)
         if s is not None:
             value |= 1 << bit
-            matched_src.append((x, y))
-            matched_dst.append((s.cx, s.cy))
-    page_no = value & 0x3F
-    id_bits = value >> 6
-    if id_bits != tpl.id_bits:
-        raise TemplateError(
-            f"page {page.index + 1} of the filled PDF was printed from another template "
-            f"(its marks encode template bits {id_bits:#05x}, {tpl.id} has {tpl.id_bits:#05x}); "
-            "use the template.json that was generated together with the filled-in PDF"
-        )
-    if page_no >= tpl.num_pages:
-        raise TemplateError(f"page {page.index + 1} of the filled PDF claims to be template page "
-                            f"{page_no + 1}, but the template has {tpl.num_pages} pages")
-    for m in tpl.marks_on(page_no, "row"):
-        s = present(m.center, m.x1 - m.x0)
-        if s is not None:
-            matched_src.append(m.center)
-            matched_dst.append((s.cx, s.cy))
-    A = fit_affine(np.array(matched_src), np.array(matched_dst))
-    resid = apply_affine(A, np.array(matched_src)) - np.array(matched_dst)
-    rms = float(np.sqrt((resid**2).sum(axis=1).mean()))
-    return PageRegistration(page.index, page_no, invert_affine(A), len(matched_src), True, rms)
+            matched.append(((x, y), (s.cx, s.cy)))
+    return value, matched, present
+
+
+def register_page(page: PdfPage, tpl: Template) -> PageRegistration | None:
+    """Locate the template page in an export page from its marks.
+
+    Returns ``None`` if the page has no registration marks (fewer than three
+    corner marks). Raises :class:`TemplateError` if the marks say the page
+    belongs to another template.
+    """
+    W, H = page.width, page.height
+    squares = _squares(page.fills, W, H)
+    corners = _page_corners(squares, W, H)
+    if len(corners) < 3:
+        return None
+    tcorner = {m.index: m.center for m in tpl.marks_on(0, "corner")}  # same on every page
+    for rot in (0,):
+        src, dst = [], []
+        for k in range(4):
+            q = (k + rot) % 4
+            if q in corners:
+                src.append(tcorner[_CLOCKWISE[k]])
+                dst.append((corners[q].cx, corners[q].cy))
+        A = fit_affine(np.array(src), np.array(dst))
+        if not _similarity_like(A):
+            continue
+        fit = apply_affine(A, np.array(src)) - np.array(dst)
+        if float(np.abs(fit).max()) > 0.02 * max(W, H):
+            continue  # four squares that are not the corners of the template
+        value, matched, present = _read_code(A, squares, tpl)
+        page_no = value & 0x3F
+        id_bits = value >> 6
+        if id_bits != tpl.id_bits:
+            raise TemplateError(
+                f"page {page.index + 1} of the filled PDF was printed from another template "
+                f"(its marks encode template bits {id_bits:#05x}, {tpl.id} has {tpl.id_bits:#05x}); "
+                "use the template.json that was generated together with the filled-in PDF"
+            )
+        if page_no >= tpl.num_pages:
+            raise TemplateError(f"page {page.index + 1} of the filled PDF claims to be template page "
+                                f"{page_no + 1}, but the template has {tpl.num_pages} pages")
+        matched_src = list(src) + [a for a, _ in matched]
+        matched_dst = list(dst) + [b for _, b in matched]
+        for m in tpl.marks_on(page_no, "row"):
+            s = present(m.center, m.x1 - m.x0)
+            if s is not None:
+                matched_src.append(m.center)
+                matched_dst.append((s.cx, s.cy))
+        A = fit_affine(np.array(matched_src), np.array(matched_dst))
+        resid = apply_affine(A, np.array(matched_src)) - np.array(matched_dst)
+        rms = float(np.sqrt((resid**2).sum(axis=1).mean()))
+        return PageRegistration(page.index, page_no, invert_affine(A), len(matched_src), True, rms, 90 * rot)
+    return None
 
 
 # ==========================================================================
