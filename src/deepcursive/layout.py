@@ -20,7 +20,7 @@ import math
 import re
 import sys
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 
@@ -605,6 +605,53 @@ def break_lines(words: list[_Word], first_width: float, width: float, space: flo
 
 
 # --------------------------------------------------------------------------
+# Layout metadata (read-only accounting for inspection / evaluation)
+# --------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class PlacedBlock:
+    """Ink bounding box of one placed visual unit on a page (in points)."""
+
+    page: int  # 0-based page index
+    kind: str  # "line" | "formula" | "cell" | "code" | "footnote" | "figure" | "rule" | "marker"
+    bbox: tuple[float, float, float, float]  # (x0, y0, x1, y1)
+    baseline: float | None = None  # effective baseline y (includes wobble/slant)
+    nominal_baseline: float | None = None  # grid baseline y before wobble/slant
+
+
+@dataclass(frozen=True)
+class LineBaseline:
+    """Baseline of one laid-out line on a page (for grid-alignment checks)."""
+
+    page: int  # 0-based page index
+    kind: str  # "line" | "formula" | "cell" | "code" | "footnote"
+    y: float  # effective baseline y in page pt
+    nominal_y: float  # grid baseline y before wobble/slant
+
+
+@dataclass
+class LayoutInfo:
+    """Read-only geometry and accounting collected during layout."""
+
+    options: LayoutOptions
+    blocks: list[PlacedBlock] = field(default_factory=list)
+    baselines: list[LineBaseline] = field(default_factory=list)
+    table_cells_source: int = 0
+    table_cells_rendered: int = 0
+
+
+def _strokes_bbox(strokes: list[Stroke]) -> tuple[float, float, float, float] | None:
+    if not strokes:
+        return None
+    pts = np.concatenate(strokes, axis=0)
+    if len(pts) == 0:
+        return None
+    return (float(pts[:, 0].min()), float(pts[:, 1].min()),
+            float(pts[:, 0].max()), float(pts[:, 1].max()))
+
+
+# --------------------------------------------------------------------------
 # Pages
 # --------------------------------------------------------------------------
 
@@ -660,6 +707,56 @@ class PageBuilder:
         #: Footnote lines waiting for the bottom of the current page.
         self._notes: list[InkBox] = []
         self._finished: set[int] = set()
+        #: Read-only geometry recorded for evaluation (never affects layout/RNG).
+        self.blocks: list[PlacedBlock] = []
+        self.baselines: list[LineBaseline] = []
+        self.table_cells_source: int = 0
+        self.table_cells_rendered: int = 0
+
+    def record_bbox(
+        self,
+        page: int,
+        kind: str,
+        bbox: tuple[float, float, float, float],
+        *,
+        baseline: float | None = None,
+        nominal_baseline: float | None = None,
+        record_baseline: bool = False,
+    ) -> None:
+        self.blocks.append(PlacedBlock(page, kind, bbox, baseline, nominal_baseline))
+        if record_baseline and baseline is not None:
+            nom = baseline if nominal_baseline is None else nominal_baseline
+            self.baselines.append(LineBaseline(page, kind, baseline, nom))
+
+    def record_block(
+        self,
+        page: int,
+        kind: str,
+        strokes: list[Stroke],
+        *,
+        baseline: float | None = None,
+        nominal_baseline: float | None = None,
+        record_baseline: bool = False,
+    ) -> None:
+        bbox = _strokes_bbox(strokes)
+        if bbox is not None:
+            self.record_bbox(page, kind, bbox, baseline=baseline, nominal_baseline=nominal_baseline,
+                             record_baseline=record_baseline)
+
+    def record_baseline(self, page: int, kind: str, y: float, nominal_y: float) -> None:
+        self.baselines.append(LineBaseline(page, kind, y, nominal_y))
+
+    def extend_last_block(self, strokes: list[Stroke]) -> None:
+        """Merge decoration strokes (e.g. heading underline) into the last block's bbox."""
+        bbox = _strokes_bbox(strokes)
+        if bbox is None or not self.blocks:
+            return
+        last = self.blocks[-1]
+        if last.page != len(self.pages) - 1:
+            return
+        a = last.bbox
+        merged = (min(a[0], bbox[0]), min(a[1], bbox[1]), max(a[2], bbox[2]), max(a[3], bbox[3]))
+        self.blocks[-1] = PlacedBlock(last.page, last.kind, merged, last.baseline, last.nominal_baseline)
 
     @property
     def at_page_top(self) -> bool:
@@ -754,9 +851,15 @@ class PageBuilder:
                                      (x0 + 0.3 * o.text_width, y_rule + float(self.rng.normal(0, 0.4))),
                                      self.rng, wobble=0.004, max_wobble=0.8)
         page = self.pages[-1]
+        page_idx = len(self.pages) - 1
         page.strokes.append(rule)
+        self.record_block(page_idx, "rule", [rule])
         for box, y in zip(self._notes, ys):
-            page.strokes.extend(box.shifted(x0 + getattr(box, "indent", 0.0), y))
+            shifted = box.shifted(x0 + getattr(box, "indent", 0.0), y)
+            page.strokes.extend(shifted)
+            if shifted:
+                self.record_block(page_idx, "footnote", shifted, baseline=float(y),
+                                  nominal_baseline=float(y), record_baseline=True)
         self._notes = []
 
     def _columns(self, strokes: list[Stroke]) -> tuple[np.ndarray, np.ndarray]:
@@ -820,7 +923,8 @@ class PageBuilder:
         return row
 
     def place(self, box: InkBox, x: float, *, wobble: bool = True,
-              notes: list[InkBox] | None = None, block: bool = False) -> tuple[float, float]:
+              notes: list[InkBox] | None = None, block: bool = False,
+              kind: str = "line", record: bool = True) -> tuple[float, float]:
         """Put a line on the next free baseline; returns ``(x, baseline_y)``.
 
         ``notes`` are footnote lines that must end up on the same page.
@@ -828,9 +932,8 @@ class PageBuilder:
         nothing may be written beside: the next line goes below its lowest
         ink over the whole width of the page.
         """
-        strokes = box.shifted(x, 0.0)
-        if wobble:
-            strokes = self._imperfect(strokes, x)
+        unwobbled = box.shifted(x, 0.0)
+        strokes = self._imperfect(unwobbled, x) if wobble else unwobbled
         saved_bottom = None
         if block and self._airy and not self.at_page_top:
             finite = self._bottom[np.isfinite(self._bottom)]
@@ -857,19 +960,32 @@ class PageBuilder:
             self._bottom = saved_bottom
         y = row * self.opt.pitch
         off = np.array([0.0, y], dtype=np.float32)
-        strokes = [s + off for s in strokes]
+        placed = [s + off for s in strokes]
         self.row = row
         self.pending_rows = 0
         self.loose_rows = 0
-        self.add_strokes(strokes)
+        self.add_strokes(placed)
         self._notes.extend(notes)
         if self.on_place is not None:
             self.on_place()
-        if block and strokes:
-            low = max(float(s[:, 1].max()) for s in strokes)
+        if block and placed:
+            low = max(float(s[:, 1].max()) for s in placed)
             self._bottom = np.maximum(self._bottom, low)
             if self._airy:
                 self.row = max(self.row, self.ink_row)
+        if record and placed:
+            has_baseline = kind in ("line", "code", "formula", "footnote", "cell")
+            eff_y: float | None = None
+            nom_y: float | None = None
+            if has_baseline:
+                nom_y = float(y)
+                if wobble and unwobbled:
+                    dy = np.concatenate(strokes, axis=0)[:, 1] - np.concatenate(unwobbled, axis=0)[:, 1]
+                    eff_y = float(y + float(np.median(dy)))
+                else:
+                    eff_y = nom_y
+            self.record_block(len(self.pages) - 1, kind, placed, baseline=eff_y,
+                              nominal_baseline=nom_y, record_baseline=has_baseline)
         return x, y
 
     def _imperfect(self, strokes: list[Stroke], x0: float) -> list[Stroke]:
@@ -1082,11 +1198,13 @@ class DocumentLayout:
             if not o.heading_caps and box.strokes:
                 actual_low = max(float(s[:, 1].max()) for s in page.strokes[-len(box.strokes):])
                 uy = max(uy, actual_low + 3.5)
-            self.pages.add_strokes([
+            underline = [
                 handdrawn.wobbly_line((x - 2.0, uy + float(self.rng.normal(0, 0.6))),
                                       (x + box.width + 4.0, uy + float(self.rng.normal(0, 0.8))),
                                       self.rng, wobble=0.004, max_wobble=1.2)
-            ])
+            ]
+            self.pages.add_strokes(underline)
+            self.pages.extend_last_block(underline)
 
     def para(self, block: Paragraph) -> None:
         o = self.opt
@@ -1137,12 +1255,17 @@ class DocumentLayout:
             if not lines or first_left is not None or not item.marker:
                 continue  # no marker: a label written inline, or the item goes on
             _, y, _, page = lines[0]  # the first line may be on the page before the last one
+            page_idx = self.pages.pages.index(page)
             if marker is None:
                 cx = marker_x + 0.35 * o.pitch + float(self.rng.normal(0, 0.4))
                 cy = y - 0.3 * size + float(self.rng.normal(0, 0.3))
-                self.pages.add_strokes(_bullet((cx, cy), 0.16 * size, self.rng), page)
+                mstrokes = _bullet((cx, cy), 0.16 * size, self.rng)
+                self.pages.add_strokes(mstrokes, page)
+                self.pages.record_block(page_idx, "marker", mstrokes)
             else:
-                self.pages.add_strokes(marker.shifted(marker_x + self._jitter_x(), y), page)
+                mstrokes = marker.shifted(marker_x + self._jitter_x(), y)
+                self.pages.add_strokes(mstrokes, page)
+                self.pages.record_block(page_idx, "marker", mstrokes)
 
     def display(self, block: DisplayMath) -> None:
         from .displaymath import layout_display
@@ -1192,7 +1315,7 @@ class DocumentLayout:
             box = self.setter.monospace(line, size, advance)
             if k and box.width > avail > 0.0:
                 box = _scaled(box, avail / box.width)
-            self.pages.place(box, left + self._jitter_x())
+            self.pages.place(box, left + self._jitter_x(), kind="code")
 
     def rule(self, block: Rule) -> None:
         o = self.opt
@@ -1200,7 +1323,7 @@ class DocumentLayout:
         box = InkBox([handdrawn.wobbly_line((0.0, -0.3 * o.pitch), (o.text_width * 0.6, -0.3 * o.pitch),
                                             self.rng, wobble=0.004, max_wobble=1.0)],
                      o.text_width * 0.6, 0.3 * o.pitch, 0.0)
-        self.pages.place(box, o.text_left + 0.2 * o.text_width, wobble=False)
+        self.pages.place(box, o.text_left + 0.2 * o.text_width, wobble=False, kind="rule")
 
     def vspace(self, block: VSpace) -> None:
         self.pages.skip(max(0, block.rows) + 1)
@@ -1235,7 +1358,15 @@ class DocumentLayout:
             handler(block)
         self._collect_setter_issues()
         self._place_waiting()
-        return self.pages.finish()
+        pages = self.pages.finish()
+        self.layout_info = LayoutInfo(
+            options=self.opt,
+            blocks=list(self.pages.blocks),
+            baselines=list(self.pages.baselines),
+            table_cells_source=self.pages.table_cells_source,
+            table_cells_rendered=self.pages.table_cells_rendered,
+        )
+        return pages
 
 
 def _bullet(center: tuple[float, float], size: float, rng: np.random.Generator) -> list[Stroke]:
@@ -1258,4 +1389,5 @@ def layout_document(
     layout = DocumentLayout(setter, options, rng)
     pages = layout.run(doc)
     setter.layout_issues = layout.issues
+    setter.layout_info = layout.layout_info
     return pages

@@ -308,6 +308,8 @@ def layout_table(dl: DocumentLayout, table: Table) -> None:
     pad = 0.6 * size
     space = o.word_gap * size
 
+    dl.pages.table_cells_source += sum(len(row) for row in table.rows)
+
     # Words of every cell, laid out once.
     grid: list[list[tuple[TableCell, int, list]]] = []  # (cell, first column, words)
     for row in table.rows:
@@ -539,9 +541,12 @@ def layout_table(dl: DocumentLayout, table: Table) -> None:
     for start, end in chunks:
         origin = baselines[start]
         strokes = []
+        cell_ranges = []
         for r in range(start, end):
             cells_out, last_y, asc, row_bottom = rows_out[r]
-            for left, width, a, boxes, ys in cells_out:
+            for (cell, _, _, _), (left, width, a, boxes, ys) in zip(grid[r], cells_out):
+                s0 = len(strokes)
+                line_ys = []
                 for box, cy in zip(boxes, ys):
                     if a == "r":
                         bx = left + width - box.width
@@ -549,7 +554,11 @@ def layout_table(dl: DocumentLayout, table: Table) -> None:
                         bx = left + 0.5 * (width - box.width)
                     else:
                         bx = left
-                    strokes.extend(box.shifted(bx, baselines[r] - origin + cy))
+                    by = baselines[r] - origin + cy
+                    strokes.extend(box.shifted(bx, by))
+                    if box.strokes:
+                        line_ys.append(by)
+                cell_ranges.append((cell, s0, len(strokes), baselines[r] - origin, line_ys))
         # Horizontal rules.
         top_y = None
         bot_y = None
@@ -617,7 +626,26 @@ def layout_table(dl: DocumentLayout, table: Table) -> None:
         x0 = max(o.text_left - 0.5 * o.pitch, x0)
         # Footnotes of the cells go to the bottom of the page this part is on.
         note_lines = [line for r in range(start, end) for line in row_notes[r]] or None
-        dl.pages.place(box, x0, wobble=False, block=True, notes=note_lines)
+        px, py = dl.pages.place(box, x0, wobble=False, block=True, notes=note_lines, record=False)
+        page_idx = len(dl.pages.pages) - 1
+        for cell, s0, s1, row_y, line_ys in cell_ranges:
+            cstrokes = strokes[s0:s1]
+            if cstrokes or not cell.inlines:
+                dl.pages.table_cells_rendered += 1
+            if cstrokes:
+                cpts = np.concatenate(cstrokes, axis=0)
+                cbbox = (
+                    float(cpts[:, 0].min()) + px,
+                    float(cpts[:, 1].min()) + py,
+                    float(cpts[:, 0].max()) + px,
+                    float(cpts[:, 1].max()) + py,
+                )
+                row_base = float(py + row_y * scale)
+                dl.pages.record_bbox(page_idx, "cell", cbbox, baseline=row_base,
+                                     nominal_baseline=row_base, record_baseline=False)
+                for by in line_ys:
+                    ly = float(py + by * scale)
+                    dl.pages.record_baseline(page_idx, "cell", ly, ly)
     if table.caption and not table.caption_above:
         dl.caption(table.caption)
 
@@ -672,7 +700,7 @@ def layout_figure(dl: DocumentLayout, fig: Figure) -> None:
     box = InkBox(strokes, width, height + 1.0, 1.0)
     dl.pages.skip(1)
     x0 = o.text_left + 0.5 * (o.text_width - width)
-    dl.pages.place(box, x0, wobble=False, block=True)
+    dl.pages.place(box, x0, wobble=False, block=True, kind="figure")
     if fig.caption:
         dl.caption(fig.caption)
 

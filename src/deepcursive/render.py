@@ -13,7 +13,7 @@ from .engines.mathtext import MathtextEngine
 from .engines.registry import get_engine
 from .glyphs import Coverage, GlyphWriter, Jitter
 from .latex import parse_latex
-from .layout import InkSetter, LayoutOptions, layout_document, layout_preset
+from .layout import InkSetter, LayoutInfo, LayoutOptions, layout_document, layout_preset
 from .markdown import parse_markdown
 from .pdf import GRID_PITCH, Page, render_pdf
 from .symbols import SymbolBank, default_bank
@@ -47,6 +47,8 @@ class RenderResult:
     engine_name: str = "mathtext"
     #: Everything that was not laid out as intended, with its page.
     issues: list[Issue] = field(default_factory=list)
+    #: Read-only layout geometry and accounting (blocks, baselines, table cells).
+    layout: LayoutInfo | None = None
 
     @property
     def strict_failures(self) -> list[Issue]:
@@ -99,7 +101,8 @@ def render_document(
     pdf = render_pdf(pages, width=options.page_width, height=options.page_height,
                      grid=GRID_PITCH if grid else None)
     return RenderResult(pages, pdf, writer.coverage, setter.unsupported, setter.engine_fallbacks,
-                        getattr(formula_engine, "name", engine), list(getattr(setter, "layout_issues", [])))
+                        getattr(formula_engine, "name", engine), list(getattr(setter, "layout_issues", [])),
+                        getattr(setter, "layout_info", None))
 
 
 def render_file(
