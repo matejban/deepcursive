@@ -1,0 +1,638 @@
+"""End-to-end formula legibility evaluation pipeline and report formatting."""
+
+from __future__ import annotations
+
+from collections import Counter
+from collections.abc import Sequence
+from datetime import datetime, timezone
+import json
+from pathlib import Path
+import time
+from typing import Any
+
+from .. import mathwriting
+from ..paths import REPO_ROOT
+from ..raster import rasterize
+from .judges import FakeJudge, Judge, Pix2TextJudge, TexTellerJudge
+from .metrics import (
+    ALL_SUBSETS,
+    PilotGateDecision,
+    SampleScore,
+    compare_systems_on_intersection,
+    compute_subset_metrics,
+    evaluate_pilot_gate,
+    score_formula,
+)
+from .sets import EvalSet, load_eval_set
+from .systems import (
+    EvalFormula,
+    FormulaSystem,
+    HumanSystem,
+    MathtextSystem,
+    ModelSystem,
+    SampleOutput,
+)
+
+DEFAULT_RASTER_CONFIG_PATH = REPO_ROOT / "eval" / "raster.json"
+
+DEFAULT_RASTER_CONFIG: dict[str, Any] = {
+    "height": 192,
+    "padding": 0.12,
+    "line_width": None,
+    "max_width": None,
+    "smooth": True,
+}
+
+SUBSET_LABELS: dict[str, str] = {
+    "all": "All",
+    "short": "Short (q1+q2)",
+    "q1": "q1",
+    "q2": "q2",
+    "q3": "q3",
+    "q4": "q4",
+    "has_frac": r"Has `\frac`",
+    "has_sqrt": r"Has `\sqrt`",
+    "has_bigop": r"Has `\sum/\int/\prod`",
+    "has_matrix": "Has matrix",
+}
+
+
+def load_raster_config(path: str | Path | None = None) -> dict[str, Any]:
+    """Load rasterization parameters from JSON (default ``eval/raster.json``)."""
+    cfg_path = Path(path) if path is not None else DEFAULT_RASTER_CONFIG_PATH
+    data = json.loads(cfg_path.read_text(encoding="utf-8"))
+    cfg = dict(DEFAULT_RASTER_CONFIG)
+    for key in DEFAULT_RASTER_CONFIG:
+        if key in data:
+            cfg[key] = data[key]
+    return cfg
+
+
+def load_eval_formulas(
+    eval_set: EvalSet,
+    *,
+    split: str | None = None,
+    data_root: Path | None = None,
+    limit: int | None = None,
+) -> tuple[str, list[EvalFormula]]:
+    """Load InkML strokes and labels for every item in ``eval_set``."""
+    resolved_split = split or eval_set.split
+    if not resolved_split:
+        raise ValueError(
+            "Could not determine MathWriting split from set file header; pass --split explicitly."
+        )
+    sdir = mathwriting.split_dir(resolved_split, root=data_root)
+    items = eval_set.items[:limit] if limit is not None else eval_set.items
+    formulas: list[EvalFormula] = []
+    for item in items:
+        ink_path = sdir / f"{item.sample_id}.inkml"
+        if not ink_path.is_file():
+            raise FileNotFoundError(
+                f"InkML file not found for sample {item.sample_id!r}: {ink_path}"
+            )
+        ink = mathwriting.read_inkml(ink_path)
+        formulas.append(
+            EvalFormula(
+                sample_id=item.sample_id,
+                quartile=item.quartile,
+                label=mathwriting.label_of(ink),
+                strokes=ink.strokes,
+            )
+        )
+    return resolved_split, formulas
+
+
+def build_judge(
+    judge_name: str,
+    *,
+    batch_size: int | None = None,
+    local_files_only: bool = False,
+) -> Judge:
+    """Instantiate a formula-recognition judge by CLI name (always on CPU)."""
+    if judge_name == "texteller":
+        kwargs: dict[str, Any] = {"device": "cpu", "local_files_only": local_files_only}
+        if batch_size is not None:
+            kwargs["batch_size"] = batch_size
+        return TexTellerJudge(**kwargs)
+    if judge_name == "pix2text":
+        kwargs = {"device": "cpu", "local_files_only": local_files_only}
+        if batch_size is not None:
+            kwargs["batch_size"] = batch_size
+        return Pix2TextJudge(**kwargs)
+    if judge_name == "fake":
+        return FakeJudge("x", name="fake")
+    raise ValueError(f"Unknown judge {judge_name!r} (expected 'texteller', 'pix2text', or 'fake')")
+
+
+def build_systems(
+    system_names: Sequence[str],
+    *,
+    checkpoint: str | Path | None = None,
+    device: str = "auto",
+    temperature: float = 0.7,
+    top_p: float = 0.95,
+    max_ink_len: int = 1024,
+    model_batch_size: int = 16,
+) -> list[FormulaSystem]:
+    """Build requested evaluation systems in order."""
+    systems: list[FormulaSystem] = []
+    seen: set[str] = set()
+    for name in system_names:
+        if name in seen:
+            continue
+        seen.add(name)
+        if name == "human":
+            systems.append(HumanSystem())
+        elif name == "mathtext":
+            systems.append(MathtextSystem())
+        elif name == "model":
+            if checkpoint is None:
+                raise ValueError("System 'model' requires --checkpoint PATH.")
+            systems.append(
+                ModelSystem(
+                    checkpoint,
+                    device=device,
+                    temperature=temperature,
+                    top_p=top_p,
+                    max_len=max_ink_len,
+                    batch_size=model_batch_size,
+                )
+            )
+        else:
+            raise ValueError(f"Unknown system {name!r} (expected 'human', 'mathtext', or 'model')")
+    return systems
+
+
+def _build_system_report(
+    *,
+    formulas: Sequence[EvalFormula],
+    scores_by_id: dict[str, SampleScore],
+    unsupported_by_id: dict[str, str],
+    finished_count: int | None,
+    finished_denom: int | None,
+    elapsed_seconds: float,
+    same_judge_selection: bool = False,
+    extra_meta: dict[str, Any] | None = None,
+) -> tuple[dict[str, Any], list[SampleScore]]:
+    total = len(formulas)
+    supported_scores: list[SampleScore] = []
+    sample_records: list[dict[str, Any]] = []
+    reason_counts: Counter[str] = Counter()
+
+    for item in formulas:
+        if item.sample_id in unsupported_by_id:
+            reason = unsupported_by_id[item.sample_id]
+            reason_counts[reason] += 1
+            sample_records.append(
+                {
+                    "id": item.sample_id,
+                    "quartile": item.quartile,
+                    "supported": False,
+                    "unsupported_reason": reason,
+                    "ref_raw": item.label,
+                }
+            )
+        else:
+            sc = scores_by_id[item.sample_id]
+            supported_scores.append(sc)
+            rec = sc.to_dict()
+            rec["id"] = rec.pop("sample_id")
+            rec["supported"] = True
+            rec["unsupported_reason"] = None
+            sample_records.append(rec)
+
+    supported_n = len(supported_scores)
+    unsupported_n = total - supported_n
+    subsets = compute_subset_metrics(supported_scores)
+    finished_rate = (
+        None
+        if finished_count is None or not finished_denom
+        else finished_count / finished_denom
+    )
+
+    report: dict[str, Any] = {
+        "available": True,
+        "unavailable_reason": None,
+        "total": total,
+        "supported": supported_n,
+        "unsupported": unsupported_n,
+        "support_rate": (supported_n / total) if total > 0 else 0.0,
+        "unsupported_reasons": dict(reason_counts),
+        "finished": finished_count,
+        "finished_total": finished_denom,
+        "finished_rate": finished_rate,
+        "same_judge_selection": same_judge_selection,
+        "elapsed_seconds": round(elapsed_seconds, 3),
+        "subsets": {k: v.to_dict() for k, v in subsets.items()},
+        "samples": sample_records,
+    }
+    if extra_meta:
+        report.update(extra_meta)
+    return report, supported_scores
+
+
+def _evaluate_one_system(
+    system: FormulaSystem,
+    formulas: Sequence[EvalFormula],
+    judge: Judge,
+    raster_cfg: dict[str, Any],
+    *,
+    num_samples: int,
+    seed: int,
+    log=print,
+) -> tuple[dict[str, dict[str, Any]], dict[str, list[SampleScore]]]:
+    """Generate ink, rasterize, judge, and score one system (plus best-of-N if applicable)."""
+    if not system.available:
+        log(f"[{system.name}] unavailable: {system.unavailable_reason}")
+        return (
+            {
+                system.name: {
+                    "available": False,
+                    "unavailable_reason": system.unavailable_reason,
+                    "total": len(formulas),
+                    "supported": 0,
+                    "unsupported": len(formulas),
+                    "support_rate": 0.0,
+                    "unsupported_reasons": {},
+                    "finished": None,
+                    "finished_total": None,
+                    "finished_rate": None,
+                    "same_judge_selection": False,
+                    "elapsed_seconds": 0.0,
+                    "subsets": {},
+                    "samples": [],
+                }
+            },
+            {},
+        )
+
+    eff_samples = num_samples if system.supports_multi_sample else 1
+    t0 = time.monotonic()
+    outputs_per_formula = system.generate(formulas, num_samples=eff_samples, seed=seed)
+    gen_elapsed = time.monotonic() - t0
+
+    unsupported_by_id: dict[str, str] = {}
+    # Flatten all supported samples into one list of (formula_idx, sample_k, SampleOutput)
+    jobs: list[tuple[int, int, SampleOutput]] = []
+    for f_idx, (item, samples) in enumerate(zip(formulas, outputs_per_formula)):
+        if not samples or not samples[0].supported:
+            reason = samples[0].unsupported_reason if samples else "no_output"
+            unsupported_by_id[item.sample_id] = reason or "unsupported"
+            continue
+        for k, sample_out in enumerate(samples):
+            jobs.append((f_idx, k, sample_out))
+
+    supported_n = len(formulas) - len(unsupported_by_id)
+    log(
+        f"[{system.name}] generated {supported_n}/{len(formulas)} supported "
+        f"(x{eff_samples} sample(s), {gen_elapsed:.1f}s); rasterizing & judging {len(jobs)} image(s)..."
+    )
+
+    t_judge = time.monotonic()
+    images = [rasterize(sample_out.strokes or [], **raster_cfg) for _, _, sample_out in jobs]
+    predictions = judge.read(images) if images else []
+    judge_elapsed = time.monotonic() - t_judge
+    total_elapsed = time.monotonic() - t0
+
+    # Group scored candidates by formula index
+    per_formula_scores: dict[int, list[SampleScore]] = {}
+    for (f_idx, k, sample_out), pred in zip(jobs, predictions):
+        item = formulas[f_idx]
+        sc = score_formula(
+            item.sample_id,
+            item.quartile,
+            item.label,
+            pred,
+            finished=sample_out.finished,
+            best_sample_index=k if eff_samples > 1 else None,
+        )
+        per_formula_scores.setdefault(f_idx, []).append(sc)
+
+    extra_meta: dict[str, Any] = {
+        "generation_seconds": round(gen_elapsed, 3),
+        "judge_seconds": round(judge_elapsed, 3),
+    }
+    if isinstance(system, ModelSystem) and system.checkpoint_meta:
+        extra_meta["checkpoint"] = str(system.checkpoint_path)
+        extra_meta["checkpoint_meta"] = system.checkpoint_meta
+
+    # Primary N = 1 report (sample k = 0)
+    n1_scores_by_id: dict[str, SampleScore] = {}
+    n1_finished_flags: list[bool] = []
+    for f_idx, cands in per_formula_scores.items():
+        first = cands[0]
+        if eff_samples > 1:
+            # Strip best_sample_index on the primary N=1 entry
+            first = SampleScore(
+                sample_id=first.sample_id,
+                quartile=first.quartile,
+                content_tags=first.content_tags,
+                ref_raw=first.ref_raw,
+                ref_canon=first.ref_canon,
+                pred_raw=first.pred_raw,
+                pred_canon=first.pred_canon,
+                ref_tokens=first.ref_tokens,
+                edits=first.edits,
+                substitutions=first.substitutions,
+                deletions=first.deletions,
+                insertions=first.insertions,
+                cer=first.cer,
+                exact=first.exact,
+                finished=first.finished,
+                best_sample_index=None,
+            )
+        n1_scores_by_id[first.sample_id] = first
+        if first.finished is not None:
+            n1_finished_flags.append(first.finished)
+
+    n1_fin_count = sum(n1_finished_flags) if n1_finished_flags else None
+    n1_fin_total = len(n1_finished_flags) if n1_finished_flags else None
+    n1_report, n1_scores = _build_system_report(
+        formulas=formulas,
+        scores_by_id=n1_scores_by_id,
+        unsupported_by_id=unsupported_by_id,
+        finished_count=n1_fin_count,
+        finished_denom=n1_fin_total,
+        elapsed_seconds=total_elapsed,
+        same_judge_selection=False,
+        extra_meta=extra_meta,
+    )
+
+    reports: dict[str, dict[str, Any]] = {system.name: n1_report}
+    scored_map: dict[str, list[SampleScore]] = {system.name: n1_scores}
+
+    # Best-of-N report when N > 1
+    if eff_samples > 1:
+        best_name = f"{system.name}_best_of_{eff_samples}"
+        best_scores_by_id: dict[str, SampleScore] = {}
+        all_finished_flags: list[bool] = []
+        selected_finished_flags: list[bool] = []
+        for f_idx, cands in per_formula_scores.items():
+            for c in cands:
+                if c.finished is not None:
+                    all_finished_flags.append(c.finished)
+            best = min(cands, key=lambda sc: (sc.edits, sc.best_sample_index or 0))
+            best_scores_by_id[best.sample_id] = best
+            if best.finished is not None:
+                selected_finished_flags.append(best.finished)
+
+        all_fin_count = sum(all_finished_flags) if all_finished_flags else None
+        all_fin_total = len(all_finished_flags) if all_finished_flags else None
+        best_extra = dict(extra_meta)
+        best_extra["num_samples"] = eff_samples
+        if selected_finished_flags:
+            best_extra["selected_finished_rate"] = sum(selected_finished_flags) / len(
+                selected_finished_flags
+            )
+        best_report, best_scores = _build_system_report(
+            formulas=formulas,
+            scores_by_id=best_scores_by_id,
+            unsupported_by_id=unsupported_by_id,
+            finished_count=all_fin_count,
+            finished_denom=all_fin_total,
+            elapsed_seconds=total_elapsed,
+            same_judge_selection=True,
+            extra_meta=best_extra,
+        )
+        reports[best_name] = best_report
+        scored_map[best_name] = best_scores
+
+    all_m = n1_report["subsets"]["all"]
+    short_m = n1_report["subsets"]["short"]
+    cer_all = f"{all_m['cer']:.4f}" if all_m["cer"] is not None else "n/a"
+    cer_short = f"{short_m['cer']:.4f}" if short_m["cer"] is not None else "n/a"
+    exp_all = f"{100 * all_m['exprate']:.1f}%" if all_m["exprate"] is not None else "n/a"
+    log(
+        f"[{system.name}] done in {total_elapsed:.1f}s — "
+        f"CER all={cer_all}, short={cer_short}, ExpRate={exp_all}"
+    )
+
+    return reports, scored_map
+
+
+def _fmt_float(val: float | None, digits: int = 4) -> str:
+    return "—" if val is None else f"{val:.{digits}f}"
+
+
+def _fmt_pct(val: float | None, digits: int = 1) -> str:
+    return "—" if val is None else f"{100.0 * val:.{digits}f}%"
+
+
+def format_summary_markdown(results: dict[str, Any]) -> str:
+    """Render a concise Markdown summary table (system x subset, coverage, gate)."""
+    cfg = results["config"]
+    systems = results["systems"]
+    lines: list[str] = [
+        "# Formula Legibility Evaluation Summary",
+        "",
+        f"- **Set:** `{cfg['set_path']}` (split `{cfg['split']}`, {cfg['num_formulas']} formulas)",
+        f"- **Judge:** `{cfg['judge']}`",
+        (
+            f"- **Raster:** height={cfg['raster']['height']}, "
+            f"padding={cfg['raster']['padding']}, "
+            f"line_width={cfg['raster']['line_width']}, "
+            f"smooth={cfg['raster']['smooth']}"
+        ),
+        f"- **Elapsed:** {cfg['elapsed_seconds']:.1f} s",
+        "",
+        "## Systems & Coverage",
+        "",
+        "| System | Status | Supported | Support % | EOS Finished % | Notes |",
+        "|---|---|---:|---:|---:|---|",
+    ]
+    for name, sdata in systems.items():
+        if not sdata["available"]:
+            lines.append(
+                f"| `{name}` | unavailable | 0/{sdata['total']} | 0.0% | — | {sdata['unavailable_reason']} |"
+            )
+            continue
+        notes: list[str] = []
+        if sdata.get("same_judge_selection"):
+            notes.append("same-judge best-of-N (inflated)")
+        if sdata["unsupported"] > 0:
+            top_reasons = ", ".join(
+                f"{r} ({c})" for r, c in sorted(sdata["unsupported_reasons"].items(), key=lambda kv: -kv[1])[:3]
+            )
+            notes.append(f"unsupported: {top_reasons}")
+        lines.append(
+            f"| `{name}` | ok | {sdata['supported']}/{sdata['total']} | "
+            f"{_fmt_pct(sdata['support_rate'])} | {_fmt_pct(sdata['finished_rate'])} | "
+            f"{'; '.join(notes) or '—'} |"
+        )
+
+    avail_names = [name for name, sdata in systems.items() if sdata["available"]]
+    if avail_names:
+        lines.extend(["", "## Metrics by Subset (System × Subset)", ""])
+        header = "| Subset |"
+        sep = "|---|"
+        for name in avail_names:
+            header += f" `{name}` n | `{name}` CER | `{name}` Mean CER | `{name}` ExpRate | `{name}` S/D/I |"
+            sep += "---:|---:|---:|---:|---:|"
+        lines.append(header)
+        lines.append(sep)
+        for subset in ALL_SUBSETS:
+            row = f"| {SUBSET_LABELS.get(subset, subset)} |"
+            for name in avail_names:
+                m = systems[name]["subsets"].get(subset)
+                if not m or m["count"] == 0:
+                    row += " 0 | — | — | — | — |"
+                else:
+                    sdi = f"{m['substitutions']}/{m['deletions']}/{m['insertions']}"
+                    row += (
+                        f" {m['count']} | {_fmt_float(m['cer'])} | {_fmt_float(m['mean_cer'])} | "
+                        f"{_fmt_pct(m['exprate'])} | {sdi} |"
+                    )
+            lines.append(row)
+
+    pairwise = results.get("pairwise") or []
+    if pairwise:
+        lines.extend(
+            [
+                "",
+                "## Pairwise Comparisons (Intersection of Supported Formulas)",
+                "",
+                "| Pair | Subset | Common n | CER A | CER B | ΔCER (B − A) | ExpRate A | ExpRate B |",
+                "|---|---|---:|---:|---:|---:|---:|---:|",
+            ]
+        )
+        for entry in pairwise:
+            a, b = entry["system_a"], entry["system_b"]
+            for subset in ("all", "short"):
+                sub = entry["subsets"][subset]
+                ma, mb = sub[a], sub[b]
+                delta = sub["delta_cer"]
+                delta_str = "—" if delta is None else f"{delta:+.4f}"
+                lines.append(
+                    f"| `{a}` vs `{b}` | {subset} | {sub['count']} | "
+                    f"{_fmt_float(ma['cer'])} | {_fmt_float(mb['cer'])} | {delta_str} | "
+                    f"{_fmt_pct(ma['exprate'])} | {_fmt_pct(mb['exprate'])} |"
+                )
+
+    gate = results.get("gate")
+    if gate is not None:
+        gate_delta = gate["delta_cer"]
+        gate_delta_str = "—" if gate_delta is None else f"{gate_delta:+.4f}"
+        lines.extend(
+            [
+                "",
+                "## Pilot Continuation Gate",
+                "",
+                f"- **Decision:** **{gate['outcome_hr']}** (`{gate['outcome']}`)",
+                f"- **Human short CER (U):** {_fmt_float(gate['human_short_cer'])}",
+                f"- **Model short CER (N=1):** {_fmt_float(gate['model_short_cer'])}",
+                f"- **Model − Human (ΔCER):** {gate_delta_str}",
+                f"- **EOS Finished Rate:** {_fmt_pct(gate['finished_rate'])}",
+                f"- **Reason:** {gate['reason']}",
+            ]
+        )
+
+    return "\n".join(lines) + "\n"
+
+
+def run_evaluation(
+    *,
+    set_path: str | Path,
+    systems: Sequence[FormulaSystem],
+    out_dir: str | Path,
+    judge: Judge | None = None,
+    judge_name: str = "texteller",
+    judge_batch_size: int | None = None,
+    local_files_only: bool = False,
+    split: str | None = None,
+    data_root: Path | None = None,
+    raster_config_path: str | Path | None = None,
+    limit: int | None = None,
+    num_samples: int = 1,
+    seed: int = 0,
+    temperature: float = 0.7,
+    top_p: float = 0.95,
+    log=print,
+) -> tuple[dict[str, Any], PilotGateDecision | None]:
+    """Run the full legibility evaluation and write ``results.json`` + ``summary.md``."""
+    t_start = time.monotonic()
+    eval_set = load_eval_set(set_path)
+    resolved_split, formulas = load_eval_formulas(
+        eval_set, split=split, data_root=data_root, limit=limit
+    )
+    raster_cfg = load_raster_config(raster_config_path)
+
+    owns_judge = judge is None
+    active_judge = (
+        judge
+        if judge is not None
+        else build_judge(
+            judge_name,
+            batch_size=judge_batch_size,
+            local_files_only=local_files_only,
+        )
+    )
+
+    all_reports: dict[str, dict[str, Any]] = {}
+    all_scores: dict[str, list[SampleScore]] = {}
+    try:
+        for system in systems:
+            sys_reports, sys_scores = _evaluate_one_system(
+                system,
+                formulas,
+                active_judge,
+                raster_cfg,
+                num_samples=num_samples,
+                seed=seed,
+                log=log,
+            )
+            all_reports.update(sys_reports)
+            all_scores.update(sys_scores)
+    finally:
+        if owns_judge and hasattr(active_judge, "close"):
+            active_judge.close()  # type: ignore[attr-defined]
+
+    # Pairwise intersection comparisons across all available systems
+    avail_keys = [name for name, data in all_reports.items() if data["available"]]
+    pairwise: list[dict[str, Any]] = []
+    for i in range(len(avail_keys)):
+        for j in range(i + 1, len(avail_keys)):
+            a, b = avail_keys[i], avail_keys[j]
+            pairwise.append(compare_systems_on_intersection(all_scores[a], all_scores[b], a, b))
+
+    # Pilot continuation gate whenever both human and model (N=1) are available
+    gate_decision: PilotGateDecision | None = None
+    if (
+        "human" in all_reports
+        and "model" in all_reports
+        and all_reports["human"]["available"]
+        and all_reports["model"]["available"]
+    ):
+        u_short = all_reports["human"]["subsets"]["short"]["cer"]
+        model_short = all_reports["model"]["subsets"]["short"]["cer"]
+        finished_rate = all_reports["model"]["finished_rate"]
+        gate_decision = evaluate_pilot_gate(u_short, model_short, finished_rate)
+
+    elapsed = round(time.monotonic() - t_start, 3)
+    results: dict[str, Any] = {
+        "config": {
+            "set_path": str(set_path),
+            "split": resolved_split,
+            "num_formulas": len(formulas),
+            "limit": limit,
+            "judge": active_judge.name,
+            "raster": raster_cfg,
+            "seed": seed,
+            "samples": num_samples,
+            "temperature": temperature,
+            "top_p": top_p,
+            "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+            "elapsed_seconds": elapsed,
+        },
+        "systems": all_reports,
+        "pairwise": pairwise,
+        "gate": gate_decision.to_dict() if gate_decision is not None else None,
+    }
+
+    out_path = Path(out_dir)
+    out_path.mkdir(parents=True, exist_ok=True)
+    (out_path / "results.json").write_text(
+        json.dumps(results, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+    )
+    (out_path / "summary.md").write_text(format_summary_markdown(results), encoding="utf-8")
+
+    return results, gate_decision
