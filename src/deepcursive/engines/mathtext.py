@@ -67,6 +67,10 @@ _ALIASES: dict[str, str] = {
     "dotsm": r"\cdots",
     "square": r"\boxdot",
     "mathds": r"\mathbb",
+    # No calligraphic/fraktur hand in the bank: write the plain letter.
+    "mathcal": r"\mathit",
+    "mathscr": r"\mathit",
+    "mathfrak": r"\mathit",
     "R": r"\mathbb{R}",
     "N": r"\mathbb{N}",
     "Z": r"\mathbb{Z}",
@@ -87,7 +91,84 @@ _DROPPED_WITH_ARG = ("label", "tag")
 # Constructs that need a layout mathtext does not have.
 _UNSUPPORTED = re.compile(r"\\(begin|end|hline|cline|multicolumn|underbrace|overbrace|over|choose|atop)\b")
 
+# Matrix-like environments: name -> (left delimiter, right delimiter).
+_MATRIX_ENVS: dict[str, tuple[str, str]] = {
+    "matrix": ("", ""),
+    "smallmatrix": ("", ""),
+    "array": ("", ""),
+    "pmatrix": ("(", ")"),
+    "bmatrix": ("[", "]"),
+    "Bmatrix": (r"\{", r"\}"),
+    "vmatrix": ("|", "|"),
+    "Vmatrix": (r"\|", r"\|"),
+    "cases": (r"\{", "."),
+}
+_INNER_ENV = re.compile(
+    r"\\begin\{(%s)\*?\}(\{[^{}]*\})?((?:(?!\\begin\{|\\end\{).)*?)\\end\{\1\*?\}" % "|".join(_MATRIX_ENVS),
+    re.DOTALL,
+)
+_DELIM_PAIRS = {"(": ")", "[": "]", "|": "|", r"\{": r"\}", r"\|": r"\|", r"\langle": r"\rangle"}
+
 _CONTROL_WORD = re.compile(r"\\([A-Za-z]+)\*?")
+
+
+def _stack_rows(cells: list[str]) -> str:
+    """Stack cells vertically with nested rule-less fractions (balanced tree)."""
+    if len(cells) == 1:
+        return "{%s}" % (cells[0] or r"\,")
+    mid = (len(cells) + 1) // 2
+    return r"{\genfrac{}{}{0}{0}%s%s}" % (_stack_rows(cells[:mid]), _stack_rows(cells[mid:]))
+
+
+def _matrix_body(env: str, body: str) -> str:
+    body = re.sub(r"\\(hline|cline\{[^{}]*\})", " ", body)
+    rows = re.split(r"\\\\(?:\s*\[[^\]]*\])?", body)
+    while rows and not rows[-1].strip():
+        rows.pop()
+    if not rows:
+        return r"\,"
+    table = [[c.strip() for c in re.split(r"(?<!\\)&", row)] for row in rows]
+    if env == "cases":
+        table = [[r" \quad ".join(c for c in row if c)] for row in table]
+    ncols = max(len(row) for row in table)
+    columns = [[row[c] if c < len(row) else "" for row in table] for c in range(ncols)]
+    return r"\quad ".join(_stack_rows(col) for col in columns)
+
+
+def _rewrite_matrices(text: str) -> str:
+    """Rewrite matrix environments (innermost first) into mathtext constructs.
+
+    mathtext has no tabular layout. Each column becomes a stack of rule-less
+    fractions (``\\genfrac{}{}{0}{0}``), columns are separated by ``\\quad`` and
+    delimiters written around the environment are made to stretch.
+    """
+    while True:
+        match = _INNER_ENV.search(text)
+        if match is None:
+            return text
+        env = match.group(1)
+        inner = _matrix_body(env, match.group(3))
+        start, end = match.start(), match.end()
+        before = text[:start].rstrip()
+        after = text[end:].lstrip()
+        left, right = _MATRIX_ENVS[env]
+        if not left:
+            for opener in sorted(_DELIM_PAIRS, key=len, reverse=True):
+                closer = _DELIM_PAIRS[opener]
+                if (
+                    before.endswith(opener)
+                    and not re.search(r"\\(left|big|Big|bigg|Bigg)l?\s*\\?$", before[: len(before) - len(opener)])
+                    and after.startswith(closer)
+                ):
+                    left, right = opener, closer
+                    start = len(before) - len(opener)
+                    end = len(text) - len(after) + len(closer)
+                    break
+        if left:
+            replacement = r"{\left%s %s \right%s}" % (left, inner, right)
+        else:
+            replacement = "{%s}" % inner
+        text = text[:start] + replacement + text[end:]
 
 
 def normalize_latex(latex: str, *, inline: bool = False) -> str:
@@ -98,17 +179,19 @@ def normalize_latex(latex: str, *, inline: bool = False) -> str:
     text = latex.strip()
     if not text:
         raise UnsupportedFormula("empty formula")
-    match = _UNSUPPORTED.search(text)
-    if match:
-        raise UnsupportedFormula(f"unsupported construct \\{match.group(1)}")
-    if re.search(r"\\\\", text):
-        raise UnsupportedFormula("multi-line formula")
-    if re.search(r"(?<!\\)&", text):
-        raise UnsupportedFormula("alignment tab outside of a supported environment")
     if re.search(r"(?<!\\)\$", text):
         raise UnsupportedFormula("stray $")
     for name in _DROPPED_WITH_ARG:
         text = re.sub(r"\\%s\*?\s*\{[^{}]*\}" % name, "", text)
+    text = _rewrite_matrices(text)
+    match = _UNSUPPORTED.search(text)
+    if match:
+        raise UnsupportedFormula(f"unsupported construct \\{match.group(1)}")
+    # Outside of a matrix, MathWriting labels use "\\" for the set minus
+    # (a backslash written by hand), not for a line break.
+    text = text.replace("\\\\", r"\backslash ")
+    if re.search(r"(?<!\\)&", text):
+        raise UnsupportedFormula("alignment tab outside of a supported environment")
     text = text.replace(r"\not\in", r"\notin").replace(r"\not=", r"\neq")
     text = text.replace(r"\&", r"\text{&}")
 
@@ -116,8 +199,8 @@ def normalize_latex(latex: str, *, inline: bool = False) -> str:
         name = match.group(1)
         if name in _DROPPED:
             return " "
-        if name == "frac" and not inline:
-            return r"\dfrac"  # people write fractions full size
+        if name == "frac":
+            return r"\dfrac"  # people write fractions full size, also inline
         if name in _ALIASES:
             alias = _ALIASES[name]
             # Keep a separator so that "\le x" does not become "\leqx".

@@ -602,7 +602,11 @@ class GlyphWriter:
         anchor = "center"
         if mode == "stretch":
             sy = bh / ih
-            sx = float(np.clip(bw / iw, 0.35 * sy, sy))
+            # Font delimiters are very narrow; a handwritten "(" squeezed to
+            # that width reads as "|". Keep it at least ~0.3 of a normal
+            # delimiter height wide (tall delimiters need not grow wider).
+            min_w = 0.3 * min(bh, 1.25 * fontsize) if label not in ("|", r"\|") else 0.0
+            sx = float(np.clip(max(bw, min_w) / iw, 0.35 * sy, sy))
         elif mode == "height":
             sy = bh / ih
             sx = sy
