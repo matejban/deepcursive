@@ -242,6 +242,9 @@ def train(config: TrainConfig, log=print) -> dict:
     prepared = Path(config.prepared_dir)
     codec, vocab, meta = load_meta(prepared)
     device = pick_device(config.device)
+    for formula in config.preview_formulas:
+        if unknown := vocab.unknown_tokens(formula):
+            log(f"WARNING: preview formula {formula!r} has tokens outside the vocabulary: {unknown}")
 
     splits = ("train", "symbols", "synthetic") if config.use_synthetic else ("train", "symbols")
     data = TokenSet.load(prepared, splits, augmented=config.augment)

@@ -31,7 +31,7 @@ PREVIEW_FORMULAS = (
     r"\int_{0}^{\infty}e^{-x^{2}}dx=\frac{\sqrt{\pi}}{2}",
     r"I(X;Y)=H(X)-H(X|Y)",
     r"x_{1,2}=\frac{-b\pm\sqrt{b^{2}-4ac}}{2a}",
-    r"\lim_{n\rightarrow\infty}(1+\frac{1}{n})^{n}=e",
+    r"lim_{n\rightarrow\infty}(1+\frac{1}{n})^{n}=e",  # MathWriting writes lim, log, sin without a backslash
 )
 
 

@@ -3,6 +3,7 @@
 import subprocess
 
 import numpy as np
+import pytest
 from PIL import Image
 
 from deepcursive.model import progress
@@ -90,3 +91,35 @@ def test_notify_never_raises(monkeypatch):
     assert progress.notify("t", 'quote " and \\ backslash') is False
     monkeypatch.setattr(progress.platform, "system", lambda: "Linux")
     assert progress.notify("t", "m") is False
+
+
+# ---- preview formulas must be in the training vocabulary ---------------------------------
+def _prepared_vocab():
+    """The LaTeX vocabulary prepare_data built (LatexVocab.build over the train
+    splits' normalized labels), read from the prepared data's meta.json."""
+    import json
+
+    from deepcursive.model.latex_tokens import LatexVocab
+    from deepcursive.paths import data_dir
+
+    meta = data_dir() / "prepared" / "v2" / "meta.json"
+    if not meta.exists():
+        pytest.skip(f"{meta} not found (run scripts/prepare_data.py)")
+    return LatexVocab(json.loads(meta.read_text(encoding="utf-8"))["latex_vocab"])
+
+
+@pytest.mark.data
+@pytest.mark.parametrize("formula", progress.PREVIEW_FORMULAS)
+def test_preview_formulas_have_no_unknown_tokens(formula):
+    vocab = _prepared_vocab()
+    assert vocab.unknown_tokens(formula) == []
+    assert 1 not in vocab.encode(formula)  # no <unk> id reaches the model
+
+
+def test_preview_formulas_use_mathwriting_function_names():
+    """MathWriting writes lim, log, sin, ... as plain letters; ``\\lim`` would be <unk>."""
+    from deepcursive.model.latex_tokens import tokenize
+
+    for formula in progress.PREVIEW_FORMULAS:
+        for name in ("lim", "log", "ln", "sin", "cos", "tan", "exp", "max", "min", "det"):
+            assert "\\" + name not in tokenize(formula), (formula, name)

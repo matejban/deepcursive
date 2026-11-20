@@ -370,3 +370,13 @@ def test_resume_mismatches_skips_fields_an_older_checkpoint_lacks():
     assert resume_mismatches(old, current) == ([], [])
     errors, _ = resume_mismatches({**old, "model_config": {"d_model": 64}}, current)
     assert errors == ["model_config: d_model 64 -> 32"]
+
+
+def test_train_warns_about_unknown_preview_tokens(prepared_dir, tmp_path, tiny_preset):
+    messages = []
+    config = tiny_config(
+        prepared_dir, tmp_path, tiny_preset, preview_formulas=[r"\lim_{n}x", "x^{2}"], stop_after_steps=1
+    )
+    train(config, log=messages.append)
+    warnings = [m for m in messages if "preview formula" in m]
+    assert len(warnings) == 1 and "\\\\lim" in warnings[0]
