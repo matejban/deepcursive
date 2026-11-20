@@ -110,9 +110,11 @@ _UNSUPPORTED = re.compile(r"\\(begin|end|hline|cline|multicolumn|over|choose|ato
 # up; the advance of the space-like ones is cancelled with \hspace.
 # --------------------------------------------------------------------------
 
-DECORATIONS = ("boxed", "cancel", "bcancel", "xcancel", "underbrace", "overbrace", "matrix")
-_MARK_CODES = (0x2061, 0x2062, 0x2063, 0x2064, 0x2000, 0x2001, 0x2002, 0x2003,
-               0x2004, 0x2005, 0x2006, 0x2007, 0x2008, 0x200A, 0x205F)
+DECORATIONS = ("boxed", "cancel", "bcancel", "xcancel", "underbrace", "overbrace", "matrix", "label")
+# Zero-width format characters first, then spaces (their advance is cancelled).
+_MARK_CODES = (0x2061, 0x2062, 0x2063, 0x2064, 0x2060, 0x206A, 0x206B, 0x2028,
+               0x2029, 0x200B, 0x200C, 0x200D, 0x2000, 0x2001, 0x2002, 0x2003)
+_ZERO_WIDTH = frozenset(_MARK_CODES[:12])
 #: kind -> (open code, close code)
 _MARK_PAIRS = {kind: (_MARK_CODES[2 * k], _MARK_CODES[2 * k + 1]) for k, kind in enumerate(DECORATIONS)}
 _MARK_OPEN = {o: kind for kind, (o, c) in _MARK_PAIRS.items()}
@@ -127,7 +129,7 @@ BOX_PAD = 0.18
 
 def _marker(code: int) -> str:
     """A marker glyph whose advance is cancelled (net width zero)."""
-    width = _layout_cached(chr(code)).width if code not in (0x2061, 0x2062, 0x2063, 0x2064) else 0.0
+    width = _layout_cached(chr(code)).width if code not in _ZERO_WIDTH else 0.0
     if width <= 0.0:
         return "{%s}" % chr(code)
     return r"{%s}\hspace{-%.4f}" % (chr(code), width / _hspace_unit())
@@ -197,7 +199,8 @@ def _rewrite_decorations(text: str) -> str:
         elif kind in ("underbrace", "overbrace"):
             arg = _script_arg(text, j, "_" if kind == "underbrace" else "^")
             if arg is not None:
-                label = _rewrite_decorations(arg[0])
+                lo, lc = _MARK_PAIRS["label"]
+                label = _marker(lo) + _rewrite_decorations(arg[0]) + _marker(lc)
                 j = arg[1]
                 # A phantom parenthesis lifts the label off the content: room for the brace.
                 cmd = r"\underset" if kind == "underbrace" else r"\overset"
@@ -753,9 +756,9 @@ def _find_decorations(glyphs: list[LaidGlyph], rules: list) -> list[_Decoration]
     out = []
     stack: list[tuple[str, int]] = []
     for i, g in enumerate(glyphs):
-        if g.codepoint in _MARK_OPEN and _MARK_OPEN[g.codepoint] != "matrix":
+        if g.codepoint in _MARK_OPEN and _MARK_OPEN[g.codepoint] not in ("matrix", "label"):
             stack.append((_MARK_OPEN[g.codepoint], i))
-        elif g.codepoint in _MARK_CLOSE and _MARK_CLOSE[g.codepoint] != "matrix":
+        elif g.codepoint in _MARK_CLOSE and _MARK_CLOSE[g.codepoint] not in ("matrix", "label"):
             kind = _MARK_CLOSE[g.codepoint]
             for k in range(len(stack) - 1, -1, -1):
                 if stack[k][0] == kind:
@@ -773,21 +776,32 @@ def _find_decorations(glyphs: list[LaidGlyph], rules: list) -> list[_Decoration]
                 cx, cy = 0.5 * (rx0 + rx1), 0.5 * (ry0 + ry1)
                 if x_lo - 1e-3 <= cx <= x_hi + 1e-3 and box[1] - 1e-3 <= cy <= box[3] + 1e-3:
                     content_rules.append(r)
-            label = []
-            if kind in ("underbrace", "overbrace"):
-                # The label: glyphs outside the content, beside it horizontally, below/above it.
-                inside = set(range(start, i + 1))
-                for j, h in enumerate(glyphs):
-                    if j in inside or h.codepoint in MARKERS:
-                        continue
-                    b = h.box()
-                    if b is None or not (box[0] - 0.1 <= 0.5 * (b[0] + b[2]) <= box[2] + 0.1):
-                        continue
-                    if (kind == "underbrace" and b[1] >= box[3] - 1e-3) or \
-                            (kind == "overbrace" and b[3] <= box[1] + 1e-3):
-                        label.append(j)
+            label = _brace_label(glyphs, start, i) if kind in ("underbrace", "overbrace") else []
             out.append(_Decoration(kind, content, content_rules, label, glyphs[start].fontsize, box))
     return out
+
+
+def _brace_label(glyphs: list[LaidGlyph], start: int, end: int) -> list[int]:
+    """Glyph indices of the label of the brace whose content markers are at ``start``/``end``.
+
+    The label is wrapped in its own marker pair, laid out next to the
+    content (mathtext emits an \\underset label after the content and an
+    \\overset label before it); the nearest pair on either side is taken.
+    """
+    lo, lc = _MARK_PAIRS["label"]
+    # After the content (underset).
+    j = end + 1
+    if j < len(glyphs) and glyphs[j].codepoint == lo:
+        k = next((m for m in range(j + 1, len(glyphs)) if glyphs[m].codepoint == lc), None)
+        if k is not None:
+            return [m for m in range(j + 1, k) if glyphs[m].codepoint not in MARKERS]
+    # Before the content (overset).
+    j = start - 1
+    if j >= 0 and glyphs[j].codepoint == lc:
+        k = next((m for m in range(j - 1, -1, -1) if glyphs[m].codepoint == lo), None)
+        if k is not None:
+            return [m for m in range(k + 1, j) if glyphs[m].codepoint not in MARKERS]
+    return []
 
 
 #: Vertical room for a brace between its content and its label (em of the content).

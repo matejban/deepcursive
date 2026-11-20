@@ -382,7 +382,7 @@ def layout_table(dl: DocumentLayout, table: Table) -> None:
             left = col_left[col] + pad
             right = col_right[col + span - 1] - pad
             width = max(1.0, right - left)
-            lines = break_lines(words, width, width, space) if words else []
+            lines = break_lines(words, width + 0.5, width + 0.5, space) if words else []
             boxes = [dl._line_box(line, space, size) for line in lines]
             boxes = [(_scaled(b, width / b.width) if b.width > width + 0.5 else b) for b in boxes]
             a = cell.align or table.align[col]
