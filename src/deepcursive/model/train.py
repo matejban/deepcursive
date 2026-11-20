@@ -66,6 +66,55 @@ class TrainConfig:
     preview_formulas: list[str] = field(default_factory=lambda: list(progress.PREVIEW_FORMULAS))
 
 
+# Resuming from last.pt: these TrainConfig fields may differ from the stored
+# run (paths, stopping, intervals, device, reporting). Batch-shape fields may
+# differ too (lowering --max-tokens is how a run recovers from a memory
+# stop), with a warning: the rest of that epoch is then batched differently.
+# Every other field must match, or the run would silently continue as a
+# different experiment.
+RESUME_CHANGEABLE = frozenset(
+    {
+        "prepared_dir", "run_dir", "run_name", "total_steps", "max_hours", "stop_after_steps",
+        "eval_every", "checkpoint_every", "checkpoint_minutes", "snapshot_every", "max_memory_gb",
+        "empty_cache_every", "device", "amp", "sample_temperature", "notify", "notes_path",
+        "notes_attachments", "preview_formulas",
+    }
+)
+RESUME_BATCH_SHAPE = frozenset({"max_tokens", "max_batch", "max_attention"})
+
+
+def data_identity(meta: dict, data: TokenSet, valid: TokenSet) -> dict:
+    """What identifies the prepared data a run trains on, independent of its path
+    (``meta["epochs"]`` is left out: benchmarks refresh it)."""
+    keys = ("counts", "augment", "max_ink_tokens", "max_latex_tokens")
+    return {**{key: meta.get(key) for key in keys}, "train_rows": len(data), "valid_inks": len(valid)}
+
+
+def resume_mismatches(checkpoint: dict, current: dict) -> tuple[list[str], list[str]]:
+    """Compare a loaded ``last.pt`` with the current run. ``current`` holds
+    ``train_config``, ``model_config``, ``codec``, ``latex_vocab`` and
+    ``data_identity``. Returns ``(errors, warnings)``. Keys missing from an
+    older checkpoint (written before a field existed) are not checked."""
+    errors, warnings = [], []
+    if "latex_vocab" in checkpoint and checkpoint["latex_vocab"] != current["latex_vocab"]:
+        errors.append(
+            f"latex_vocab: {len(checkpoint['latex_vocab'])} tokens in last.pt, {len(current['latex_vocab'])} now"
+            " (or a different order)"
+        )
+    for key in ("model_config", "codec", "data_identity"):
+        stored = checkpoint.get(key) or {}
+        diff = sorted(k for k in stored if stored[k] != current[key].get(k))
+        if diff:
+            errors.append(f"{key}: " + ", ".join(f"{k} {stored[k]!r} -> {current[key].get(k)!r}" for k in diff))
+    stored = checkpoint.get("train_config", {})
+    for key, value in current["train_config"].items():
+        if key in RESUME_CHANGEABLE or key not in stored or stored[key] == value:
+            continue
+        message = f"{key}: {stored[key]!r} -> {value!r}"
+        (warnings if key in RESUME_BATCH_SHAPE else errors).append(message)
+    return errors, warnings
+
+
 def pick_device(name: str = "auto") -> torch.device:
     if name != "auto":
         return torch.device(name)
@@ -191,7 +240,7 @@ def train(config: TrainConfig, log=print) -> dict:
     run_dir = Path(config.run_dir)
     (run_dir / "progress").mkdir(parents=True, exist_ok=True)
     prepared = Path(config.prepared_dir)
-    codec, vocab, _ = load_meta(prepared)
+    codec, vocab, meta = load_meta(prepared)
     device = pick_device(config.device)
 
     splits = ("train", "symbols", "synthetic") if config.use_synthetic else ("train", "symbols")
@@ -233,8 +282,27 @@ def train(config: TrainConfig, log=print) -> dict:
     state = {"step": 0, "epoch": 0, "batch_in_epoch": 0, "best_val_loss": None, "hours": 0.0}
     losses: list[float] = []  # sampled every 20 steps; persisted so resumed metrics match
     last_path = run_dir / "last.pt"
+    identity = data_identity(meta, data, valid)
     if last_path.exists():
         checkpoint = torch.load(last_path, map_location="cpu", weights_only=False)
+        errors, warnings = resume_mismatches(
+            checkpoint,
+            {
+                "train_config": asdict(config),
+                "model_config": model_config.to_dict(),
+                "codec": codec.to_config(),
+                "latex_vocab": vocab.tokens,
+                "data_identity": identity,
+            },
+        )
+        if errors:
+            raise ValueError(
+                f"cannot resume {last_path}: the run was started with a different configuration\n  "
+                + "\n  ".join(errors)
+                + "\nUse the original settings, or a new --run-name for a new run."
+            )
+        for warning in warnings:
+            log(f"resuming with a changed batch shape ({warning}); the rest of this epoch is batched differently")
         model.load_state_dict(checkpoint["model"])
         optimizer.load_state_dict(checkpoint["optimizer"])
         if checkpoint.get("scaler") and scaler.is_enabled():
@@ -263,6 +331,7 @@ def train(config: TrainConfig, log=print) -> dict:
             "codec": codec.to_config(),
             "latex_vocab": vocab.tokens,
             "train_config": asdict(config),
+            "data_identity": identity,
             "state": dict(state),
         }
 

@@ -1,6 +1,7 @@
 """Training loop: exact resume from last.pt, permanent snapshots, LR schedule."""
 
 import json
+from pathlib import Path
 from dataclasses import replace
 
 import pytest
@@ -292,3 +293,80 @@ def test_sigint_finishes_the_current_step_then_saves(prepared_dir, tmp_path, tin
     _assert_healthy(final_weights(tmp_path), step=13)
     # the default handler is back
     assert signal.getsignal(signal.SIGINT) is signal.default_int_handler
+
+
+# ---- resume must not silently change the experiment ------------------------------------
+@pytest.fixture
+def stopped_run(prepared_dir, tmp_path, tiny_preset):
+    config = tiny_config(prepared_dir, tmp_path, tiny_preset, stop_after_steps=4, snapshot_every=0)
+    assert train(config, log=lambda *_: None)["step"] == 4
+    return config
+
+
+@pytest.mark.parametrize(
+    "change, field",
+    [
+        ({"use_synthetic": False}, "use_synthetic"),
+        ({"augment": False}, "augment"),
+        ({"synthetic_fraction": 0.5}, "synthetic_fraction"),
+        ({"seed": 2}, "seed"),
+        ({"warmup_steps": 500}, "warmup_steps"),
+        ({"dropout": 0.0}, "dropout"),
+        ({"neighbor_smoothing": 0.0}, "neighbor_smoothing"),
+        ({"preset": "s"}, "preset"),
+    ],
+)
+def test_resume_rejects_a_changed_experiment(stopped_run, change, field):
+    before = (Path(stopped_run.run_dir) / "last.pt").read_bytes()
+    with pytest.raises(ValueError, match=field):
+        train(replace(stopped_run, stop_after_steps=None, **change), log=lambda *_: None)
+    assert (Path(stopped_run.run_dir) / "last.pt").read_bytes() == before
+
+
+def test_resume_rejects_different_prepared_data(stopped_run, fake_mathwriting, tmp_path_factory):
+    from deepcursive.model.data import prepare_all
+
+    other = tmp_path_factory.mktemp("prepared_other")
+    prepare_all(other, root=fake_mathwriting, max_ink_tokens=300)  # same vocabulary and codec, other filter
+    with pytest.raises(ValueError, match="data_identity"):
+        train(replace(stopped_run, prepared_dir=str(other)), log=lambda *_: None)
+
+
+def test_resume_accepts_operational_changes(stopped_run):
+    messages = []
+    summary = train(
+        replace(
+            stopped_run,
+            stop_after_steps=None,
+            total_steps=N_STEPS + 6,
+            max_hours=5.0,
+            eval_every=25,
+            checkpoint_every=5,
+            checkpoint_minutes=1.0,
+            snapshot_every=7,
+            notify=False,
+            notes_path=None,
+            preview_formulas=["a+b", "x^{2}"],
+            sample_temperature=0.5,
+            max_tokens=100,  # allowed with a warning (recovery after a memory stop)
+        ),
+        log=messages.append,
+    )
+    assert summary["stop_reason"] == "finished" and summary["step"] == N_STEPS + 6
+    assert any("changed batch shape" in m and "max_tokens" in m for m in messages)
+
+
+def test_resume_mismatches_skips_fields_an_older_checkpoint_lacks():
+    from deepcursive.model.train import resume_mismatches
+
+    current = {
+        "train_config": {"seed": 1, "input_noise": 0.0},
+        "model_config": {"d_model": 32, "n_sources": 2},
+        "codec": {"step": 0.05},
+        "latex_vocab": ["<pad>"],
+        "data_identity": {"train_rows": 10},
+    }
+    old = {"train_config": {"seed": 1}, "model_config": {"d_model": 32}, "codec": {"step": 0.05}, "latex_vocab": ["<pad>"]}
+    assert resume_mismatches(old, current) == ([], [])
+    errors, _ = resume_mismatches({**old, "model_config": {"d_model": 64}}, current)
+    assert errors == ["model_config: d_model 64 -> 32"]
