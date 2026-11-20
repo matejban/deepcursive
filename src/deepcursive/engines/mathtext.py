@@ -592,7 +592,7 @@ class MathtextEngine:
         if any(g.codepoint in MARKERS for g in layout.glyphs):
             glyphs, rules = _even_matrix_rows(list(layout.glyphs), list(layout.rules))
             decorations = _find_decorations(glyphs, rules)
-            _make_room_for_braces(glyphs, decorations)
+            _make_room_for_braces(glyphs, decorations, rules)
             layout = FormulaLayout(tuple(glyphs), tuple(rules), layout.width, layout.height, layout.depth)
         writer = self.writer
         glyph_ink: dict[int, list[Stroke]] = {}
@@ -818,8 +818,12 @@ def _brace_label(glyphs: list[LaidGlyph], start: int, end: int) -> list[int]:
 BRACE_ROOM = 0.6
 
 
-def _make_room_for_braces(glyphs: list[LaidGlyph], decorations: list[_Decoration]) -> None:
-    """Move brace labels away from their content so that the brace fits between them."""
+def _make_room_for_braces(glyphs: list[LaidGlyph], decorations: list[_Decoration], rules: list | None = None) -> None:
+    """Move brace labels away from their content so that the brace fits between them.
+
+    Rules inside the label (a fraction bar) move with its glyphs.
+    """
+    rules = rules if rules is not None else []
     for d in decorations:
         if not d.label:
             continue
@@ -834,6 +838,16 @@ def _make_room_for_braces(glyphs: list[LaidGlyph], decorations: list[_Decoration
             gap = d.box[1] - max(b[3] for b in boxes)
             shift = -max(0.0, BRACE_ROOM * d.unit - gap)
         if shift:
+            x0 = min(b[0] for b in boxes) - 0.05 * d.unit
+            x1 = max(b[2] for b in boxes) + 0.05 * d.unit
+            y0 = min(b[1] for b in boxes)
+            y1 = max(b[3] for b in boxes)
+            for r, (rx0, ry0, rx1, ry1) in enumerate(rules):
+                if r in d.rules:
+                    continue
+                cx, cy = 0.5 * (rx0 + rx1), 0.5 * (ry0 + ry1)
+                if x0 <= cx <= x1 and y0 <= cy <= y1:
+                    rules[r] = (rx0, ry0 + shift, rx1, ry1 + shift)
             for j in d.label:
                 g = glyphs[j]
                 glyphs[j] = LaidGlyph(g.codepoint, g.font_path, g.fontsize, g.x, g.y + shift)

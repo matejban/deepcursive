@@ -282,3 +282,28 @@ def test_hrulefill_is_not_a_rule_followed_by_fill():
     blocks = _body(r"Ime: \hrulefill")
     assert "fill" not in " ".join(plain_text(b.inlines) for b in _content(blocks) if hasattr(b, "inlines"))
     assert [n.kind for n in _notes(blocks)] == ["unknown"]
+
+
+# -- 6. brace labels with a fraction ---------------------------------------------------
+
+
+def test_fraction_bar_of_a_brace_label_moves_with_the_label():
+    from deepcursive.engines.mathtext import (
+        _even_matrix_rows,
+        _find_decorations,
+        _make_room_for_braces,
+        layout_formula,
+    )
+
+    for latex, sign in ((r"\underbrace{a+b}_{\frac{1}{2}}", 1), (r"\overbrace{a+b}^{\frac{1}{2}}", -1)):
+        lay = layout_formula(latex)
+        glyphs, rules = _even_matrix_rows(list(lay.glyphs), list(lay.rules))
+        decorations = _find_decorations(glyphs, rules)
+        before = list(rules)
+        _make_room_for_braces(glyphs, decorations, rules)
+        one = next(g.box() for g in glyphs if g.codepoint == ord("1"))
+        two = next(g.box() for g in glyphs if g.codepoint == ord("2"))
+        moved = [r for r, b in zip(rules, before) if r != b]
+        assert len(moved) == 1, latex
+        bar_y = 0.5 * (moved[0][1] + moved[0][3])
+        assert one[3] < bar_y < two[1], latex  # between numerator and denominator
