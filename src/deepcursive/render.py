@@ -88,10 +88,14 @@ def render_document(
         fallback = formula_engine
     rng = np.random.default_rng([int(seed), 0xD0C])
     options = options or layout_preset()
-    # Prefer symbol variants that lean with the text.
+    # Prefer symbol variants that lean with the text, without mutating a caller's writer.
+    prev_slant = writer.min_slant
     writer.prefer_slant(options.shear or None)
-    setter = InkSetter(writer, formula_engine, fallback, options, rng, warn=warn)
-    pages = layout_document(doc, setter)
+    try:
+        setter = InkSetter(writer, formula_engine, fallback, options, rng, warn=warn)
+        pages = layout_document(doc, setter)
+    finally:
+        writer.prefer_slant(prev_slant)
     pdf = render_pdf(pages, width=options.page_width, height=options.page_height,
                      grid=GRID_PITCH if grid else None)
     return RenderResult(pages, pdf, writer.coverage, setter.unsupported, setter.engine_fallbacks,

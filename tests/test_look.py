@@ -160,10 +160,19 @@ def test_preference_never_straightens_a_hand_that_leans_more():
 
 def test_render_prefers_variants_that_lean_with_the_text(synthetic_bank):
     writer = GlyphWriter(synthetic_bank, style_seed=1)
+    seen: list[float | None] = []
+    orig_write = writer.write
+
+    def spy_write(*a, **kw):
+        seen.append(writer.min_slant)
+        return orig_write(*a, **kw)
+
+    writer.write = spy_write  # type: ignore[method-assign]
     render_document(parse("ab", "markdown"), writer=writer, options=layout_preset("airy"))
-    assert writer.min_slant == pytest.approx(math.tan(math.radians(8.5)))
+    assert seen and seen[0] == pytest.approx(math.tan(math.radians(8.5)))
+    seen.clear()
     render_document(parse("ab", "markdown"), writer=writer, options=layout_preset("compact"))
-    assert writer.min_slant is None
+    assert seen and seen[0] is None
 
 
 # -- presets -----------------------------------------------------------------
@@ -768,3 +777,28 @@ def test_airy_table_caption_above_stays_with_table_across_page_break(synthetic_b
     top_rule = min(float(s[:, 1].min()) for s in h1)
     caption_on_p1 = [s for s in pages[1].strokes if float(s[:, 1].max()) < top_rule - 2.0]
     assert len(caption_on_p1) > 5
+
+
+def test_render_document_does_not_mutate_passed_writer_slant():
+    """render_document uses the layout's slant preference during layout and restores writer.min_slant afterward."""
+    bank = _leaning_bank([-0.35, -0.32, -0.30, 0.0, 0.03, 0.30, 0.32, 0.35])
+    writer = GlyphWriter(bank, style_seed=0, pool_size=2, jitter=Jitter.none())
+    writer.target_slant = 0.0
+    seen: list[float | None] = []
+    orig_pool = writer.pool
+
+    def spy_pool(label: str):
+        if label == "h":
+            seen.append(writer.min_slant)
+        return orig_pool(label)
+
+    writer.pool = spy_pool  # type: ignore[method-assign]
+    render_document(parse("h", "markdown"), writer=writer, options=layout_preset("airy"))
+    assert seen and seen[0] == pytest.approx(math.tan(math.radians(8.5)))
+    assert writer.min_slant is None
+    # Negative slant also selects left-leaning variants and restores a pre-existing preference.
+    writer.prefer_slant(0.2)
+    seen.clear()
+    render_document(parse("h", "markdown"), writer=writer, options=layout_preset("airy", slant=-15.0))
+    assert seen and seen[0] == pytest.approx(math.tan(math.radians(-15.0)))
+    assert writer.min_slant == pytest.approx(0.2)
