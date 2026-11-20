@@ -46,6 +46,8 @@ class TrainConfig:
     checkpoint_minutes: float = 10.0
     val_samples: int = 2000
     max_hours: float | None = None  # stop cleanly after this long (Colab blocks)
+    stop_after_steps: int | None = None  # stop cleanly after this many steps in this invocation
+    snapshot_every: int = 5000  # permanent inference snapshots in snapshots/ (0 = off)
     device: str = "auto"
     amp: str = "auto"  # auto | on | off
     seed: int = 0
@@ -79,6 +81,23 @@ def _atomic_save(obj: dict, path: Path) -> None:
     tmp = path.with_name(path.name + ".tmp")
     torch.save(obj, tmp)
     os.replace(tmp, path)
+
+
+def _rng_state(device: torch.device) -> dict:
+    state = {"cpu": torch.get_rng_state()}
+    if device.type == "cuda":
+        state["cuda"] = torch.cuda.get_rng_state_all()
+    elif device.type == "mps":
+        state["mps"] = torch.mps.get_rng_state()
+    return state
+
+
+def _set_rng_state(state: dict, device: torch.device) -> None:
+    torch.set_rng_state(state["cpu"])
+    if device.type == "cuda" and "cuda" in state:
+        torch.cuda.set_rng_state_all(state["cuda"])
+    elif device.type == "mps" and "mps" in state:
+        torch.mps.set_rng_state(state["mps"])
 
 
 def _to_device(batch: dict[str, np.ndarray], device: torch.device) -> dict[str, torch.Tensor]:
@@ -180,6 +199,7 @@ def train(config: TrainConfig, log=print) -> dict:
         return torch.autocast(device_type=device.type, dtype=torch.float16, enabled=use_amp)
 
     state = {"step": 0, "epoch": 0, "batch_in_epoch": 0, "best_val_loss": None, "hours": 0.0}
+    losses: list[float] = []  # sampled every 20 steps; persisted so resumed metrics match
     last_path = run_dir / "last.pt"
     if last_path.exists():
         checkpoint = torch.load(last_path, map_location="cpu", weights_only=False)
@@ -188,6 +208,12 @@ def train(config: TrainConfig, log=print) -> dict:
         if checkpoint.get("scaler") and scaler.is_enabled():
             scaler.load_state_dict(checkpoint["scaler"])
         state.update(checkpoint["state"])
+        if checkpoint.get("rng_state") is not None:  # dropout continues identically
+            _set_rng_state(checkpoint["rng_state"], device)
+        losses = list(checkpoint.get("recent_losses", []))
+        if state["step"] >= config.total_steps:
+            log(f"run already finished at step {state['step']}; nothing to do")
+            return {"stop_reason": "already finished", **state}
         log(f"resumed from step {state['step']} ({state['hours']:.2f} h so far)")
     else:
         (run_dir / "config.json").write_text(json.dumps(asdict(config), indent=2), encoding="utf-8")
@@ -210,7 +236,14 @@ def train(config: TrainConfig, log=print) -> dict:
         payload = checkpoint_payload()
         payload["optimizer"] = optimizer.state_dict()
         payload["scaler"] = scaler.state_dict() if scaler.is_enabled() else None
+        payload["rng_state"] = _rng_state(device)
+        payload["recent_losses"] = losses[-50:]
         _atomic_save(payload, last_path)
+
+    def save_snapshot() -> None:
+        snapshots = run_dir / "snapshots"
+        snapshots.mkdir(exist_ok=True)
+        _atomic_save(checkpoint_payload(), snapshots / f"step_{state['step']:06d}.pt")
 
     def mirror() -> None:
         if config.notes_path and config.notes_attachments:
@@ -267,7 +300,7 @@ def train(config: TrainConfig, log=print) -> dict:
         announce(f"trening krenuo ({config.preset}, {device.type})")
     stop_reason = "finished"
     model.train()
-    losses: list[float] = []
+    steps_this_run = 0
     tokens_seen, window_started = 0, time.monotonic()
 
     try:
@@ -289,10 +322,11 @@ def train(config: TrainConfig, log=print) -> dict:
 
                 state["step"] += 1
                 state["batch_in_epoch"] += 1
+                steps_this_run += 1
                 state["hours"] = hours_before + (time.monotonic() - started) / 3600
                 tokens_seen += int((batch["ink"] != 0).sum())
                 if state["step"] % 20 == 0:
-                    losses.append(float(loss))
+                    losses.append(float(loss.detach()))
                     if not math.isfinite(losses[-1]):
                         raise FloatingPointError(f"loss became {losses[-1]} at step {state['step']}")
                 if state["step"] % 200 == 0:
@@ -316,6 +350,8 @@ def train(config: TrainConfig, log=print) -> dict:
                 ):
                     save_last()
                     last_checkpoint = time.monotonic()
+                if config.snapshot_every and state["step"] % config.snapshot_every == 0:
+                    save_snapshot()
                 if state["step"] in milestones:
                     announce(
                         f"{100 * state['step'] // config.total_steps} % gotovo, {state['hours']:.1f} h, "
@@ -323,6 +359,13 @@ def train(config: TrainConfig, log=print) -> dict:
                     )
                 if config.max_hours is not None and (time.monotonic() - started) / 3600 >= config.max_hours:
                     stop_reason = "time limit"
+                    break
+                if (
+                    config.stop_after_steps is not None
+                    and steps_this_run >= config.stop_after_steps
+                    and state["step"] < config.total_steps
+                ):
+                    stop_reason = "step limit"
                     break
             if stop_reason != "finished":
                 break

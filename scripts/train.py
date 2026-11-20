@@ -30,6 +30,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--preset", default=d.preset, choices=["s", "m", "l"])
     p.add_argument("--total-steps", type=int, default=d.total_steps)
     p.add_argument("--max-hours", type=float, default=None, help="stop cleanly after this many hours")
+    p.add_argument("--stop-after-steps", type=int, default=None, help="stop cleanly after this many steps")
+    p.add_argument("--snapshot-every", type=int, default=d.snapshot_every, help="permanent snapshot interval (0 = off)")
     p.add_argument("--max-tokens", type=int, default=d.max_tokens, help="padded ink tokens per batch")
     p.add_argument("--lr", type=float, default=d.lr)
     p.add_argument("--warmup-steps", type=int, default=d.warmup_steps)
@@ -67,6 +69,8 @@ def main() -> None:
         checkpoint_every=args.checkpoint_every,
         val_samples=args.val_samples,
         max_hours=args.max_hours,
+        stop_after_steps=args.stop_after_steps,
+        snapshot_every=args.snapshot_every,
         device=args.device,
         amp=args.amp,
         seed=args.seed,
