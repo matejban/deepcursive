@@ -548,3 +548,28 @@ def test_every_odd_construct_is_rendered_or_reported(synthetic_bank):
         if not (result.issues or faithful):
             silent.append((src, text))
     assert not silent
+
+
+# -- scaled below the readable minimum fails --strict -------------------------------------
+
+
+def test_scaled_below_the_minimum_is_a_strict_failure(synthetic_bank):
+    from deepcursive.document import DisplayMath, Issue
+
+    assert "scaled" in Issue.STRICT
+    # One unbreakable formula far wider than the text.
+    wide = DisplayMath(r"\frac{" + "a" * 120 + "}{b}")
+    _, layout, _ = _layout(synthetic_bank, [wide])
+    assert [i.kind for i in layout.issues] == ["scaled"]
+
+
+def test_inline_formula_and_table_cell_scaled_below_the_minimum_are_reported(synthetic_bank):
+    from deepcursive.document import Math
+
+    para = Paragraph([Math(r"\frac{" + "a" * 120 + "}{b}")])
+    _, layout, _ = _layout(synthetic_bank, [para])
+    assert [i.kind for i in layout.issues] == ["scaled"]
+    cell = TableCell([Math(r"\frac{" + "a" * 120 + "}{b}")])
+    table = Table([[cell]], ["p"], [0.3], [1, 1], [1, 1])
+    _, layout, _ = _layout(synthetic_bank, [table])
+    assert "scaled" in [i.kind for i in layout.issues]

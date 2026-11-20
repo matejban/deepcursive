@@ -6,7 +6,8 @@ Parsing: :func:`parse_tabular` (LaTeX) and :func:`parse_pipe_table`
 Layout: :func:`layout_table` writes the cells with the same hand as the
 text and draws the rules as slightly wobbly lines. Column widths follow the
 content; a table wider than the text first wraps its text columns, then is
-scaled down (not below :data:`MIN_SCALE`). Baselines stay on the grid: a row
+scaled down; below :data:`MIN_SCALE` it is reported as ``scaled`` (which
+fails ``--strict``). Baselines stay on the grid: a row
 takes one grid row, or two when a rule between rows needs the room. A table
 is not split across pages unless it is taller than a page.
 :func:`layout_figure` draws an empty frame for a figure that cannot be drawn.
@@ -26,7 +27,8 @@ from .document import Figure, Inline, Issue, Table, TableCell
 if TYPE_CHECKING:  # pragma: no cover
     from .layout import DocumentLayout
 
-#: Smallest scale of a table that is too wide even after wrapping.
+#: Readable minimum scale of a table (and of a cell line): below it the
+#: table is still written, scaled, and reported.
 MIN_SCALE = 0.6
 #: Text size in tables, relative to body text.
 TABLE_SCALE = 0.95
@@ -418,6 +420,9 @@ def layout_table(dl: DocumentLayout, table: Table) -> None:
             width = max(1.0, right - left)
             lines = break_lines(words, width + 0.5, width + 0.5, space) if words else []
             boxes = [dl._line_box(line, space, size) for line in lines]
+            for b in boxes:
+                if b.width > width + 0.5:
+                    dl._report_scale(scale * width / b.width, _table_source(table), MIN_SCALE)
             boxes = [(_scaled(b, width / b.width) if b.width > width + 0.5 else b) for b in boxes]
             a = cell.align or table.align[col]
             if span > 1 and cell.align is None:

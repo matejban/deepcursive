@@ -53,49 +53,64 @@ deepcursive render INPUT -o OUT.pdf ...
   every glyph was produced (dataset symbol, substitute, composed, procedural,
   font outline) and formulas that needed a fallback, plus every place where
   content was not laid out as intended (page, reason, source text).
-- Nothing is dropped silently: whatever cannot be laid out (unknown command
-  or environment, formula the engine refuses, `\input` file, figure) is
-  written as its source text or as a placeholder and listed in the report.
-  `--strict` exits with code 3 if anything was lost, unknown or written as
-  source text (figure placeholders alone do not fail it).
+- Nothing is dropped silently: whatever cannot be laid out faithfully
+  (unknown command, environment or option, formula the engine refuses,
+  `\input` file, figure, text the parser had to leave out) is written as its
+  source text, as its plain text or as a placeholder, and listed in the
+  report. A formula or table that only fits when scaled below the readable
+  minimum (72 % for formulas, 60 % for tables) is still written, scaled, and
+  reported as `scaled`. `--strict` exits with code 3 if anything was lost,
+  unknown, written as source text or scaled below the minimum (figure
+  placeholders alone do not fail it).
 
 ### Supported input
 
-Markdown: `#`/`##`/`###` headings, paragraphs, `-`/`*`/`1.` lists (nested),
+Markdown: `#`/`##`/`###` and setext (`===`/`---`) headings, paragraphs,
+hard line breaks (two trailing spaces, `\`, `<br>`), `-`/`*`/`1.` lists (nested),
 inline `$...$` and `\(...\)`, display `$$...$$` and `\[...\]` (rows on `\\`
 are aligned at `&`), pipe tables (`| a | b |` with a `---` header row and
 `:---:` alignment), `**bold**` (heavier double stroke), `*italic*`
-(underlined), fenced code, `---`; `` `code` `` is written literally.
+(underlined), fenced code, `---`, `align`/`equation`… also without `$$`;
+`` `code` `` is written literally. An image on its own line becomes an
+empty frame with its alt text as the caption; images inside text and
+`~~strikethrough~~` are reported as not drawn.
 
 LaTeX:
 - Preamble: `\documentclass`, `\usepackage` and unknown preamble commands
   are ignored; `\title`/`\author`/`\date` + `\maketitle` become a title block.
 - Macros: `\newcommand`, `\renewcommand`, `\providecommand` (with `#1..#9`
-  and an optional default argument), simple `\def`, `\DeclareMathOperator`;
-  expanded in text and math before parsing, recursion guarded.
+  and an optional default argument), `\def` with undelimited parameters,
+  `\let`, `\DeclareMathOperator`; expanded in text and math before parsing.
+  A recursive macro is cut off, left out and reported.
 - Structure: numbered and starred `\section`/`\subsection`/`\subsubsection`,
-  `\paragraph`, `itemize`/`enumerate`/`description`, `quote`, `center`,
+  `\paragraph`, `itemize`/`enumerate`/`description` (labels by depth as in
+  LaTeX, `[(a)]`-style and enumitem `label=`/`start=` options, math in
+  `\item[..]`), `quote`, `center`,
   `verbatim`, theorem-like environments, `\footnote` (bottom of the page),
   `\label`/`\ref`/`\eqref` (`(?)` and a report entry when unknown),
   `\newpage`/`\clearpage`, `\vspace`/`\hspace`/`\noindent`, `\\`/`\newline`.
 - Text: `\textbf` (heavier stroke), `\textit`/`\emph`/`\underline`
-  (underlined), accent commands (`\v{c}` → č), `~`, `--`/`---`, quotes
+  (underlined), `\textsuperscript`/`\textsubscript`/`\fbox` (written as
+  formulas), accent commands (`\v{c}` → č, `\c{c}` → ç), `~`, `--`/`---`, quotes
   ``` ``..'' ``` and `,,..''`, `\%`, `\&`, `\_`, `\#`, `\$`, `\dots`.
 - Tables: `tabular` (inside or outside `table`/`center`) with `l c r p{..} |`
-  columns, `\hline`, `\cline`, `\multicolumn`, text and inline math in cells,
-  `\caption`. Rules are hand drawn, column widths follow the content, a table
-  wider than the text wraps its `p`/text columns (then scales), and a table
-  is not split across pages unless it is taller than a page.
+  columns, `\hline`, `\cline`, `\multicolumn`, text, inline math and
+  footnotes in cells, `\caption` (also in `longtable`). Rules are hand drawn,
+  column widths follow the content, a table wider than the text wraps its
+  `p`/text columns, then scales (reported when below 60 %), and a table is
+  not split across pages unless it is taller than a page.
 - Figures: `\includegraphics` becomes a hand-drawn empty frame with the file
   name and the caption.
 - Display math: `\[..\]`, `equation`, `align`, `gather`, `multline`,
   `eqnarray`, `split`/`aligned` inside them (starred forms too); rows on
   `\\`, alignment at `&`, equation numbers and `\tag{..}` at the right
-  margin. A formula wider than the text is broken at top-level relations,
-  then at top-level `+`/`-` (never inside braces, fractions, roots or
-  delimiters; continuation lines are indented and start with the operator),
-  and only then scaled, never below a readable minimum. Long inline formulas
-  may break across lines.
+  margin (a tag too wide to share the line goes under the formula). A
+  formula wider than the text is broken at top-level relations, then at
+  top-level `+`/`-` (never inside braces, fractions, roots or delimiters,
+  nor between a command and its arguments; continuation lines are indented
+  and start with the operator), and only then scaled; scaling below the
+  readable minimum is reported as `scaled`. Long inline formulas may break
+  across lines.
 
 Formulas: what matplotlib mathtext can lay out, plus MathWriting-style
 LaTeX (`\le`, `\ge`, `\ne`, `\mathcal`, `\\` as set minus, `\sqrt[]`) and

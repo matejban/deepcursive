@@ -45,6 +45,7 @@ from .document import (
     Table,
     Text,
     VSpace,
+    plain_text,
 )
 from .engines.base import FormulaEngine, UnsupportedFormula
 from .glyphs import TEXT_FONT, GlyphWriter, glyph_metrics
@@ -835,6 +836,7 @@ class DocumentLayout:
             x0 = first_left if i == 0 else left
             avail = right - x0
             if box.width > avail > 0.0:  # a single word/formula wider than the line
+                self._report_scale(avail / box.width, plain_text(inlines))
                 box = _scaled(box, avail / box.width)
             if align == "center":
                 x0 += 0.5 * (avail - box.width)
@@ -843,6 +845,14 @@ class DocumentLayout:
             x, y = self.pages.place(box, x0 + self._jitter_x(), notes=note_lines)
             placed.append((x, y, box, self.pages.page))
         return placed
+
+    def _report_scale(self, factor: float, source: str, minimum: float | None = None) -> None:
+        """Report a line that had to be scaled below the readable minimum."""
+        from .displaymath import MIN_DISPLAY_SCALE
+
+        if factor < (MIN_DISPLAY_SCALE if minimum is None else minimum):
+            self.report(Issue("scaled", source,
+                              f"line scaled to {factor:.0%} to fit the width"))
 
     def caption(self, inlines: list[Inline]) -> None:
         """A caption under/over a table or figure: centered when it fits on one line."""

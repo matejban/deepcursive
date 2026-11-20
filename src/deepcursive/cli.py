@@ -30,7 +30,8 @@ def _add_render_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("-v", "--verbose", action="store_true",
                         help="report pages, glyph coverage and fallbacks on stderr")
     parser.add_argument("--strict", action="store_true",
-                        help="exit with code 3 if any content was lost, unknown or written as source text")
+                        help="exit with code 3 if any content was lost, unknown, written as source text "
+                             "or scaled below the readable minimum")
 
 
 def _run_render(args: argparse.Namespace) -> int:

@@ -426,8 +426,9 @@ def top_level_breaks(latex: str) -> list[BreakPoint]:
 # Layout
 # --------------------------------------------------------------------------
 
-#: Display formulas are never scaled below this fraction of their size
-#: before the layout gives up breaking them.
+#: Readable minimum: a formula (or a line of text) that only fits when
+#: scaled below this fraction of its size is written so and reported as
+#: ``scaled``, which fails ``--strict``.
 MIN_DISPLAY_SCALE = 0.72
 #: Continuation lines of a broken formula are indented by this many ems.
 CONTINUATION_INDENT = 2.0

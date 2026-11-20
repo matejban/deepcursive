@@ -183,8 +183,8 @@ class Issue:
     ``kind`` is ``"raw"`` (written as its source text), ``"lost"`` (left out),
     ``"unknown"`` (an unknown command: only the text of its arguments was
     kept), ``"placeholder"`` (a figure replaced by an empty frame) or
-    ``"scaled"`` (a formula scaled below the readable minimum). ``page`` is
-    filled in by the layout (1-based).
+    ``"scaled"`` (a formula or table scaled below the readable minimum).
+    ``page`` is filled in by the layout (1-based).
     """
 
     kind: str
@@ -192,8 +192,8 @@ class Issue:
     reason: str
     page: int | None = None
 
-    #: Kinds after which ``--strict`` fails.
-    STRICT = ("raw", "lost", "unknown")
+    #: Kinds after which ``--strict`` fails (all but figure placeholders).
+    STRICT = ("raw", "lost", "unknown", "scaled")
 
     def describe(self) -> str:
         where = f"page {self.page}" if self.page is not None else "page ?"
