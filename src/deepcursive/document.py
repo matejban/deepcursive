@@ -40,7 +40,9 @@ class Paragraph:
 @dataclass
 class ListItem:
     inlines: list[Inline]
-    marker: str = "-"  # "-" for a bullet, otherwise the literal label ("1.")
+    #: "-" for a bullet, "" for no marker (the item goes on after display math
+    #: or a nested list), otherwise the literal label ("1.").
+    marker: str = "-"
     level: int = 0
 
 

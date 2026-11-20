@@ -71,8 +71,24 @@ _SYMBOLS = {
 }
 
 
+# Verbatim material in which "%" is not a comment.
+_VERBATIM_SPAN = re.compile(
+    r"\\begin\{(%s)\*?\}.*?\\end\{\1\*?\}|\\verb\*?([^A-Za-z\s*]).*?\2" % "|".join(_VERBATIM_ENVS),
+    re.DOTALL,
+)
+# "%" not escaped by a backslash (an even number of backslashes before it is a line break).
+_COMMENT = re.compile(r"(?<!\\)((?:\\\\)*)%.*")
+
+
 def strip_comments(source: str) -> str:
-    return re.sub(r"(?<!\\)%.*", "", source)
+    out = []
+    pos = 0
+    for m in _VERBATIM_SPAN.finditer(source):
+        out.append(_COMMENT.sub(r"\1", source[pos : m.start()]))
+        out.append(m.group(0))
+        pos = m.end()
+    out.append(_COMMENT.sub(r"\1", source[pos:]))
+    return "".join(out)
 
 
 def _braced(text: str, start: int) -> tuple[str, int] | None:
@@ -172,13 +188,17 @@ def latex_to_text(text: str) -> str:
     return re.sub(r"[ \t\r\n]+", " ", "".join(out))
 
 
-_INLINE_MATH = re.compile(r"(?<!\\)\$((?:\\.|[^$\\])+?)(?<!\\)\$|\\\((.+?)\\\)", re.DOTALL)
+# \( ... \), an escaped character (skipped: "\$" is a dollar, "\\" a line
+# break), or $ ... $.
+_INLINE_MATH = re.compile(r"\\\((.+?)\\\)|\\.|\$((?:\\.|[^$\\])+?)\$", re.DOTALL)
 
 
 def parse_inline(text: str) -> list[Inline]:
     out: list[Inline] = []
     pos = 0
     for m in _INLINE_MATH.finditer(text):
+        if m.group(1) is None and m.group(2) is None:
+            continue  # an escape: stays in the text
         if m.start() > pos:
             out.append(Text(latex_to_text(text[pos : m.start()])))
         latex = (m.group(1) or m.group(2) or "").strip()
@@ -230,11 +250,12 @@ def _split_items(body: str) -> list[tuple[str | None, str]]:
 
 
 class _Parser:
-    def __init__(self) -> None:
+    def __init__(self, list_level: int = 0) -> None:
         self.blocks: list[Block] = []
         self.paragraph: list[str] = []
         self.title: str | None = None
         self.section_offset = 0  # 1 when a title takes the top heading level
+        self.list_level = list_level  # level of a list started here
 
     def flush(self) -> None:
         text = "".join(self.paragraph)
@@ -250,21 +271,41 @@ class _Parser:
         for row in split_display(latex):
             self.blocks.append(DisplayMath(row))
 
-    def parse_list(self, env: str, body: str, level: int, out: ListBlock) -> None:
+    def parse_list(self, env: str, body: str, level: int) -> list[Block]:
+        """Blocks of a list environment.
+
+        The body of every item is parsed like the document body. Its first
+        paragraph is the item; later paragraphs (text after display math or a
+        nested list) become continuation items without a marker (``""``).
+        Display math and code inside an item go between the parts of the list.
+        """
+        out: list[Block] = []
+
+        def add(item: ListItem) -> None:
+            if not item.inlines:
+                return
+            if not out or not isinstance(out[-1], ListBlock):
+                out.append(ListBlock())
+            out[-1].items.append(item)
+
         for n, (label, content) in enumerate(_split_items(body), start=1):
             if label is not None:
                 marker = latex_to_text(label).strip() or "-"
             else:
                 marker = f"{n}." if env == "enumerate" else "-"
-            nested = re.search(r"\\begin\{(%s)\}" % "|".join(_LIST_ENVS), content)
-            head = content[: nested.start()] if nested else content
-            out.items.append(ListItem(parse_inline(" ".join(head.split())), marker=marker, level=min(level, 3)))
-            while nested:
-                end, after = _env_end(content, nested.group(1), nested.end())
-                self.parse_list(nested.group(1), content[nested.end() : end], level + 1, out)
-                rest = content[after:]
-                nested = re.search(r"\\begin\{(%s)\}" % "|".join(_LIST_ENVS), rest)
-                content = rest
+            sub = _Parser(list_level=level + 1)
+            sub.run(content)
+            first = True
+            for block in sub.blocks:
+                if isinstance(block, Paragraph):
+                    add(ListItem(block.inlines, marker=marker if first else "", level=min(level, 3)))
+                elif isinstance(block, ListBlock):
+                    for item in block.items:
+                        add(item)
+                else:
+                    out.append(block)
+                first = False
+        return out
 
     def run(self, text: str) -> None:
         i = 0
@@ -294,11 +335,7 @@ class _Parser:
                         self.display(body)
                     elif name in _LIST_ENVS:
                         self.flush()
-                        block = ListBlock()
-                        self.parse_list(name, body, 0, block)
-                        block.items = [it for it in block.items if it.inlines]
-                        if block.items:
-                            self.blocks.append(block)
+                        self.blocks.extend(self.parse_list(name, body, self.list_level))
                     elif name in _VERBATIM_ENVS:
                         self.flush()
                         lines = body.strip("\n").split("\n")
@@ -338,12 +375,15 @@ class _Parser:
                     continue
                 # Inline material (including \( ... \)) stays in the paragraph.
                 m = re.match(r"\\\(.*?\\\)|\\.[A-Za-z]*", text[i:], re.DOTALL)
+                if m is None:  # a lone backslash at the very end
+                    i += 1
+                    continue
                 self.paragraph.append(m.group(0))
                 i += m.end()
                 continue
             if text[i] == "$":
                 m = _INLINE_MATH.match(text, i)
-                if m:
+                if m and m.group(2) is not None:
                     self.paragraph.append(m.group(0))
                     i = m.end()
                     continue

@@ -604,7 +604,7 @@ class DocumentLayout:
             first_left = None
             marker = None
             text_x = marker_x + o.pitch
-            if item.marker != "-":
+            if item.marker not in ("-", ""):
                 marker = self.setter.word(item.marker, size)
                 indent = max(o.pitch, math.ceil((marker.width + 0.3 * size) / (0.5 * o.pitch)) * 0.5 * o.pitch)
                 if indent <= 0.4 * (o.text_right - marker_x):
@@ -616,8 +616,8 @@ class DocumentLayout:
                     first_left = marker_x
                     marker = None
             lines = self.paragraph(inlines, size, text_x, first_left=first_left)
-            if not lines or first_left is not None:
-                continue
+            if not lines or first_left is not None or not item.marker:
+                continue  # no marker: a label written inline, or the item goes on
             _, y, _, page = lines[0]  # the first line may be on the page before the last one
             if marker is None:
                 cx = marker_x + 0.35 * o.pitch + float(self.rng.normal(0, 0.4))

@@ -223,3 +223,13 @@ def test_ink_profile_does_not_wrap_around_the_page_edges(synthetic_bank):
     top = pages._top_profile([stroke])
     assert np.isfinite(top[:3]).all()
     assert np.isinf(top[-2:]).all()
+
+
+def test_continuation_list_item_has_no_marker(synthetic_bank):
+    from deepcursive.document import ListBlock, ListItem
+
+    setter, _ = _setter(synthetic_bank, **QUIET)
+    opt = setter.opt
+    doc = Document([ListBlock([ListItem([Text("nastavak")], marker="")])])
+    pts = np.concatenate(layout_document(doc, setter)[0].strokes)
+    assert pts[:, 0].min() > opt.text_left + opt.pitch - 2.0  # only the text, at the item indent

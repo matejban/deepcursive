@@ -66,3 +66,44 @@ def test_croatian_accent_commands():
 
 def test_text_commands_dashes_and_quotes():
     assert latex_to_text(r"a--b --- ``c'' 50\% \ref{x}~d") == 'a–b — "c" 50% d'
+
+
+def test_percent_inside_verbatim_is_not_a_comment():
+    doc = parse_latex("\\begin{verbatim}\nx = a % b\n\\end{verbatim}\n")
+    assert doc.blocks[0].lines == ["x = a % b"]
+
+
+def test_comment_after_an_escaped_backslash_is_removed():
+    doc = parse_latex("prvi\\\\% komentar\ndrugi 50\\% posto\n")
+    text = "".join(i.text for i in doc.blocks[0].inlines if isinstance(i, Text))
+    assert "komentar" not in text
+    assert "50% posto" in text
+
+
+def test_trailing_backslash_does_not_crash():
+    assert parse_latex("tekst \\").blocks
+
+
+def test_dollar_after_a_line_break_opens_math():
+    doc = parse_latex(r"a\\$x$ i \$5")
+    assert doc.blocks[0].inlines == [Text("a "), Math("x"), Text(" i $5")]
+
+
+def test_display_math_and_text_after_a_nested_list_stay_in_an_item():
+    from deepcursive.document import DisplayMath, ListBlock
+
+    doc = parse_latex(
+        r"""\begin{enumerate}
+\item prvi \[ a = b \] nastavak
+\item drugi
+  \begin{itemize} \item ugniježđen \end{itemize}
+  poslije
+\end{enumerate}"""
+    )
+    kinds = [type(b) for b in doc.blocks]
+    assert kinds == [ListBlock, DisplayMath, ListBlock]
+    assert doc.blocks[1].latex == "a = b"
+    assert [(it.marker, it.level, it.inlines[0].text) for it in doc.blocks[0].items] == [("1.", 0, "prvi")]
+    assert [(it.marker, it.level, it.inlines[0].text) for it in doc.blocks[2].items] == [
+        ("", 0, "nastavak"), ("2.", 0, "drugi"), ("-", 1, "ugniježđen"), ("", 0, "poslije"),
+    ]
