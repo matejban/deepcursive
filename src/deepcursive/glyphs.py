@@ -290,6 +290,8 @@ def exact_labels(codepoint: int, font_path: str = "") -> list[str]:
     if ch.isascii() and ch.isprintable() and not ch.isspace():
         out.append(ch)
     out.extend("\\" + name for name in _UNI2TEX.get(codepoint, ()))
+    if not ch.isascii() and unicodedata.category(ch) in ("Lu", "Ll"):
+        out.append(ch)  # a letter as itself, e.g. the "č" of a personal style
     name = unicodedata.name(ch, "")
     if name.startswith(("DOUBLE-STRUCK CAPITAL ", "MATHEMATICAL DOUBLE-STRUCK CAPITAL ")):
         out.append(r"\mathbb{%s}" % name[-1])

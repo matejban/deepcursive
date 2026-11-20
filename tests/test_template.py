@@ -1,0 +1,183 @@
+"""The symbol template: content, layout, JSON, and what the parser sees in it."""
+
+from __future__ import annotations
+
+import json
+import unicodedata
+
+import pytest
+
+from deepcursive.glyphs import GlyphWriter, exact_labels
+from deepcursive.remarkable import DEFAULT_MIN_WIDTH, read_pdf
+from deepcursive.symbols import SymbolBank
+from deepcursive.template import (
+    TEMPLATE_VERSION,
+    Template,
+    TemplateError,
+    build_template,
+    load_template,
+    template_pdf,
+    template_symbols,
+    write_template,
+)
+
+
+@pytest.fixture(scope="module")
+def tpl() -> Template:
+    return build_template()
+
+
+@pytest.fixture(scope="module")
+def tpl_pages(tpl):
+    return read_pdf(template_pdf(tpl))
+
+
+def test_symbol_list_covers_what_the_renderer_asks_for(tpl):
+    labels = {s.label for s in tpl.symbols}
+    assert set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789") <= labels
+    assert set("čćšžđČĆŠŽĐ") <= labels
+    assert {"(", ")", "=", "+", "-", ",", ".", r"\{", r"\}", "|"} <= labels
+    assert {r"\alpha", r"\pi", r"\Sigma", r"\sum", r"\int", r"\prod", r"\le", r"\in",
+            r"\infty", r"\partial", r"\langle", r"\rightarrow"} <= labels
+    plain = [s for s in tpl.symbols if not s.optional]
+    assert 150 <= len(plain) <= 165
+    assert len({s.label for s in plain}) == len(plain)  # one row per symbol
+    habits = [s for s in tpl.symbols if s.optional]
+    assert {(s.label, s.habit) for s in habits} == {("0", "slashed-zero"), ("1", "flagged-one")}
+
+
+def test_every_label_is_what_the_writer_resolves(tpl):
+    # A bank with only that label: the writer must find it for the printed char.
+    for sym in tpl.symbols:
+        if sym.optional:
+            continue
+        assert sym.label in exact_labels(sym.codepoint), sym
+        writer = GlyphWriter(SymbolBank({sym.label: [_dummy(sym.label)]}))
+        recipe = writer._resolve(sym.codepoint, "")
+        assert (recipe.kind, recipe.label) == ("dataset", sym.label), sym
+
+
+def _dummy(label):
+    import numpy as np
+
+    from deepcursive.symbols import Symbol
+
+    return Symbol(label, (np.zeros((2, 2), dtype=np.float32) + [[0, 0], [1, 1]],), 1.0, 1.0, 0.0)
+
+
+def test_order_by_importance(tpl):
+    groups = [s.group for s in tpl.symbols]
+    assert groups[:26] == ["lowercase"] * 26
+    assert [s.char for s in tpl.symbols[26:31]] == list("čćšžđ")
+    assert groups[-2:] == ["habits", "habits"]
+    punct = [s for s in tpl.symbols if s.group == "punctuation"]
+    assert [s.mw_count for s in punct] == sorted((s.mw_count for s in punct), reverse=True)
+    assert all(s.hr_freq > 0 for s in tpl.symbols if s.char in "aeioučšž")
+
+
+def test_lookalikes_have_distinct_descriptions(tpl):
+    names = {s.label: s.name for s in tpl.symbols if not s.optional}
+    groups = [("l", "I", "1", "|"), ("0", "O", "o"), ("x", r"\times", r"\chi"), ("v", r"\nu"),
+              ("p", r"\rho"), (r"\epsilon", r"\in"), (r"\Sigma", r"\sum"), (r"\Pi", r"\prod"),
+              (r"\wedge", r"\Lambda"), ("k", r"\kappa"), ("-", r"\sim")]
+    for group in groups:
+        texts = [names[label] for label in group]
+        assert len(set(texts)) == len(texts), group
+    assert names["l"] == "small L" and names["I"] == "capital i"
+    # The printed glyphs are distinct characters too.
+    chars = {s.label: s.char for s in tpl.symbols}
+    assert len({chars[k] for k in ("l", "I", "1", "|")}) == 4
+    assert unicodedata.name(chars[r"\sum"]) == "N-ARY SUMMATION"
+    assert unicodedata.name(chars[r"\Sigma"]) == "GREEK CAPITAL LETTER SIGMA"
+
+
+def test_layout_cells_and_marks(tpl):
+    g = tpl.geometry
+    assert (g.page_width, g.page_height) == (445.0, 594.0)
+    assert len(tpl.cells) == 8 * len(tpl.symbols)
+    assert tpl.num_pages == -(-len(tpl.symbols) // g.rows_per_page)
+    for c in tpl.cells:
+        assert 0 <= c.x0 < c.x1 <= g.page_width and 0 <= c.y0 < c.y1 <= g.page_height
+        assert c.y0 < c.baseline - c.x_height < c.baseline < c.y1
+        # Room for natural writing: ascenders, descenders, wide symbols.
+        assert c.x1 - c.x0 >= 40 and c.y1 - c.y0 >= 36
+        assert c.baseline - c.y0 >= 2.5 * c.x_height and c.y1 - c.baseline >= 1.5 * c.x_height
+    # Cells of a page do not overlap.
+    for page in range(tpl.num_pages):
+        cells = tpl.cells_on(page)
+        for a in cells:
+            for b in cells:
+                if a is not b:
+                    assert a.x1 <= b.x0 or b.x1 <= a.x0 or a.y1 <= b.y0 or b.y1 <= a.y0
+        assert len(tpl.marks_on(page, "corner")) == 4
+        assert len(tpl.marks_on(page, "row")) == len({c.row for c in cells})
+    # Page codes differ between pages and carry the template id.
+    codes = {tuple(tpl.page_code(p)) for p in range(tpl.num_pages)}
+    assert len(codes) == tpl.num_pages
+
+
+def test_template_pdf_has_no_pen_strokes(tpl, tpl_pages):
+    assert len(tpl_pages) == tpl.num_pages
+    for page in tpl_pages:
+        assert (page.width, page.height) == (445.0, 594.0)
+        assert page.strokes, "guides are drawn"
+        assert max(s.width for s in page.strokes) <= DEFAULT_MIN_WIDTH / 2
+        assert page.pen_strokes() == []
+        assert page.fills  # labels and marks are filled outlines
+    # The marks are where the JSON says.
+    squares = [f.bbox() for f in tpl_pages[0].fills if f.is_rectangle()]
+    for m in tpl.marks_on(0):
+        assert any(abs(b[0] - m.x0) < 1e-3 and abs(b[1] - m.y0) < 1e-3 and abs(b[2] - m.x1) < 1e-3
+                   for b in squares), m
+
+
+def test_template_is_deterministic():
+    a = template_pdf(build_template())
+    b = template_pdf(build_template())
+    assert a == b
+
+
+def test_habit_symbols_can_be_turned_off():
+    rows = template_symbols(habits=False)
+    assert not any(s.optional for s in rows)
+
+
+def test_json_round_trip_and_version_errors(tmp_path, tpl):
+    pdf = tmp_path / "t.pdf"
+    write_template(pdf, tpl=tpl)
+    loaded = load_template(tmp_path / "t.json")
+    assert loaded.id == tpl.id and loaded.cells == tpl.cells and loaded.marks == tpl.marks
+    data = json.loads((tmp_path / "t.json").read_text())
+    cell = data["cells"][0]
+    assert {"page", "label", "col", "x0", "y0", "x1", "y1", "baseline", "x_height"} <= set(cell)
+
+    data["version"] = TEMPLATE_VERSION + 1
+    (tmp_path / "new.json").write_text(json.dumps(data))
+    with pytest.raises(TemplateError, match="version"):
+        load_template(tmp_path / "new.json")
+    data["version"] = TEMPLATE_VERSION
+    data["symbols"][0]["label"] = "z"
+    (tmp_path / "edited.json").write_text(json.dumps(data))
+    with pytest.raises(TemplateError, match="modified"):
+        load_template(tmp_path / "edited.json")
+    (tmp_path / "other.json").write_text(json.dumps({"format": "something-else"}))
+    with pytest.raises(TemplateError, match="not a DeepCursive template"):
+        load_template(tmp_path / "other.json")
+    (tmp_path / "broken.json").write_text("{")
+    with pytest.raises(TemplateError, match="not valid JSON"):
+        load_template(tmp_path / "broken.json")
+
+
+@pytest.mark.data
+def test_frequency_table_matches_the_dataset():
+    import importlib.util
+    from pathlib import Path
+
+    from deepcursive.template import MATHWRITING_VALID_COUNTS
+
+    path = Path(__file__).resolve().parents[1] / "scripts" / "symbol_frequencies.py"
+    spec = importlib.util.spec_from_file_location("symbol_frequencies", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    counts = mod.count_symbols("valid")
+    assert {k: counts.get(k, 0) for k in MATHWRITING_VALID_COUNTS} == MATHWRITING_VALID_COUNTS
