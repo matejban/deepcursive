@@ -216,15 +216,11 @@ bytes and a glyph coverage report.
 Unit tests use a tiny synthetic symbol bank and need no dataset; tests marked
 `@pytest.mark.data` run only when MathWriting is found.
 
-## Data and licensing
+## Licence
 
-The MathWriting dataset is licensed **CC BY-NC-SA 4.0** (non-commercial,
-share-alike). It is never part of this repository: it is downloaded into the
-local data directory, and the symbol bank built from it (the *generic style
-pack*, cached under `<data>/styles/`) is a derived work of the dataset. Style
-packs and any model weights derived from MathWriting are **not** covered by
-the license of this code; they may only be used and shared under
-CC BY-NC-SA 4.0, with attribution to Google's MathWriting, for non-commercial
-purposes.
-
-The code license has not been chosen yet.
+The code in this repository is licensed under the **MIT Licence** (see
+`LICENSE`). Symbol packs and model weights derived from Google's MathWriting
+dataset are licensed under **CC BY-NC-SA 4.0** and are therefore not shipped
+in this repository; users build them locally with `scripts/download_mathwriting.py`.
+A personal style pack built from your own filled-in template belongs to its
+writer.
