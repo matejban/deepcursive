@@ -94,8 +94,9 @@ def render_file(
     return result
 
 
-def report(result: RenderResult, file=sys.stderr) -> None:
-    """Human-readable summary for ``--verbose``."""
+def report(result: RenderResult, file=None) -> None:
+    """Human-readable summary for ``--verbose`` (stderr by default)."""
+    file = file if file is not None else sys.stderr
     print(f"pages: {len(result.pages)}, formula engine: {result.engine_name}", file=file)
     print(result.coverage.summary(), file=file)
     if result.engine_fallbacks:

@@ -1,0 +1,82 @@
+import sys
+
+import pytest
+
+from deepcursive import cli, render
+from deepcursive.engines.mathtext import MathtextEngine
+from deepcursive.engines.registry import get_engine
+from deepcursive.render import parse, render_document
+
+MD = """# Naslov
+
+Entropija $H(X) = -\\sum_{x} p(x) \\log_2 p(x)$ i čćšžđ ČĆŠŽĐ.
+
+$$C = B \\log_2\\left(1 + \\frac{S}{N}\\right)$$
+
+- jedan
+- dva
+"""
+
+
+@pytest.fixture
+def fake_default_bank(monkeypatch, synthetic_bank):
+    monkeypatch.setattr(render, "default_bank", lambda: synthetic_bank)
+    return synthetic_bank
+
+
+def test_same_seed_gives_identical_pdf(synthetic_bank):
+    doc = parse(MD, "markdown")
+    a = render_document(doc, seed=7, bank=synthetic_bank).pdf
+    b = render_document(doc, seed=7, bank=synthetic_bank).pdf
+    c = render_document(doc, seed=8, bank=synthetic_bank).pdf
+    assert a == b
+    assert a != c
+
+
+def test_render_result_reports_coverage(synthetic_bank):
+    result = render_document(parse(MD, "markdown"), bank=synthetic_bank)
+    assert len(result.pages) == 1
+    kinds = result.coverage.by_kind()
+    assert ord("č") in kinds["composed"]
+    assert result.unsupported == []
+
+
+def test_model_engine_falls_back_to_mathtext(monkeypatch, capsys, synthetic_bank):
+    # Simulate a missing optional module: importing it raises ImportError.
+    monkeypatch.setitem(sys.modules, "deepcursive.engines.model", None)
+    engine = get_engine("model", bank=synthetic_bank)
+    assert isinstance(engine, MathtextEngine)
+    err = capsys.readouterr().err
+    assert err.count("\n") == 1 and "warning" in err and "mathtext" in err
+    with pytest.raises(ValueError):
+        get_engine("nonsense")
+
+
+def test_cli_end_to_end(tmp_path, fake_default_bank, monkeypatch, capsys):
+    monkeypatch.setitem(sys.modules, "deepcursive.engines.model", None)
+    src = tmp_path / "notes.md"
+    src.write_text(MD, encoding="utf-8")
+    out = tmp_path / "out" / "notes.pdf"
+    assert cli.main(["render", str(src), "-o", str(out), "--seed", "3", "--engine", "model", "-v"]) == 0
+    data = out.read_bytes()
+    assert data.startswith(b"%PDF")
+    err = capsys.readouterr().err
+    assert "glyph coverage" in err and "wrote" in err and "warning" in err
+    out2 = tmp_path / "again.pdf"
+    assert cli.render_main([str(src), "-o", str(out2), "--seed", "3"]) == 0
+    assert out2.read_bytes() == data  # model fell back to mathtext: same result
+
+
+def test_cli_latex_and_grid(tmp_path, fake_default_bank):
+    src = tmp_path / "notes.tex"
+    src.write_text(r"\section{A} Tekst $x^2$. \[ \frac{a}{b} \]", encoding="utf-8")
+    out = tmp_path / "notes.pdf"
+    assert cli.render_main([str(src), "-o", str(out), "--grid"]) == 0
+    assert out.read_bytes().startswith(b"%PDF")
+
+
+def test_cli_rejects_unknown_extension(tmp_path, capsys):
+    src = tmp_path / "notes.txt"
+    src.write_text("x")
+    assert cli.render_main([str(src)]) == 2
+    assert "unknown input type" in capsys.readouterr().err

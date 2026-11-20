@@ -17,6 +17,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from functools import lru_cache
+from pathlib import Path
 
 import matplotlib
 import numpy as np
@@ -24,7 +25,7 @@ from matplotlib.font_manager import FontProperties
 from matplotlib.mathtext import MathTextParser
 
 from .. import handdrawn
-from ..glyphs import GlyphWriter, Jitter, glyph_metrics
+from ..glyphs import PUA_ALIASES, GlyphWriter, Jitter, glyph_metrics
 from ..ink import FormulaInk, Stroke
 from ..symbols import SymbolBank, default_bank
 from .base import UnsupportedFormula
@@ -192,6 +193,7 @@ def normalize_latex(latex: str, *, inline: bool = False) -> str:
     text = text.replace("\\\\", r"\backslash ")
     if re.search(r"(?<!\\)&", text):
         raise UnsupportedFormula("alignment tab outside of a supported environment")
+    text = re.sub(r"\\sqrt\s*\[\s*\]", r"\\sqrt", text)  # empty root index
     text = text.replace(r"\not\in", r"\notin").replace(r"\not=", r"\neq")
     text = text.replace(r"\&", r"\text{&}")
 
@@ -248,21 +250,59 @@ class FormulaLayout:
 
 
 _PARSER: MathTextParser | None = None
+_PUA_DONE = False
 
 
-@lru_cache(maxsize=2048)
-def _layout_cached(prepared: str) -> FormulaLayout:
+def _parse(prepared: str):
     global _PARSER
     if _PARSER is None:
         _PARSER = MathTextParser("path")
     prop = FontProperties(size=_LAYOUT_SIZE, math_fontfamily="dejavusans")
     with matplotlib.rc_context({"mathtext.default": "it", "mathtext.fallback": "cm"}):
-        parsed = _PARSER.parse(f"${prepared}$", dpi=72, prop=prop)
+        return _PARSER.parse(f"${prepared}$", dpi=72, prop=prop)
+
+
+def _register_pua_aliases() -> None:
+    """Learn which private-use glyphs mathtext uses for ``\\mathbb`` letters.
+
+    With italic as the default style, mathtext draws e.g. ``\\mathbb{E}`` with
+    a private-use glyph of STIX; map it back to U+1D53C so that the symbol
+    bank (``\\mathbb{E}``) or the plain letter can be used.
+    """
+    global _PUA_DONE
+    if _PUA_DONE:
+        return
+    _PUA_DONE = True
+    import string
+    import unicodedata
+
+    for ch in string.ascii_letters + string.digits:
+        kind = "CAPITAL" if ch.isupper() else ("SMALL" if ch.islower() else "DIGIT")
+        name = f"MATHEMATICAL DOUBLE-STRUCK {kind} {ch.upper() if kind != 'DIGIT' else unicodedata.name(ch).split()[-1]}"
+        try:
+            target = ord(unicodedata.lookup(name))
+        except KeyError:
+            continue
+        try:
+            glyphs = _parse(r"\mathbb{%s}" % ch).glyphs
+        except Exception:  # noqa: BLE001
+            continue
+        for item in glyphs:
+            code = int(item[2])
+            if 0xE000 <= code <= 0xF8FF:
+                PUA_ALIASES[(Path(str(item[0].fname)).name, code)] = target
+
+
+@lru_cache(maxsize=2048)
+def _layout_cached(prepared: str) -> FormulaLayout:
+    parsed = _parse(prepared)
     k = 1.0 / _LAYOUT_SIZE
     glyphs = []
     for item in parsed.glyphs:
         # (font, fontsize, codepoint, [glyph index,] x, y); y is up from the baseline.
         font, fontsize, codepoint = item[0], item[1], item[2]
+        if 0xE000 <= int(codepoint) <= 0xF8FF:
+            _register_pua_aliases()
         ox, oy = item[-2], item[-1]
         glyphs.append(
             LaidGlyph(int(codepoint), str(font.fname), float(fontsize) * k, float(ox) * k, -float(oy) * k)

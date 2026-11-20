@@ -184,10 +184,15 @@ def parse_markdown(source: str) -> Document:
         if item:
             flush_paragraph()
             flush_item()
-            if current_list is None:
-                current_list = ListBlock()
             indent = len(item.group(1).replace("\t", "    "))
             marker = item.group(2)
+            if current_list is not None and indent < 2 and current_list.items:
+                # A top-level switch between bullets and numbers starts a new list.
+                last = next((it for it in reversed(current_list.items) if it.level == 0), None)
+                if last is not None and (last.marker == "-") != (marker in "-*+"):
+                    end_list()
+            if current_list is None:
+                current_list = ListBlock()
             current_list.items.append(
                 ListItem([], marker="-" if marker in "-*+" else marker, level=min(indent // 2, 3))
             )

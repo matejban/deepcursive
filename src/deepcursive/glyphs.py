@@ -273,23 +273,34 @@ def _dedupe(labels: list[str]) -> list[str]:
     return [x for x in labels if not (x in seen or seen.add(x))]
 
 
+#: Private-use glyphs of math fonts -> the Unicode character they draw,
+#: keyed by ``(font file name, code point)``. Filled by formula engines.
+PUA_ALIASES: dict[tuple[str, int], int] = {}
+
+
 def exact_labels(codepoint: int, font_path: str = "") -> list[str]:
     """Bank labels that name exactly this font glyph, best first."""
     if codepoint == 0x30 and Path(font_path).name.startswith("cmsy"):
         return [r"\prime"]  # mathtext takes the prime from Computer Modern
+    alias = PUA_ALIASES.get((Path(font_path).name, codepoint))
+    if alias is not None:
+        return exact_labels(alias)
     out: list[str] = list(_DIRECT.get(codepoint, ()))
     ch = chr(codepoint)
     if ch.isascii() and ch.isprintable() and not ch.isspace():
         out.append(ch)
     out.extend("\\" + name for name in _UNI2TEX.get(codepoint, ()))
     name = unicodedata.name(ch, "")
-    if name.startswith("DOUBLE-STRUCK CAPITAL "):
+    if name.startswith(("DOUBLE-STRUCK CAPITAL ", "MATHEMATICAL DOUBLE-STRUCK CAPITAL ")):
         out.append(r"\mathbb{%s}" % name[-1])
     return _dedupe(out)
 
 
-def lookalike_labels(codepoint: int) -> list[str]:
+def lookalike_labels(codepoint: int, font_path: str = "") -> list[str]:
     """Labels of similar-looking symbols, used when there is no exact one."""
+    alias = PUA_ALIASES.get((Path(font_path).name, codepoint))
+    if alias is not None:
+        return lookalike_labels(alias)
     out: list[str] = list(_LOOKALIKE.get(codepoint, ()))
     if codepoint in _GREEK_AS_LATIN:
         out.append(_GREEK_AS_LATIN[codepoint])
@@ -504,7 +515,7 @@ class GlyphWriter:
         for label in exact_labels(codepoint, font_path):
             if label in self.bank:
                 return _Recipe("dataset", label)
-        for label in lookalike_labels(codepoint):
+        for label in lookalike_labels(codepoint, font_path):
             if label in self.bank:
                 return _Recipe("substitute", label)
         if codepoint in _STROKED:
