@@ -127,15 +127,9 @@ _DROP_ZERO_ARG = frozenset(
     }
 )
 
-# Commands whose single argument is discarded completely (spacing / phantoms).
+# Commands whose single mandatory argument is discarded completely (phantoms / color).
 _DROP_ONE_ARG = frozenset(
     {
-        r"\hspace",
-        r"\vspace",
-        r"\kern",
-        r"\mkern",
-        r"\mskip",
-        r"\hskip",
         r"\phantom",
         r"\hphantom",
         r"\vphantom",
@@ -143,17 +137,33 @@ _DROP_ONE_ARG = frozenset(
     }
 )
 
+# Spacing commands taking a TeX dimension or glue argument (braced like \hspace{1em}
+# or unbraced like \kern2pt, \mkern-3mu, \mskip3mu plus1mu minus2mu).
+_DROP_DIMEN_ARG = frozenset(
+    {
+        r"\hspace",
+        r"\vspace",
+        r"\kern",
+        r"\mkern",
+        r"\mskip",
+        r"\hskip",
+        r"\vskip",
+    }
+)
+_GLUE_CMDS = frozenset({r"\mskip", r"\hskip", r"\vskip"})
+_TEX_UNITS = frozenset(
+    {"pt", "pc", "in", "bp", "cm", "mm", "dd", "cc", "sp", "em", "ex", "mu", "px"}
+)
+
 # Font/text/math-class wrappers whose single argument is unwrapped inline.
+# \mathcal, \mathfrak, and \mathscr are preserved as distinct glyphs in _UNARY_CANON.
 _UNWRAP_UNARY = frozenset(
     {
         r"\mathrm",
         r"\mathbf",
         r"\mathit",
-        r"\mathcal",
         r"\mathsf",
         r"\mathtt",
-        r"\mathfrak",
-        r"\mathscr",
         r"\mathnormal",
         r"\mathord",
         r"\mathrel",
@@ -195,6 +205,9 @@ _UNARY_CANON: dict[str, str] = {
     r"\dot": r"\dot",
     r"\ddot": r"\ddot",
     r"\mathbb": r"\mathbb",
+    r"\mathcal": r"\mathcal",
+    r"\mathfrak": r"\mathfrak",
+    r"\mathscr": r"\mathscr",
 }
 
 _FRAC_CMDS = frozenset({r"\frac", r"\dfrac", r"\tfrac", r"\cfrac"})
@@ -332,6 +345,71 @@ _MATRIX_ENVS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "cases": ((r"\{",), ()),
 }
 
+# Known zero-argument math symbols (Greek letters, relations, binary/big operators,
+# arrows, delimiters, misc symbols). A following ``{...}`` is a regular group, NOT a
+# command argument — whereas unknown commands outside all tables preserve braced args.
+_ZERO_ARG_SYMBOLS: frozenset[str] = frozenset(
+    {
+        # Lowercase & uppercase Greek
+        r"\alpha", r"\beta", r"\gamma", r"\delta", r"\epsilon", r"\varepsilon",
+        r"\zeta", r"\eta", r"\theta", r"\vartheta", r"\iota", r"\kappa",
+        r"\varkappa", r"\lambda", r"\mu", r"\nu", r"\xi", r"\pi", r"\varpi",
+        r"\rho", r"\varrho", r"\sigma", r"\varsigma", r"\tau", r"\upsilon",
+        r"\phi", r"\varphi", r"\chi", r"\psi", r"\omega",
+        r"\Gamma", r"\Delta", r"\Theta", r"\Lambda", r"\Xi", r"\Pi",
+        r"\Sigma", r"\Upsilon", r"\Phi", r"\Psi", r"\Omega",
+        # Big operators
+        r"\sum", r"\prod", r"\coprod", r"\int", r"\iint", r"\iiint", r"\iiiint",
+        r"\oint", r"\bigcap", r"\bigcup", r"\bigoplus", r"\bigotimes", r"\bigodot",
+        r"\biguplus", r"\bigsqcup", r"\bigwedge", r"\bigvee",
+        # Binary operators
+        r"\pm", r"\mp", r"\times", r"\div", r"\cdot", r"\circ", r"\bullet",
+        r"\cap", r"\cup", r"\uplus", r"\sqcap", r"\sqcup", r"\vee", r"\wedge",
+        r"\oplus", r"\ominus", r"\otimes", r"\oslash", r"\odot", r"\dagger",
+        r"\ddagger", r"\amalg", r"\wr", r"\diamond", r"\triangleleft", r"\triangleright",
+        r"\bigtriangleup", r"\bigtriangledown", r"\ltimes", r"\rtimes",
+        r"\boxplus", r"\boxminus", r"\boxtimes", r"\boxdot", r"\backslash",
+        # Relations
+        r"\le", r"\ge", r"\ne", r"\equiv", r"\approx", r"\sim", r"\simeq",
+        r"\cong", r"\propto", r"\asymp", r"\doteq", r"\ll", r"\gg", r"\lll", r"\ggg",
+        r"\prec", r"\preceq", r"\succ", r"\succeq", r"\subset", r"\subseteq",
+        r"\subsetneq", r"\supset", r"\supseteq", r"\supsetneq", r"\sqsubset",
+        r"\sqsubseteq", r"\sqsupset", r"\sqsupseteq", r"\in", r"\notin", r"\ni",
+        r"\vdash", r"\dashv", r"\vDash", r"\Vdash", r"\models", r"\perp",
+        r"\parallel", r"\bowtie", r"\smile", r"\frown", r"\lesssim", r"\gtrsim",
+        r"\triangleq", r"\nless", r"\ngtr", r"\nleq", r"\ngeq", r"\nsim", r"\ncong",
+        r"\nmid", r"\nparallel", r"\nvdash", r"\nvDash", r"\nVdash",
+        # Arrows
+        r"\leftarrow", r"\rightarrow", r"\leftrightarrow",
+        r"\Leftarrow", r"\Rightarrow", r"\Leftrightarrow",
+        r"\longleftarrow", r"\longrightarrow", r"\longleftrightarrow",
+        r"\Longleftarrow", r"\Longrightarrow", r"\iff",
+        r"\mapsto", r"\longmapsto", r"\hookrightarrow", r"\hookleftarrow",
+        r"\uparrow", r"\downarrow", r"\updownarrow",
+        r"\Uparrow", r"\Downarrow", r"\Updownarrow",
+        r"\nearrow", r"\searrow", r"\swarrow", r"\nwarrow",
+        r"\rightharpoonup", r"\rightharpoondown", r"\leftharpoonup", r"\leftharpoondown",
+        r"\rightleftharpoons", r"\leftrightharpoons",
+        r"\rightrightarrows", r"\leftleftarrows", r"\leftrightarrows", r"\rightleftarrows",
+        r"\twoheadrightarrow", r"\twoheadleftarrow",
+        r"\nleftarrow", r"\nrightarrow", r"\nleftrightarrow",
+        r"\nLeftarrow", r"\nRightarrow", r"\nLeftrightarrow",
+        # Delimiters
+        r"\langle", r"\rangle", r"\lceil", r"\rceil", r"\lfloor", r"\rfloor",
+        r"\ulcorner", r"\urcorner", r"\llcorner", r"\lrcorner",
+        # Misc math symbols
+        r"\infty", r"\partial", r"\nabla", r"\forall", r"\exists", r"\nexists",
+        r"\neg", r"\emptyset", r"\aleph", r"\beth", r"\gimel", r"\daleth",
+        r"\hbar", r"\hslash", r"\imath", r"\jmath", r"\wp", r"\mho",
+        r"\prime", r"\backprime", r"\top", r"\bot", r"\angle", r"\measuredangle",
+        r"\sphericalangle", r"\triangle", r"\square", r"\blacksquare", r"\Box",
+        r"\Diamond", r"\surd", r"\flat", r"\natural", r"\sharp",
+        r"\clubsuit", r"\diamondsuit", r"\heartsuit", r"\spadesuit",
+        r"\therefore", r"\because", r"\vdots", r"\ddots", r"\complement",
+        r"\checkmark", r"\diagup", r"\diagdown",
+    }
+)
+
 
 # ---------------------------------------------------------------------------
 # AST nodes
@@ -378,6 +456,13 @@ class _Sqrt(_Node):
 class _Unary(_Node):
     cmd: str
     arg: _Seq
+
+
+@dataclass
+class _CmdCall(_Node):
+    cmd: str
+    opt: _Seq | None
+    args: tuple[_Seq, ...]
 
 
 @dataclass
@@ -428,14 +513,96 @@ class _Parser:
         self.pos += 1
         return tok
 
+    def _consume_keyword(self, word: str) -> bool:
+        """Consume an exact ASCII keyword made of ``CHAR`` tokens (case-insensitive)."""
+        end = self.pos + len(word)
+        if end > self.n:
+            return False
+        for offset, ch in enumerate(word):
+            tok = self.toks[self.pos + offset]
+            if tok.kind != "CHAR" or tok.value.lower() != ch:
+                return False
+        self.pos = end
+        return True
+
+    def _consume_single_dimen(self, *, allow_fil: bool = False) -> bool:
+        """Consume an unbraced TeX dimension like ``2pt``, ``-1.5em``, ``.5ex``, ``3mu``."""
+        saved = self.pos
+        while self.pos < self.n and self.toks[self.pos].kind == "CHAR" and self.toks[self.pos].value in "+-":
+            self.pos += 1
+
+        has_digit = False
+        while self.pos < self.n and self.toks[self.pos].kind == "CHAR" and self.toks[self.pos].value.isdigit():
+            has_digit = True
+            self.pos += 1
+        if self.pos < self.n and self.toks[self.pos].kind == "CHAR" and self.toks[self.pos].value in ".,":
+            self.pos += 1
+            while self.pos < self.n and self.toks[self.pos].kind == "CHAR" and self.toks[self.pos].value.isdigit():
+                has_digit = True
+                self.pos += 1
+
+        if not has_digit:
+            self.pos = saved
+            return False
+
+        if allow_fil and self._consume_keyword("fil"):
+            # Consume optional extra 'l's for fill / filll
+            for _ in range(2):
+                nxt = self._peek()
+                if nxt is not None and nxt.kind == "CHAR" and nxt.value.lower() == "l":
+                    self.pos += 1
+                else:
+                    break
+            return True
+
+        # Optional 'true' prefix before standard 2-letter TeX unit
+        before_true = self.pos
+        self._consume_keyword("true")
+        if self.pos + 1 < self.n:
+            t1, t2 = self.toks[self.pos], self.toks[self.pos + 1]
+            if t1.kind == "CHAR" and t2.kind == "CHAR":
+                unit = (t1.value + t2.value).lower()
+                if unit in _TEX_UNITS:
+                    self.pos += 2
+                    return True
+        self.pos = before_true
+        self.pos = saved
+        return False
+
+    def _consume_dimen_arg(self, cmd: str) -> None:
+        """Consume a braced or unbraced dimension/glue argument after a spacing command."""
+        if cmd in (r"\hspace", r"\vspace"):
+            nxt = self._peek()
+            if nxt is not None and nxt.kind == "CHAR" and nxt.value == "*":
+                self._next()
+        tok = self._peek()
+        if tok is None or tok.kind == "RBRACE":
+            return
+        if tok.kind == "LBRACE":
+            self._parse_arg()
+            return
+        if self._consume_single_dimen(allow_fil=False):
+            if cmd in _GLUE_CMDS:
+                for kw in ("plus", "minus"):
+                    saved = self.pos
+                    if self._consume_keyword(kw) and self._consume_single_dimen(allow_fil=True):
+                        continue
+                    self.pos = saved
+            return
+        # Fallback for dimension register commands (e.g. \kern\medskipamount) or bare 0.
+        self._parse_arg()
+
     def _skip_dropped(self) -> None:
-        """Advance past dropped zero-arg commands and tildes."""
+        """Advance past dropped zero-arg commands, spacing dimens, and tildes."""
         while self.pos < self.n:
             tok = self.toks[self.pos]
             if tok.kind == "TILDE":
                 self.pos += 1
             elif tok.kind == "CMD" and tok.value in _DROP_ZERO_ARG:
                 self.pos += 1
+            elif tok.kind == "CMD" and tok.value in _DROP_DIMEN_ARG:
+                self.pos += 1
+                self._consume_dimen_arg(tok.value)
             elif tok.kind == "CMD" and tok.value in _DELIM_SIZING:
                 self.pos += 1
             elif tok.kind == "CMD" and tok.value in _DELIM_EXTENSIBLE:
@@ -627,8 +794,12 @@ class _Parser:
                 self._next()
             return None
 
+        if cmd in _DROP_DIMEN_ARG:
+            self._consume_dimen_arg(cmd)
+            return None
+
         if cmd in _DROP_ONE_ARG:
-            # Consume optional * (e.g. \hspace*{1em}) then 1 argument.
+            # Consume optional * then 1 mandatory argument.
             nxt = self._peek()
             if nxt is not None and nxt.kind == "CHAR" and nxt.value == "*":
                 self._next()
@@ -723,6 +894,38 @@ class _Parser:
             self._read_braced_text()
             return None
 
+        # Unknown alphabetic commands not in any known table (e.g. \overset, \boxed,
+        # \cancel, \stackrel, \underbrace, \overbrace) preserve immediately following
+        # braced arguments (and an optional [...] right before them) so distinct
+        # formulas like \overset{ab}{c} and \overset{a}{bc} cannot collapse together.
+        if len(cmd) > 1 and cmd[1].isalpha() and cmd not in _ZERO_ARG_SYMBOLS:
+            saved = self.pos
+            self._skip_dropped()
+            opt: _Seq | None = None
+            nxt = self._peek()
+            if nxt is not None and nxt.kind == "CHAR" and nxt.value == "[":
+                opt_cand = self._parse_optional_brackets()
+                self._skip_dropped()
+                nxt_after = self._peek()
+                if nxt_after is not None and nxt_after.kind == "LBRACE":
+                    opt = opt_cand
+                else:
+                    self.pos = saved
+            args: list[_Seq] = []
+            while True:
+                before_arg = self.pos
+                self._skip_dropped()
+                nxt = self._peek()
+                if nxt is not None and nxt.kind == "LBRACE":
+                    self._next()
+                    args.append(self.parse_seq(stop_rbrace=True))
+                else:
+                    self.pos = before_arg
+                    break
+            if args:
+                return _CmdCall(cmd=cmd, opt=opt, args=tuple(args))
+            self.pos = saved
+
         return _Cmd(cmd)
 
     def _parse_scripts(self, base: _Node) -> _Node:
@@ -815,6 +1018,11 @@ def _normalize_node(node: _Node) -> _Node:
         arg = _normalize_seq(node.arg)
         # Drop accent/style over completely empty arg? Keep if non-empty.
         return _Unary(node.cmd, arg)
+
+    if isinstance(node, _CmdCall):
+        opt = _normalize_seq(node.opt) if node.opt is not None else None
+        args = tuple(_normalize_seq(arg) for arg in node.args)
+        return _CmdCall(node.cmd, opt, args)
 
     if isinstance(node, _Matrix):
         body = _normalize_seq(node.body)
@@ -920,6 +1128,16 @@ def _emit_pieces(node: _Node, pieces: list[str]) -> None:
         pieces.append("{")
         _emit_pieces(node.arg, pieces)
         pieces.append("}")
+    elif isinstance(node, _CmdCall):
+        pieces.append(node.cmd)
+        if node.opt is not None:
+            pieces.append("[")
+            _emit_pieces(node.opt, pieces)
+            pieces.append("]")
+        for arg in node.args:
+            pieces.append("{")
+            _emit_pieces(arg, pieces)
+            pieces.append("}")
     elif isinstance(node, _Matrix):
         for tok in node.left:
             pieces.append(tok)

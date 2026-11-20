@@ -69,12 +69,30 @@ CANONICALIZE_CASES = [
     (r"\left(\begin{array}{cc} 3 & 1 \\ 2 & 0 \\ \end{array}\right)", r"(\begin{matrix}3&1\\ 2&0\end{matrix})"),
     (r"\binom{n}{k} + \tbinom nk + \dbinom{a}{b}", r"(\begin{matrix}n\\ k\end{matrix})+(\begin{matrix}n\\ k\end{matrix})+(\begin{matrix}a\\ b\end{matrix})"),
     (r"{n \choose k} = {n^{\underline{k}} \over k!}", r"(\begin{matrix}n\\ k\end{matrix})=\frac{n^{\underline{k}}}{k!}"),
-    # Spacing, style wrappers, blackboard bold
+    # Spacing, style wrappers, blackboard bold, calligraphic/fraktur/script
     (r"\int f \, dx \; dy \! dz \quad + \qquad x ~ y", r"\int fdxdy dz+xy".replace("dy dz", "dydz")),
-    (r"\mathcal{A} + \mathbf{C} + \mathrm{Ne} + \bm{v} + \text{foo}", "A+C+Ne+v+foo"),
+    (r"\mathcal{A} + \mathbf{C} + \mathrm{Ne} + \bm{v} + \text{foo}", r"\mathcal{A}+C+Ne+v+foo"),
+    (r"\mathcal L + \mathfrak{g} + \mathscr{F}", r"\mathcal{L}+\mathfrak{g}+\mathscr{F}"),
     (r"\underline{x} \in \R^n \cap \Z", r"\underline{x}\in\mathbb{R}^{n}\cap\mathbb{Z}"),
     (r"{\mathbb R}^n", r"\mathbb{R}^{n}"),
     (r"\sum\limits_{i=1}^n \displaystyle \frac{1}{i}", r"\sum_{i=1}^{n}\frac{1}{i}"),
+    # Dimension/glue spacing commands (braced and unbraced)
+    (r"\kern2pt x + \mkern3mu y", "x+y"),
+    (r"\kern-1.5pt x + \kern .5em y + \kern{2pt}z", "x+y+z"),
+    (r"\mkern -18mu a + \mskip 3mu plus 1mu minus 2mu b + \hskip 1em c", "a+b+c"),
+    (r"\hspace{1em}x + \hspace*{2mm}y + \vspace{3pt}z", "x+y+z"),
+    (r"x\kern1pt^2 + f\mkern-2mu'(x)", r"x^{2}+f^{\prime}(x)"),
+    # Unknown commands preserve braced arguments
+    (r"\overset{ab}{c}", r"\overset{ab}{c}"),
+    (r"\overset{a}{bc}", r"\overset{a}{bc}"),
+    (r"\boxed{x + y}", r"\boxed{x+y}"),
+    (r"\cancel{x} + \stackrel{?}{=}", r"\cancel{x}+\stackrel{?}{=}"),
+    (r"\underbrace{a + b}_{n} + \overbrace{x + y}^{k}", r"\underbrace{a+b}_{n}+\overbrace{x+y}^{k}"),
+    (r"\underbrace{ab}_{n}", r"\underbrace{ab}_{n}"),
+    (r"\xrightarrow[below]{above}", r"\xrightarrow[below]{above}"),
+    # Known zero-arg symbols still unwrap redundant braces around following expressions
+    (r"\int{P dV} + \frac{\partial}{\partial{c}}f", r"\int PdV+\frac{\partial}{\partial c}f"),
+    (r"\{\{1,2\}\}", r"\{\{1,2\}\}"),
     # Redundant braces vs semantic tensor/power groups
     (r"{\tilde{C}}_{8} + 0\leq{k}\leq{n}", r"\tilde{C}_{8}+0\le k\le n"),
     (r"{NPV}_{0} < 0", "NPV_{0}<0"),
@@ -114,6 +132,37 @@ def test_canonicalize_preserves_meaningful_distinctions():
     assert canonicalize(r"a \cdot b") != canonicalize(r"a \times b")
     assert canonicalize(r"\overline{z}=1-i\sqrt{\nu}") != canonicalize(r"\overline{z}=1-i\sqrt{v}")
     assert canonicalize(r"x_{1}") != canonicalize(r"x^{1}")
+    # Finding 3: unknown commands keep braced argument boundaries
+    assert canonicalize(r"\overset{ab}{c}") != canonicalize(r"\overset{a}{bc}")
+    assert canonicalize(r"\stackrel{ab}{c}") != canonicalize(r"\stackrel{a}{bc}")
+    assert canonicalize(r"\boxed{a}+b") != canonicalize(r"\boxed{a+b}")
+    assert canonicalize(r"\cancel{a}+b") != canonicalize(r"\cancel{a+b}")
+    assert canonicalize(r"\underbrace{a}+b") != canonicalize(r"\underbrace{a+b}")
+    assert canonicalize(r"\overbrace{a}+b") != canonicalize(r"\overbrace{a+b}")
+    # Finding 4: \mathcal, \mathfrak, \mathscr are distinct from plain letters and each other;
+    # \mathbf and \mathrm remain unwrapped
+    assert canonicalize(r"\mathcal{L}") == r"\mathcal{L}"
+    assert canonicalize(r"\mathfrak{g}") == r"\mathfrak{g}"
+    assert canonicalize(r"\mathscr{F}") == r"\mathscr{F}"
+    assert canonicalize(r"\mathcal{L}") != canonicalize("L")
+    assert canonicalize(r"\mathfrak{g}") != canonicalize("g")
+    assert canonicalize(r"\mathscr{F}") != canonicalize("F")
+    assert len(
+        {
+            canonicalize(r"\mathbb{L}"),
+            canonicalize(r"\mathcal{L}"),
+            canonicalize(r"\mathfrak{L}"),
+            canonicalize(r"\mathscr{L}"),
+            canonicalize("L"),
+        }
+    ) == 5
+    assert canonicalize(r"\mathbf{x}") == "x"
+    assert canonicalize(r"\mathrm{x}") == "x"
+    # Finding 5: unbraced dimensions after \kern / \mkern do not leak unit tokens
+    assert canonicalize(r"\kern2pt x") == "x"
+    assert canonicalize(r"\mkern3mu x") == "x"
+    assert canonicalize(r"\kern-1.5pt x") == "x"
+    assert canonicalize(r"\mkern -2mu y") == "y"
 
 
 @pytest.mark.data
