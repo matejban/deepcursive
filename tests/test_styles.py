@@ -532,3 +532,15 @@ def test_accents_of_croatian_letters_written_high(tmp_path):
     bank, rep = build_style(export, tpl, "x", out_dir=tmp_path / "x")
     assert rep.stray_strokes == [] and rep.empty_cells == []
     _assert_recovered(bank, filled)
+
+
+def test_export_with_19_byte_xref_rows(small, tmp_path, monkeypatch):
+    from deepcursive import remarkable
+
+    tpl, pdf, person = small
+    filled = rm_sim.fill_template(tpl, person, seed=25, empty=0.0)
+    export = rm_sim.export_pdf(tpl, pdf, filled, xref_eol=b"\n", pen="restore", background=True)
+    monkeypatch.setattr(remarkable.PdfDocument, "_scan_objects",
+                        lambda self: pytest.fail("xref table not read"))
+    bank, rep = build_style(export, tpl, "x", out_dir=tmp_path / "x")
+    _assert_recovered(bank, filled)

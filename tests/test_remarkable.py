@@ -16,11 +16,14 @@ from deepcursive.remarkable import (
 )
 
 
-def make_pdf(pages: list[dict], *, xref: bool = True, extra: dict[int, bytes] | None = None) -> bytes:
+def make_pdf(pages: list[dict], *, xref: bool = True, extra: dict[int, bytes] | None = None,
+             eol: bytes = b" \n") -> bytes:
     """Assemble a PDF from raw objects.
 
     ``pages``: dicts with ``contents`` (list of (bytes, compress)) and optional
-    ``attrs`` (extra page dictionary text), ``resources`` (text).
+    ``attrs`` (extra page dictionary text), ``resources`` (text). ``eol``
+    ends the 20-byte xref rows (``b" \n"``, ``b"\r\n"``); 19-byte rows
+    (``b"\n"``) are a common writer bug.
     """
     objects: dict[int, bytes] = {}
     nid = 3
@@ -56,7 +59,7 @@ def make_pdf(pages: list[dict], *, xref: bool = True, extra: dict[int, bytes] | 
         size = max(objects) + 1
         out += b"xref\n0 %d\n" % size
         for i in range(size):
-            out += (b"%010d 00000 n \n" % offsets[i]) if i in offsets else b"0000000000 65535 f \n"
+            out += (b"%010d 00000 n" % offsets[i] if i in offsets else b"0000000000 65535 f") + eol
         out += b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (size, start)
     else:
         out += b"trailer\n<< /Root 1 0 R >>\n%%EOF\n"
@@ -347,3 +350,18 @@ def test_a_moveto_without_segments_paints_nothing():
     (page,) = read_pdf(make_pdf([{"contents": [(content, False)]}]))
     got = [s.points.tolist() for s in page.strokes]
     assert got == [[[20, 80], [30, 80]], [[50, 50], [60, 50]], [[70, 30], [70, 30]]]  # a dot is kept
+
+
+@pytest.mark.parametrize("eol", [b" \n", b"\r\n", b" \r", b"\n", b"\r"])
+def test_xref_rows_of_20_and_19_bytes(eol, monkeypatch):
+    from deepcursive import remarkable
+
+    def no_scan(self):
+        raise AssertionError("the xref table should have been read, not rebuilt by scanning")
+
+    monkeypatch.setattr(remarkable.PdfDocument, "_scan_objects", no_scan)
+    content = b"1.27 w 10 10 m 50 50 l S"
+    pdf = make_pdf([{"contents": [(content, False)]}] * 3, eol=eol)
+    pages = read_pdf(pdf)
+    assert len(pages) == 3
+    np.testing.assert_allclose(pages[2].strokes[0].points, [[10, 90], [50, 50]])

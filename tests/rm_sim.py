@@ -14,6 +14,14 @@ a PDF that imitates a reMarkable export:
 * several content streams per page (one uncompressed), a two-level page tree
   with inherited ``MediaBox``, an indirect ``/Length``.
 
+Variants that the parser must not take for granted (``export_pdf`` options):
+every stroke as ``q <cm> <path> Q <w> S`` (``pen="restore"``), a white
+page background in pixels, a cropped corner mark, missing code marks,
+content turned by 90/180/270 degrees with or without ``/Rotate``, a
+highlighter and a white pen, 19-byte xref rows. ``fill_template`` can add
+margin scribbles that graze a cell, letters written so high that the dot or
+accent is in the cell above, and habit rows with their own shape.
+
 The writer is deliberately independent of ``deepcursive.remarkable`` and of
 ``deepcursive.pdf`` so that the parser is not only tested against its own
 conventions.
@@ -270,6 +278,7 @@ def export_pdf(
     page_rotate: int = 0,
     drop_bits: tuple[int, ...] = (),
     other_pens: bool = False,
+    xref_eol: bytes = b"\r\n",
 ) -> bytes:
     """reMarkable-like export of the filled template.
 
@@ -297,6 +306,8 @@ def export_pdf(
     ``other_pens`` adds, on every page, a translucent yellow highlighter
     stroke across the first row of cells and a white-pen stroke through the
     middle of the second row (neither is handwriting).
+
+    ``xref_eol`` ends the cross-reference rows (``b"\n"``: 19-byte rows).
     """
     rng = np.random.default_rng(seed + 1)
     W, H = 445.0, 594.0
@@ -455,9 +466,9 @@ def export_pdf(
     out += b"xref\r\n0 %d\r\n" % size
     for i in range(size):
         if i in offsets:
-            out += b"%010d 00000 n\r\n" % offsets[i]
+            out += b"%010d 00000 n" % offsets[i] + xref_eol
         else:
-            out += b"0000000000 65535 f\r\n"
+            out += b"0000000000 65535 f" + xref_eol
     out += b"trailer\r\n<< /Size %d /Root 1 0 R >>\r\nstartxref\r\n%d\r\n%%%%EOF\r\n" % (size, xref)
     return bytes(out)
 

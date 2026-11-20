@@ -205,6 +205,9 @@ class Lexer:
         return bytes(out)
 
 
+_XREF_ROW = re.compile(rb"[ \t\r\n\f\x00]*(\d{1,10})[ \t]+(\d{1,5})[ \t]+([nf])[ \t]*")
+
+
 def _parse_value(lexer: Lexer, tok=None):
     """Parse one object starting at ``tok`` (read from ``lexer`` if ``None``).
 
@@ -489,18 +492,17 @@ class PdfDocument:
             count = lexer.token()
             if not isinstance(start, int) or not isinstance(count, int):
                 raise PdfError("bad xref subsection header")
-            lexer.skip_ws()
             for i in range(count):
-                entry = self.data[lexer.pos : lexer.pos + 20]
-                fields = entry.split()
-                if len(fields) < 3:
+                # Rows are nominally 20 bytes ("oooooooooo ggggg n" + 2-byte
+                # EOL), but writers also end them with a single \n or \r:
+                # read the three fields, not a fixed width.
+                m = _XREF_ROW.match(self.data, lexer.pos)
+                if not m:
                     raise PdfError("bad xref entry")
-                lexer.pos += 20
-                # Entries are nominally 20 bytes; tolerate 19-byte variants.
-                lexer.skip_ws()
+                lexer.pos = m.end()
                 num = start + i
-                if fields[2] == b"n" and num not in self._offsets and num not in self._in_objstm:
-                    self._offsets[num] = int(fields[0])
+                if m.group(3) == b"n" and num not in self._offsets and num not in self._in_objstm:
+                    self._offsets[num] = int(m.group(1))
 
     def _root_ok(self) -> bool:
         try:
