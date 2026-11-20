@@ -191,3 +191,104 @@ def test_validation_loss_is_plain_cross_entropy_split_by_kind(prepared_dir):
     assert got["all"] == pytest.approx(float(nll[targets != 0].mean()), abs=1e-5)
     assert got["step"] == pytest.approx(float(nll[kinds == 1].mean()), abs=1e-5)
     assert got["jump"] == pytest.approx(float(nll[kinds >= 2].mean()), abs=1e-5)
+
+
+# ---- crash safety of last.pt ---------------------------------------------------------
+@pytest.fixture
+def tiny_preset():
+    from .conftest import TINY_PRESET
+    from deepcursive.model import net
+
+    net.PRESETS["tiny"] = TINY_PRESET
+    yield "tiny"
+    net.PRESETS.pop("tiny", None)
+
+
+def _fail_on_loss_call(monkeypatch, call: int, action):
+    """Make the ``call``-th training loss (1-based) run ``action(loss)`` instead."""
+    from deepcursive.model.net import InkTransformer
+
+    original = InkTransformer.loss
+    calls = {"n": 0}
+
+    def patched(self, *args, **kwargs):
+        calls["n"] += 1
+        loss = original(self, *args, **kwargs)
+        return action(loss) if calls["n"] == call else loss
+
+    monkeypatch.setattr(InkTransformer, "loss", patched)
+
+
+def _assert_healthy(checkpoint, step: int):
+    assert checkpoint["state"]["step"] == step
+    for name, tensor in checkpoint["model"].items():
+        assert torch.isfinite(tensor).all(), name
+
+
+@pytest.mark.parametrize("bad_step", [13, 20])  # 20: also the step at which losses are sampled
+def test_nan_loss_never_overwrites_a_healthy_last_pt(prepared_dir, tmp_path, tiny_preset, monkeypatch, bad_step):
+    _fail_on_loss_call(monkeypatch, bad_step, lambda loss: loss * float("nan"))
+    config = tiny_config(prepared_dir, tmp_path, tiny_preset, checkpoint_every=8, eval_every=100, snapshot_every=0)
+    with pytest.raises(FloatingPointError):
+        train(config, log=lambda *_: None)
+    _assert_healthy(final_weights(tmp_path), step=8 * ((bad_step - 1) // 8))
+
+
+def test_exception_mid_step_keeps_the_last_checkpoint(prepared_dir, tmp_path, tiny_preset, monkeypatch):
+    def boom(loss):
+        raise RuntimeError("simulated failure inside a step")
+
+    _fail_on_loss_call(monkeypatch, 13, boom)
+    config = tiny_config(prepared_dir, tmp_path, tiny_preset, checkpoint_every=8, eval_every=100, snapshot_every=0)
+    with pytest.raises(RuntimeError, match="simulated"):
+        train(config, log=lambda *_: None)
+    _assert_healthy(final_weights(tmp_path), step=8)
+
+
+def test_keyboard_interrupt_mid_step_keeps_the_last_checkpoint(prepared_dir, tmp_path, tiny_preset, monkeypatch):
+    def interrupt(loss):
+        raise KeyboardInterrupt
+
+    _fail_on_loss_call(monkeypatch, 13, interrupt)
+    config = tiny_config(prepared_dir, tmp_path, tiny_preset, checkpoint_every=8, eval_every=100, snapshot_every=0)
+    summary = train(config, log=lambda *_: None)
+    assert summary["stop_reason"] == "interrupted"
+    # before the optimizer step the weights are untouched: the 12 finished steps are kept
+    _assert_healthy(final_weights(tmp_path), step=12)
+
+
+def test_keyboard_interrupt_inside_the_optimizer_step_keeps_the_last_checkpoint(
+    prepared_dir, tmp_path, tiny_preset, monkeypatch
+):
+    original, calls = torch.optim.AdamW.step, {"n": 0}
+
+    def step(self, *args, **kwargs):
+        calls["n"] += 1
+        result = original(self, *args, **kwargs)  # weights already changed ...
+        if calls["n"] == 13:
+            raise KeyboardInterrupt  # ... but state["step"] not yet
+        return result
+
+    monkeypatch.setattr(torch.optim.AdamW, "step", step)
+    config = tiny_config(prepared_dir, tmp_path, tiny_preset, checkpoint_every=8, eval_every=100, snapshot_every=0)
+    summary = train(config, log=lambda *_: None)
+    assert summary["stop_reason"] == "interrupted"
+    _assert_healthy(final_weights(tmp_path), step=8)
+
+
+def test_sigint_finishes_the_current_step_then_saves(prepared_dir, tmp_path, tiny_preset, monkeypatch):
+    import os
+    import signal
+
+    def send_sigint(loss):
+        os.kill(os.getpid(), signal.SIGINT)
+        return loss
+
+    _fail_on_loss_call(monkeypatch, 13, send_sigint)
+    config = tiny_config(prepared_dir, tmp_path, tiny_preset, checkpoint_every=8, eval_every=100, snapshot_every=0)
+    summary = train(config, log=lambda *_: None)
+    assert summary["stop_reason"] == "interrupted"
+    assert summary["step"] == 13
+    _assert_healthy(final_weights(tmp_path), step=13)
+    # the default handler is back
+    assert signal.getsignal(signal.SIGINT) is signal.default_int_handler

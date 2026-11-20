@@ -10,6 +10,8 @@ from __future__ import annotations
 import json
 import math
 import os
+import signal
+import threading
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -265,6 +267,10 @@ def train(config: TrainConfig, log=print) -> dict:
         }
 
     def save_last() -> None:
+        # Never replace a healthy last.pt with poisoned weights.
+        finite = torch.stack([torch.isfinite(p).all() for p in model.parameters()]).all()
+        if not bool(finite):
+            raise FloatingPointError(f"non-finite weights at step {state['step']}; last.pt left untouched")
         payload = checkpoint_payload()
         payload["optimizer"] = optimizer.state_dict()
         payload["scaler"] = scaler.state_dict() if scaler.is_enabled() else None
@@ -333,6 +339,12 @@ def train(config: TrainConfig, log=print) -> dict:
             + (" (best)" if improved else "")
         )
 
+    def save_last_if_consistent() -> None:
+        if at_boundary:
+            save_last()
+        else:
+            log(f"stopped inside step {state['step'] + 1}: last.pt keeps its last checkpoint")
+
     started = time.monotonic()
     hours_before = state["hours"]
     last_checkpoint = time.monotonic()
@@ -343,13 +355,32 @@ def train(config: TrainConfig, log=print) -> dict:
     model.train()
     steps_this_run = 0
     tokens_seen, window_started = 0, time.monotonic()
+    # ``at_boundary`` is False only between the optimizer step and the update
+    # of ``state``: outside that window weights, optimizer and ``state``
+    # describe the same step, so last.pt may be written (an error before the
+    # optimizer step leaves the weights untouched; that step is retried).
+    at_boundary = True
+    # Ctrl-C (SIGINT) finishes the current step and stops cleanly; a second
+    # Ctrl-C interrupts at once (and then last.pt keeps its last checkpoint).
+    interrupt = {"requested": False}
+    previous_handler = None
+
+    def on_sigint(signum, frame):
+        if interrupt["requested"]:
+            raise KeyboardInterrupt
+        interrupt["requested"] = True
+        log("interrupt requested: stopping after this step (Ctrl-C again to abort now)")
+
+    if threading.current_thread() is threading.main_thread():
+        previous_handler = signal.signal(signal.SIGINT, on_sigint)
 
     try:
         while state["step"] < config.total_steps:
             batches = sampler.epoch_batches(state["epoch"])
             while state["batch_in_epoch"] < len(batches) and state["step"] < config.total_steps:
                 indices = batches[state["batch_in_epoch"]]
-                batch = _to_device(collate([data.get(i) for i in indices]), device)
+                host_batch = collate([data.get(i) for i in indices])
+                batch = _to_device(host_batch, device)
                 for group in optimizer.param_groups:
                     group["lr"] = lr_at(state["step"], config)
                 optimizer.zero_grad(set_to_none=True)
@@ -363,7 +394,18 @@ def train(config: TrainConfig, log=print) -> dict:
                     )
                 scaler.scale(loss).backward()
                 scaler.unscale_(optimizer)
-                torch.nn.utils.clip_grad_norm_(model.parameters(), config.grad_clip)
+                grad_norm = torch.nn.utils.clip_grad_norm_(model.parameters(), config.grad_clip)
+                # Check before the optimizer step, every step (one sync per step).
+                # With a GradScaler an infinite gradient is normal: it skips the step.
+                finite = torch.isfinite(loss.detach())
+                if not scaler.is_enabled():
+                    finite = finite & torch.isfinite(grad_norm)
+                if not bool(finite):
+                    raise FloatingPointError(
+                        f"non-finite loss or gradient at step {state['step'] + 1} "
+                        f"(loss {float(loss.detach())}); weights not updated"
+                    )
+                at_boundary = False  # from here until the state update, weights and state disagree
                 scaler.step(optimizer)
                 scaler.update()
                 # Before releasing the cache: the pool now holds this step's working set.
@@ -375,11 +417,10 @@ def train(config: TrainConfig, log=print) -> dict:
                 state["batch_in_epoch"] += 1
                 steps_this_run += 1
                 state["hours"] = hours_before + (time.monotonic() - started) / 3600
-                tokens_seen += int((batch["ink"] != 0).sum())
+                tokens_seen += int(np.count_nonzero(host_batch["ink"]))  # host side: no device sync
+                at_boundary = True
                 if state["step"] % 20 == 0:
                     losses.append(float(loss.detach()))
-                    if not math.isfinite(losses[-1]):
-                        raise FloatingPointError(f"loss became {losses[-1]} at step {state['step']}")
                 if state["step"] % 200 == 0:
                     rate = tokens_seen / (time.monotonic() - window_started)
                     log(
@@ -408,6 +449,9 @@ def train(config: TrainConfig, log=print) -> dict:
                         f"{100 * state['step'] // config.total_steps} % gotovo, {state['hours']:.1f} h, "
                         f"val gubitak {state['best_val_loss'] if state['best_val_loss'] is not None else float('nan'):.3f}"
                     )
+                if interrupt["requested"]:
+                    stop_reason = "interrupted"
+                    break
                 if over_limit:
                     log(f"STOP at step {state['step']}: {over_limit}; lower --max-tokens or --max-attention")
                     stop_reason = "memory limit"
@@ -433,14 +477,18 @@ def train(config: TrainConfig, log=print) -> dict:
         if memory.is_out_of_memory(error):  # the hard device limit: one step needed more than the ceiling
             log(f"STOP at step {state['step']}: {error}; lower --max-tokens or --max-attention")
             stop_reason = "memory limit"
-            save_last()
+            save_last_if_consistent()
             announce(f"trening zaustavljen (memory limit) na koraku {state['step']}")
             return {"stop_reason": stop_reason, "peak_memory_gb": guard.peak_gb, **state}
-        save_last()
+        # No save here: the failing step may have left weights or state half
+        # updated; last.pt keeps the last checkpoint, which is known good.
         announce(f"trening pao na koraku {state['step']}: {error}")
         raise
+    finally:
+        if previous_handler is not None:
+            signal.signal(signal.SIGINT, previous_handler)
 
-    save_last()
+    save_last_if_consistent()
     log(f"peak memory {guard.peak_gb:.2f} GB")
     if stop_reason == "finished":
         announce(f"trening gotov: {state['step']} koraka, {state['hours']:.1f} h, najbolji val {state['best_val_loss']:.3f}")
