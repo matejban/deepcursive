@@ -462,6 +462,26 @@ class GlyphWriter:
         style_rng = np.random.default_rng([self.style_seed, 0x5791E])
         # Lean of the hand for this style (tan of the angle, + = right).
         self.target_slant = float(style_rng.normal(0.06, 0.05))
+        #: Variants should lean at least this much (``None``: no preference).
+        self.min_slant: float | None = None
+
+    def prefer_slant(self, slant: float | None) -> None:
+        """Prefer variants leaning right by at least ``slant`` (tan of the angle).
+
+        ``None`` or ``0`` keeps the style's own lean. Pools already chosen are
+        chosen again.
+        """
+        slant = float(slant) if slant else None
+        if slant != self.min_slant:
+            self.min_slant = slant
+            self._pools.clear()
+
+    @property
+    def effective_slant(self) -> float:
+        """The lean the variants of the pools are chosen for."""
+        if self.min_slant is None:
+            return self.target_slant
+        return max(self.target_slant, self.min_slant)
 
     # -- variant selection -------------------------------------------------
 
@@ -492,12 +512,13 @@ class GlyphWriter:
             rng = np.random.default_rng([self.style_seed, zlib.crc32(label.encode("utf-8"))])
             noise = rng.uniform(0.0, 0.12, size=n)
             score = density + noise
+            target_slant = self.effective_slant
             min_aspect = _MIN_ASPECT.get(label, 0.0)
             if not any(v.aspect >= min_aspect for v in variants):
                 min_aspect = 0.0
             for i, v in enumerate(variants):
                 score[i] += 1.0 * (v.aspect < min_aspect)
-                score[i] += 0.8 * min(abs(v.slant - self.target_slant), 0.6)
+                score[i] += 0.8 * min(abs(v.slant - target_slant), 0.6)
                 score[i] += 0.25 * (len(v.strokes) != mode)
                 score[i] += 0.3 * (v.source_size < 24.0)  # tiny inks are coarse
             anchor = int(np.argmin(score))
