@@ -10,9 +10,12 @@ import numpy as np
 import pytest
 import torch
 
+from deepcursive.engines.base import UnsupportedFormula
 from deepcursive.eval.judges import FakeJudge
 from deepcursive.eval.sets import build_eval_set, write_eval_set
-from deepcursive.model.inkcode import InkCodec
+from deepcursive.eval.systems import MathtextSystem
+from deepcursive.ink import FormulaInk
+from deepcursive.model.inkcode import EOS as INK_EOS, InkCodec
 from deepcursive.model.latex_tokens import LatexVocab
 from deepcursive.model.net import InkTransformer, ModelConfig
 from deepcursive.paths import REPO_ROOT
@@ -71,14 +74,12 @@ def _make_checkpoint(path: Path, labels: list[str], *, force_eos: bool = True) -
     )
     torch.manual_seed(0)
     model = InkTransformer(cfg, codec)
-    # head.weight is tied to ink_emb.weight (no bias) and fed by LayerNorm (dec_norm).
-    # Setting dec_norm.bias = 1 makes dot(dec_norm(x), ink_emb.weight[EOS]) strongly
-    # positive (+1600) or negative (-1600), deterministically controlling EOS termination.
+    # head is an untied linear projection with bias; zeroing weight and setting
+    # bias[EOS] strongly positive/negative deterministically controls EOS termination.
     with torch.no_grad():
-        model.dec_norm.weight.zero_()
-        model.dec_norm.bias.fill_(1.0)
-        model.ink_emb.weight.zero_()
-        model.ink_emb.weight[2].fill_(50.0 if force_eos else -50.0)
+        model.head.weight.zero_()
+        model.head.bias.zero_()
+        model.head.bias[INK_EOS] = 50.0 if force_eos else -50.0
     torch.save(
         {
             "model": model.state_dict(),
@@ -92,20 +93,56 @@ def _make_checkpoint(path: Path, labels: list[str], *, force_eos: bool = True) -
     return path
 
 
-def test_eval_legibility_end_to_end_with_fake_judge_and_multisample(tmp_path: Path):
+class _StubMathtextEngine:
+    """Lightweight deterministic MathtextEngine double that rejects matrices."""
+
+    name = "mathtext"
+
+    def render(self, latex: str, rng: np.random.Generator) -> FormulaInk:
+        del rng
+        if r"\begin{matrix}" in latex:
+            raise UnsupportedFormula("matrices not supported")
+        stroke = np.array([[0.0, 0.0], [10.0, 10.0]], dtype=np.float32)
+        return FormulaInk(strokes=[stroke], width=1.0, height=1.0, depth=0.0)
+
+
+class _UnavailableMathtextSystem(MathtextSystem):
+    def __init__(self) -> None:
+        self._engine = None
+        self.available = False
+        self.unavailable_reason = "MathtextEngine unavailable (mocked)"
+
+
+@pytest.mark.parametrize("mathtext_available", [False, True])
+def test_eval_legibility_end_to_end_with_fake_judge_and_multisample(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mathtext_available: bool
+):
+    import deepcursive.eval.runner as runner_mod
+
+    if mathtext_available:
+        monkeypatch.setattr(
+            runner_mod, "MathtextSystem", lambda: MathtextSystem(engine=_StubMathtextEngine())
+        )
+    else:
+        monkeypatch.setattr(runner_mod, "MathtextSystem", _UnavailableMathtextSystem)
+
     cli = _load_eval_script()
     root, set_path, entries = _make_fake_dataset_and_set(tmp_path)
     # Exclude \alpha from vocab so f7 is unsupported by model
     ckpt = _make_checkpoint(tmp_path / "last.pt", [lbl for sid, lbl in entries if sid != "f7"])
     out_dir = tmp_path / "out"
 
-    # Build a FakeJudge that returns exact ground truth for human (8 calls) and
-    # slightly noisy / exact predictions across model's 2 samples (7 supported * 2 = 14 calls).
+    # Build a FakeJudge with exact predictions for human (8 calls), optional mathtext
+    # (7 supported calls when available, f6 matrix rejected), and model's 2 samples
+    # (7 supported * 2 = 14 calls).
     id_to_label = dict(entries)
     from deepcursive.eval.sets import load_eval_set
 
     ordered_ids = [it.sample_id for it in load_eval_set(set_path).items]
     human_preds = [id_to_label[sid] for sid in ordered_ids]
+    mathtext_preds = (
+        [id_to_label[sid] for sid in ordered_ids if sid != "f6"] if mathtext_available else []
+    )
     model_supported_ids = [sid for sid in ordered_ids if sid != "f7"]
     # For each supported formula, sample 0 has a wrong token, sample 1 is exact!
     model_preds = []
@@ -113,7 +150,7 @@ def test_eval_legibility_end_to_end_with_fake_judge_and_multisample(tmp_path: Pa
         model_preds.append("z")  # sample 0 (N=1)
         model_preds.append(id_to_label[sid])  # sample 1 (makes best-of-2 exact!)
 
-    judge = FakeJudge(human_preds + model_preds, name="fake-seq")
+    judge = FakeJudge(human_preds + mathtext_preds + model_preds, name="fake-seq")
     rc = cli.main(
         [
             "--set",
@@ -161,8 +198,21 @@ def test_eval_legibility_end_to_end_with_fake_judge_and_multisample(tmp_path: Pa
     assert human["subsets"]["has_bigop"]["count"] == 2
     assert human["subsets"]["has_matrix"]["count"] == 1
 
-    # Mathtext: reported cleanly as unavailable on feat/eval without crashing
-    assert "mathtext" in data["systems"]
+    # Mathtext: cleanly reported in both unavailable and available modes
+    mathtext = data["systems"]["mathtext"]
+    assert mathtext["available"] is mathtext_available
+    if mathtext_available:
+        assert mathtext["supported"] == 7 and mathtext["unsupported"] == 1
+        assert mathtext["subsets"]["all"]["cer"] == 0.0
+        assert mathtext["subsets"]["all"]["exprate"] == 1.0
+        mm_pair = next(
+            p for p in data["pairwise"] if p["system_a"] == "mathtext" and p["system_b"] == "model"
+        )
+        # f6 unsupported by mathtext, f7 unsupported by model -> 6 shared formulas
+        assert mm_pair["intersection_count"] == 6
+    else:
+        assert mathtext["supported"] == 0 and mathtext["unsupported"] == 8
+        assert mathtext["unavailable_reason"] is not None
 
     # Model N=1 and best-of-2 both reported; f7 counted unsupported
     model_n1 = data["systems"]["model"]
@@ -172,7 +222,7 @@ def test_eval_legibility_end_to_end_with_fake_judge_and_multisample(tmp_path: Pa
     assert model_b2["same_judge_selection"] is True
     assert model_b2["subsets"]["all"]["cer"] == 0.0
     assert model_n1["subsets"]["all"]["cer"] > 0.0
-    assert model_n1["finished_rate"] is not None
+    assert model_n1["finished_rate"] == pytest.approx(1.0)
 
     # Pairwise intersection computed on the 7 shared formulas
     hm_pair = next(p for p in data["pairwise"] if p["system_a"] == "human" and p["system_b"] == "model")

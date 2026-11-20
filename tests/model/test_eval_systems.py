@@ -66,13 +66,32 @@ def test_human_system_handles_valid_and_empty():
     assert out[1][0].unsupported_reason == "empty_strokes"
 
 
-def test_mathtext_system_reports_unavailable_without_crashing():
-    # On feat/eval, deepcursive.engines.mathtext does not exist yet (lives on poc).
+def test_mathtext_system_reports_unavailable_without_crashing(monkeypatch: pytest.MonkeyPatch):
+    # Force DEEPCURSIVE_DATA to a nonexistent path so the lazy symbol bank lookup fails.
+    monkeypatch.setenv("DEEPCURSIVE_DATA", "/nonexistent-deepcursive-data")
     sys_m = MathtextSystem()
     assert sys_m.name == "mathtext"
-    if not sys_m.available:
-        assert sys_m.unavailable_reason is not None
-        assert "MathtextEngine" in sys_m.unavailable_reason
+    assert sys_m.available is False
+    assert sys_m.unavailable_reason is not None
+    assert "MathtextEngine" in sys_m.unavailable_reason
+    assert "SymbolBankUnavailable" in sys_m.unavailable_reason
+
+
+def test_mathtext_system_reports_unavailable_on_import_error(monkeypatch: pytest.MonkeyPatch):
+    import importlib
+
+    real_import = importlib.import_module
+
+    def _fail_mathtext(name: str, *args, **kwargs):
+        if name == "deepcursive.engines.mathtext":
+            raise ImportError("no mathtext module")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(importlib, "import_module", _fail_mathtext)
+    sys_m = MathtextSystem()
+    assert sys_m.available is False
+    assert sys_m.unavailable_reason is not None
+    assert "MathtextEngine unavailable" in sys_m.unavailable_reason
 
 
 def test_mathtext_system_with_mock_engine_counts_unsupported():

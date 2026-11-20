@@ -127,7 +127,13 @@ class MathtextSystem(FormulaSystem):
 
         try:
             self._engine = engine_cls()
+            # MathtextEngine loads the symbol bank lazily on first .writer access;
+            # probe it here so missing MathWriting symbols mark the system unavailable
+            # instead of crashing mid-evaluation inside generate().
+            if hasattr(self._engine, "writer"):
+                _ = self._engine.writer
         except Exception as exc:
+            self._engine = None
             self.available = False
             self.unavailable_reason = (
                 f"Failed to initialize MathtextEngine: {type(exc).__name__}: {exc}"
