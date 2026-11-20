@@ -322,7 +322,7 @@ def test_heading_after_a_tall_table_is_not_left_alone_at_the_page_bottom(synthet
     assert len(pages[0].strokes) == len(alone[0].strokes)
 
 
-def test_block_moves_the_current_row_to_its_bottom(synthetic_bank):
+def test_ink_row_is_the_bottom_of_a_tall_block(synthetic_bank):
     from deepcursive.layout import InkBox
 
     pages, layout, setter = _layout(synthetic_bank, [])
@@ -330,7 +330,7 @@ def test_block_moves_the_current_row_to_its_bottom(synthetic_bank):
     tall = InkBox([np.array([[0.0, -5.0], [10.0, 10.5 * o.pitch]], dtype=np.float32)], 10.0, 5.0, 10.5 * o.pitch)
     layout.pages.place(tall, o.text_left, wobble=False, block=True)
     top_row = round(float(layout.pages.pages[-1].strokes[0][0, 1] + 5.0) / o.pitch)
-    assert layout.pages.row >= top_row + 10
+    assert layout.pages.ink_row >= top_row + 10
 
 
 def test_wide_equation_tag_stays_on_the_page(synthetic_bank):

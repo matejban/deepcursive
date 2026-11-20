@@ -554,9 +554,16 @@ class PageBuilder:
         if not self.at_page_top:
             self.pending_rows = max(self.pending_rows, rows)
 
+    @property
+    def ink_row(self) -> int:
+        """The row of the lowest ink on the page (a tall block ends below its baseline row)."""
+        finite = self._bottom[np.isfinite(self._bottom)]
+        low = int(float(finite.max()) // self.opt.pitch) if finite.size else 0
+        return max(self.row, low)
+
     def keep_rows(self, rows: int) -> None:
-        """Start a new page unless ``rows`` more lines fit on this one."""
-        if not self.at_page_top and self.row + self.pending_rows + rows > self.last_row:
+        """Start a new page unless ``rows`` more lines fit on this one (below all the ink)."""
+        if not self.at_page_top and self.ink_row + self.pending_rows + rows > self.last_row:
             self.new_page()
 
     def new_page(self) -> None:
@@ -670,9 +677,6 @@ class PageBuilder:
         if block and strokes:
             low = max(float(s[:, 1].max()) for s in strokes)
             self._bottom = np.maximum(self._bottom, low)
-            # The block ends at its lowest ink: what follows (and keep_rows,
-            # which keeps a heading with its text) counts from there.
-            self.row = max(self.row, min(int(low // self.opt.pitch), self.opt.last_row))
         return x, y
 
     def _imperfect(self, strokes: list[Stroke], x0: float) -> list[Stroke]:
