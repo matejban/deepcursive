@@ -381,10 +381,9 @@ def layout_table(dl: DocumentLayout, table: Table) -> None:
             total = sum(widths) + 2 * pad * ncols + rule_gap * sum(table.vrules)
     scale = 1.0
     if total > text_width:
-        scale = max(MIN_SCALE, text_width / total)
-        if text_width / total < dl.opt.readable_scale(MIN_SCALE):
+        scale = text_width / total
+        if scale < dl.opt.readable_scale(MIN_SCALE):
             dl.report(Issue("scaled", _table_source(table), "table wider than the text even at the smallest size"))
-            scale = text_width / total
 
     # Column x positions (relative to the table's left edge, unscaled).
     xs = []

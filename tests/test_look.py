@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+import hashlib
 import math
 from dataclasses import replace
+from pathlib import Path
 
 import numpy as np
 import pytest
 
 from deepcursive import cli
-from deepcursive.document import Document, Heading, ListBlock, ListItem, Paragraph, Text
+from deepcursive.document import Document, Heading, ListBlock, ListItem, Paragraph, Table, TableCell, Text
 from deepcursive.engines.mathtext import MathtextEngine
 from deepcursive.glyphs import TEXT_FONT, GlyphWriter, Jitter, glyph_outline
 from deepcursive.ink import Ink
@@ -23,9 +25,10 @@ from deepcursive.layout import (
     layout_preset,
     shear,
 )
-from deepcursive.render import parse, render_document
+from deepcursive.render import kind_of, parse, render_document
 from deepcursive.symbols import SymbolBank
 
+ROOT = Path(__file__).resolve().parents[1]
 QUIET = dict(line_slant=0.0, baseline_wobble=0.0, margin_jitter=0.0)
 
 
@@ -366,3 +369,66 @@ def test_table_rows_without_a_rule_keep_the_layout_clearance(synthetic_bank):
         pts = _pts(pages[0].strokes)
         spans.append(float(np.ptp(pts[:, 1])))
     assert spans[1] > spans[0]
+
+
+# -- compact layout byte-identity with main -----------------------------------
+
+_COMPACT_SYN_SHA256 = {
+    ("primjer.md", 0): "e8230f21b64dea80f1c12c162085f73d404c7f48713cf22365f0aeb493940dc8",
+    ("primjer.md", 3): "2870c44714e529f8ea028356323614898d9a88adff929280d002a5f7ab505ff2",
+    ("primjer.tex", 0): "5965b42155480110c008d0aad68f5a1dfd48fee71aaecdaea3b8c81781afcd9b",
+    ("primjer.tex", 3): "bdcec71c3c03dae688ef405c9ac459545ccbc7665c10a85526fc4bed28ba379d",
+    ("zadaca.tex", 0): "fcc50898377e4902a661340d30c1f57df9aa27161c94f479d3a402506215e551",
+    ("zadaca.tex", 3): "24c55bb555d0d958bf3ba6af904f953160fbebcda02bf11daed6e913d7da99d0",
+}
+
+_COMPACT_DATA_SHA256 = {
+    ("primjer.md", 0): "da8a24be6788490580b92aaeb888a4e378dc1c25bc2e12813b415c6a2715d2b9",
+    ("primjer.md", 3): "ee5245338141fa4aca466338b6a27048b935287919d240e55c49fefe83b4101c",
+    ("primjer.tex", 0): "01273d22c1a0995f6e1b06f8ce84af16708a3d28f7cdeb9f4fcece98e45f5450",
+    ("primjer.tex", 3): "839377766316a009d9263acb8d7b3d691a8a179a187dba07f903568c064ffbb1",
+    ("zadaca.tex", 0): "72fee332d3e3e352efe1bebeb837a6fae69e006534afae96a74e6761fdc02d76",
+    ("zadaca.tex", 3): "80e680c368383d7752a2f94ff33ff1ca29ca643ca0cdd29c66779a82b23cc18a",
+}
+
+
+@pytest.mark.parametrize(("name", "seed"), sorted(_COMPACT_SYN_SHA256))
+def test_compact_layout_matches_main_bytes_synthetic(synthetic_bank, name, seed):
+    path = ROOT / "examples" / name
+    doc = parse(path.read_text(encoding="utf-8"), kind_of(path))
+    pdf = render_document(doc, seed=seed, bank=synthetic_bank, options=layout_preset("compact")).pdf
+    assert hashlib.sha256(pdf).hexdigest() == _COMPACT_SYN_SHA256[(name, seed)]
+
+
+@pytest.mark.data
+@pytest.mark.parametrize(("name", "seed"), sorted(_COMPACT_DATA_SHA256))
+def test_compact_layout_matches_main_bytes_with_data(name, seed):
+    path = ROOT / "examples" / name
+    doc = parse(path.read_text(encoding="utf-8"), kind_of(path))
+    pdf = render_document(doc, seed=seed, options=layout_preset("compact")).pdf
+    assert hashlib.sha256(pdf).hexdigest() == _COMPACT_DATA_SHA256[(name, seed)]
+
+
+# -- review regressions -------------------------------------------------------
+
+
+@pytest.mark.parametrize(("n_chars", "expect_scaled"), [(9, False), (10, False), (11, False), (13, True)])
+def test_airy_table_in_readable_scale_zone_stays_inside_margins(synthetic_bank, n_chars, expect_scaled):
+    """Tables scaled into [readable_scale(MIN_SCALE), MIN_SCALE) must fit inside text_width."""
+    opt = replace(LAYOUT_PRESETS["airy"], **QUIET)
+    table = Table(
+        [[TableCell([Text("M" * n_chars)]) for _ in range(5)]],
+        ["l"] * 5,
+        [None] * 5,
+        [1] * 6,
+        [1, 1],
+        {},
+    )
+    setter = _setter(synthetic_bank, opt)
+    dl = DocumentLayout(setter, opt, setter.rng)
+    pages = dl.run(Document([table]))
+    pts = _pts(pages[0].strokes)
+    assert pts[:, 0].min() >= opt.text_left - 2.0
+    assert pts[:, 0].max() <= opt.text_right + 2.0
+    scaled = [i for i in dl.issues if i.kind == "scaled"]
+    assert bool(scaled) is expect_scaled
