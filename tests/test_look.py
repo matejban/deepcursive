@@ -3,24 +3,31 @@
 from __future__ import annotations
 
 import hashlib
+import io
+import json
 import math
+import zipfile
 from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
 import pytest
 
-from deepcursive import cli
+from deepcursive import cli, rm
 from deepcursive.document import (
     CodeBlock,
+    DisplayMath,
     Document,
     Figure,
     Footnote,
     Heading,
+    Issue,
     LineBreak,
     ListBlock,
     ListItem,
     Math,
+    Note,
+    PageBreak,
     Paragraph,
     Table,
     TableCell,
@@ -802,3 +809,87 @@ def test_render_document_does_not_mutate_passed_writer_slant():
     render_document(parse("h", "markdown"), writer=writer, options=layout_preset("airy", slant=-15.0))
     assert seen and seen[0] == pytest.approx(math.tan(math.radians(-15.0)))
     assert writer.min_slant == pytest.approx(0.2)
+
+
+def test_note_before_page_break_gets_following_content_page(synthetic_bank):
+    """A Note block placed before a page break reports the page of the content that follows it (b4f982c)."""
+    opt = replace(LAYOUT_PRESETS["airy"], **QUIET)
+    issue_mid = Issue("unknown", r"\foo", "unknown command before break")
+    issue_end = Issue("unknown", r"\bar", "trailing issue")
+    doc = Document([
+        Paragraph([Text("prva stranica")]),
+        Note(issue_mid),
+        PageBreak(),
+        Paragraph([Text("druga stranica")]),
+        Note(issue_end),
+    ])
+    res = render_document(doc, seed=0, bank=synthetic_bank, options=opt, jitter=Jitter.none())
+    assert len(res.pages) == 2
+    assert [(i.source, i.page) for i in res.issues] == [(r"\foo", 2), (r"\bar", 2)]
+
+
+def test_display_formula_stays_unsheared_through_render_document(synthetic_bank):
+    """render_document keeps display formulas upright even when the layout slants text."""
+    doc = Document([DisplayMath(r"\frac{x}{y} + l")])
+    opt0 = replace(LAYOUT_PRESETS["airy"], slant=0.0, **QUIET)
+    opt10 = replace(LAYOUT_PRESETS["airy"], slant=10.0, **QUIET)
+    r0 = render_document(doc, seed=0, bank=synthetic_bank, options=opt0, jitter=Jitter.none())
+    r10 = render_document(doc, seed=0, bank=synthetic_bank, options=opt10, jitter=Jitter.none())
+    assert np.array_equal(_pts(r0.pages[0].strokes), _pts(r10.pages[0].strokes))
+
+
+def test_style_writer_with_slant_keeps_personal_pool_and_leans_generic_fallback():
+    """StyleWriter preserves the author's own variants while preferring slanted generic fallbacks."""
+    from deepcursive.styles import StyleWriter, merge_banks
+
+    personal = SymbolBank({"o": _leaning_bank([0.0]).variants("o")}, name="me")
+    generic = _leaning_bank([-0.30, 0.0, 0.02, 0.30, 0.32, 0.35])
+    merged, origin = merge_banks(personal, generic)
+    sw = StyleWriter(merged, origin, "me", style_seed=0, jitter=Jitter.none())
+    sw.target_slant = 0.0
+    seen_pools: dict[str, list[float]] = {}
+    orig_pool = sw.pool
+
+    def spy_pool(label: str):
+        pool = orig_pool(label)
+        seen_pools[label] = [v.slant for v in pool]
+        return pool
+
+    sw.pool = spy_pool  # type: ignore[method-assign]
+    opt_upright = replace(LAYOUT_PRESETS["airy"], slant=0.0, **QUIET)
+    opt_slanted = replace(LAYOUT_PRESETS["airy"], slant=20.0, **QUIET)
+    r0 = render_document(parse("oh", "markdown"), writer=sw, options=opt_upright)
+    r20 = render_document(parse("oh", "markdown"), writer=sw, options=opt_slanted)
+    assert all(s > 0.2 for s in seen_pools["h"])  # generic fallback chose right-leaning variants
+    assert len(seen_pools["o"]) == 1  # personal symbol kept its personal pool
+    assert not np.array_equal(_pts(r0.pages[0].strokes), _pts(r20.pages[0].strokes))
+
+
+@pytest.mark.parametrize("slant", [8.5, 30.0, -30.0])
+def test_rmdoc_export_with_slant_roundtrips_inside_canvas(synthetic_bank, slant):
+    """Slanted airy pages export cleanly to .rmdoc and stay inside the reMarkable canvas."""
+    pytest.importorskip("rmscene")
+    opt = replace(LAYOUT_PRESETS["airy"], slant=slant, **QUIET)
+    doc = Document([
+        Heading(1, [Text("Naslov gpyqj")]),
+        Paragraph([Text("Tekst s formulom "), Math(r"\frac{x}{y}"), Text(" i čćšžđ.")]),
+        CodeBlock(["Lg" * 20]),
+    ])
+    res = render_document(doc, seed=0, bank=synthetic_bank, options=opt, jitter=Jitter.none())
+    archive = rm.render_rmdoc(res.pages, name="slanted")
+    with zipfile.ZipFile(io.BytesIO(archive)) as zf:
+        content_name = [n for n in zf.namelist() if n.endswith(".content")][0]
+        doc_id = content_name.removesuffix(".content")
+        pages_meta = json.loads(zf.read(content_name))["cPages"]["pages"]
+        assert len(pages_meta) == len(res.pages)
+        for page, pmeta in zip(res.pages, pages_meta, strict=True):
+            back = rm.read_rm_page(zf.read(f"{doc_id}/{pmeta['id']}.rm"))
+            non_empty = [s for s in page.strokes if len(s) > 0]
+            assert len(back) == len(non_empty)
+            for orig, got in zip(non_empty, back, strict=True):
+                assert float(np.max(np.abs(got - orig))) < 0.05
+            rm_pts = rm.pt_to_rm(np.concatenate(back, axis=0))
+            assert float(rm_pts[:, 0].min()) >= -702.0
+            assert float(rm_pts[:, 0].max()) <= 702.0
+            assert float(rm_pts[:, 1].min()) >= 0.0
+            assert float(rm_pts[:, 1].max()) <= 1872.0
