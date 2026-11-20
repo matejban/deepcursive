@@ -466,10 +466,10 @@ class GlyphWriter:
         self.min_slant: float | None = None
 
     def prefer_slant(self, slant: float | None) -> None:
-        """Prefer variants leaning right by at least ``slant`` (tan of the angle).
+        """Prefer variants leaning in the direction of ``slant`` (tan of the angle).
 
-        ``None`` or ``0`` keeps the style's own lean. Pools already chosen are
-        chosen again.
+        Positive leans right, negative leans left; ``None`` or ``0`` keeps the
+        style's own lean. Pools already chosen are chosen again.
         """
         slant = float(slant) if slant else None
         if slant != self.min_slant:
@@ -481,6 +481,8 @@ class GlyphWriter:
         """The lean the variants of the pools are chosen for."""
         if self.min_slant is None:
             return self.target_slant
+        if self.min_slant < 0.0:
+            return min(self.target_slant, self.min_slant)
         return max(self.target_slant, self.min_slant)
 
     # -- variant selection -------------------------------------------------

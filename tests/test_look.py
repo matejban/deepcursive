@@ -729,3 +729,17 @@ def test_monospace_box_width_and_left_edge_reflect_shear(synthetic_bank, slant):
     pts = _pts(box.strokes)
     assert pts[:, 0].min() >= -1e-2
     assert pts[:, 0].max() <= box.width + 1e-2
+
+
+def test_negative_slant_prefers_left_leaning_variants():
+    """Negative prefer_slant chooses left-leaning variants and never straightens a stronger left lean."""
+    bank = _leaning_bank([-0.35, -0.32, -0.30, 0.0, 0.03, 0.30, 0.32, 0.35])
+    writer = GlyphWriter(bank, style_seed=0, pool_size=2)
+    writer.target_slant = 0.06
+    writer.prefer_slant(-0.3)
+    assert writer.effective_slant == pytest.approx(-0.3)
+    assert all(v.slant < -0.2 for v in writer.pool("h"))
+    # Never straighten a hand that already leans further left.
+    writer.target_slant = -0.4
+    writer.prefer_slant(-0.15)
+    assert writer.effective_slant == pytest.approx(-0.4)
