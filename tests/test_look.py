@@ -11,7 +11,18 @@ import numpy as np
 import pytest
 
 from deepcursive import cli
-from deepcursive.document import Document, Heading, ListBlock, ListItem, Math, Paragraph, Table, TableCell, Text
+from deepcursive.document import (
+    Document,
+    Heading,
+    LineBreak,
+    ListBlock,
+    ListItem,
+    Math,
+    Paragraph,
+    Table,
+    TableCell,
+    Text,
+)
 from deepcursive.engines.mathtext import MathtextEngine
 from deepcursive.glyphs import TEXT_FONT, GlyphWriter, Jitter, glyph_outline
 from deepcursive.ink import Ink
@@ -495,3 +506,67 @@ def test_zadaca_airy_has_no_line_ink_overlap():
     dl.pages.place = spy_place
     dl.run(doc)
     assert min_gap > STROKE_WIDTH + 1.5
+
+
+def test_airy_multiline_table_cell_keeps_lines_clear_of_each_other(synthetic_bank):
+    """Lines inside a multi-line table cell must not overlap (diacritics or inline fractions)."""
+    opt = replace(LAYOUT_PRESETS["airy"], **QUIET)
+    cell_inlines = [Text("gpyqj"), LineBreak(), Math(r"\frac{a+b}{c+d}"), LineBreak(), Text("ČŠŽ")]
+    table = Table([[TableCell(cell_inlines)]], ["l"], [None], [0, 0], [0, 0], {})
+    setter = _setter(synthetic_bank, opt)
+    dl = DocumentLayout(setter, opt, setter.rng)
+    # Record how many strokes each cell line produces so we slice the actual rendered ink.
+    line_counts: list[int] = []
+    orig_line_box = dl._line_box
+
+    def spy_line_box(*a, **kw):
+        box = orig_line_box(*a, **kw)
+        line_counts.append(len(box.strokes))
+        return box
+
+    dl._line_box = spy_line_box
+    pages = dl.run(Document([table]))
+    assert len(line_counts) == 3
+    strokes = pages[0].strokes
+    s0 = strokes[: line_counts[0]]
+    s1 = strokes[line_counts[0] : line_counts[0] + line_counts[1]]
+    s2 = strokes[line_counts[0] + line_counts[1] : sum(line_counts)]
+    y0_bot = max(float(s[:, 1].max()) for s in s0)
+    y1_top = min(float(s[:, 1].min()) for s in s1)
+    y1_bot = max(float(s[:, 1].max()) for s in s1)
+    y2_top = min(float(s[:, 1].min()) for s in s2)
+    assert y1_top - y0_bot >= opt.clearance - 0.5
+    assert y2_top - y1_bot >= opt.clearance - 0.5
+
+
+def test_airy_unruled_table_rows_respect_min_line_rows(synthetic_bank):
+    """Unruled table rows without ascenders stay at min_line_rows in airy."""
+    opt = replace(LAYOUT_PRESETS["airy"], **QUIET)
+    table = Table(
+        [[TableCell([Text("ooo")])], [TableCell([Text("ooo")])], [TableCell([Text("ooo")])]],
+        ["l"],
+        [None],
+        [0, 0],
+        [0, 0, 0, 0],
+        {},
+    )
+    setter = _setter(synthetic_bank, opt)
+    pages = layout_document(Document([table]), setter)
+    pts = _pts(pages[0].strokes)
+    # 3 rows spaced by min_line_rows=2 pitches -> ink span > 4 * pitch.
+    assert float(np.ptp(pts[:, 1])) > 4.0 * opt.pitch
+
+
+def test_airy_table_bottom_rule_clears_descenders(synthetic_bank):
+    """The bottom rule of an airy table stays clearly below descenders."""
+    opt = replace(LAYOUT_PRESETS["airy"], **QUIET)
+    table = Table([[TableCell([Text("izmjenjuje")])]], ["l"], [None], [1, 1], [1, 1], {})
+    setter = _setter(synthetic_bank, opt)
+    pages = layout_document(Document([table]), setter)
+    hrules = [s for s in pages[0].strokes if np.ptp(s[:, 0]) > 40 and np.ptp(s[:, 1]) < 4]
+    vrules = [s for s in pages[0].strokes if np.ptp(s[:, 1]) > 15 and np.ptp(s[:, 0]) < 4]
+    rule_ids = {id(s) for s in hrules + vrules}
+    text_strokes = [s for s in pages[0].strokes if id(s) not in rule_ids]
+    bot_rule = max(hrules, key=lambda s: float(s[:, 1].mean()))
+    text_bot = max(float(s[:, 1].max()) for s in text_strokes)
+    assert float(bot_rule[:, 1].min()) - text_bot >= 3.5

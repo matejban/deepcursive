@@ -407,12 +407,11 @@ def layout_table(dl: DocumentLayout, table: Table) -> None:
 
     # Lines of every cell.
     pitch = o.pitch / scale  # unscaled units: after scaling, rows land on the grid
-    rows_out = []  # per row: list of (x, line boxes, align, cell width) + metrics
+    cell_clearance = o.clearance / scale
+    line_step = o.min_line_rows * pitch if scale >= 0.85 else pitch
+    rows_out = []  # per row: (cells_out, last_y, asc, row_bottom)
     for items in grid:
         cells_out = []
-        n_lines = 1
-        asc = 0.0
-        desc_last = 0.0
         for cell, col, span, words in items:
             left = col_left[col] + pad
             right = col_right[col + span - 1] - pad
@@ -426,44 +425,56 @@ def layout_table(dl: DocumentLayout, table: Table) -> None:
             a = cell.align or table.align[col]
             if span > 1 and cell.align is None:
                 a = "c"
-            cells_out.append((left, width, a, boxes))
-            n_lines = max(n_lines, len(boxes))
-        # Ink extents of the first and last line of the row.
+            ys: list[float] = []
+            prev_desc = 0.0
+            for k, b in enumerate(boxes):
+                b_asc, b_desc = _ink_extent(b)
+                if k == 0:
+                    cy = 0.0
+                else:
+                    cy = ys[-1] + line_step
+                    while (cy - b_asc) - (ys[-1] + prev_desc) < cell_clearance:
+                        cy += pitch
+                ys.append(cy)
+                prev_desc = b_desc
+            cells_out.append((left, width, a, boxes, ys))
+        # Ink extents of the first line and lowest point of the row.
         first_asc = 0.0
-        last_desc = 0.0
-        for left, width, a, boxes in cells_out:
+        last_y = 0.0
+        row_bottom = 0.0
+        for left, width, a, boxes, ys in cells_out:
             if boxes:
                 first_asc = max(first_asc, _ink_extent(boxes[0])[0])
-                ex = _ink_extent(boxes[-1])
-                extra = (n_lines - len(boxes)) * 0  # shorter cells start at the top
-                last_desc = max(last_desc, ex[1] + (len(boxes) - 1) * pitch - (n_lines - 1) * pitch + extra)
+                last_y = max(last_y, ys[-1])
+                for b, cy in zip(boxes, ys):
+                    row_bottom = max(row_bottom, cy + _ink_extent(b)[1])
         asc = max(first_asc, 0.5 * size)
-        desc_last = max(last_desc, 0.0)
-        rows_out.append((cells_out, n_lines, asc, desc_last))
+        row_bottom = max(last_y, row_bottom)
+        rows_out.append((cells_out, last_y, asc, row_bottom))
 
     # Vertical positions: baselines on (scaled) grid rows.
-    clearance = 3.0 / scale
+    clearance = max(3.0, 0.75 * o.clearance) / scale
     baselines = []
     rule_y: dict[int, float] = {}
     y = 0.0
-    for r, (cells_out, n_lines, asc, desc) in enumerate(rows_out):
+    for r, (cells_out, last_y, asc, row_bottom) in enumerate(rows_out):
         if r == 0:
             y = 0.0
             if table.hrules[0] or 0 in table.clines:
                 rule_y[0] = -asc - clearance
         else:
-            _, prev_lines, _, prev_desc = rows_out[r - 1]
-            prev_bottom = baselines[-1] + (prev_lines - 1) * pitch + prev_desc
+            _, prev_last_y, _, prev_row_bottom = rows_out[r - 1]
+            prev_bottom = baselines[-1] + prev_row_bottom
             has_rule = table.hrules[r] > 0 or r in table.clines
-            need = (2 * clearance + 0.8 * (table.hrules[r] > 1) * 2.5) if has_rule else o.clearance / scale
-            y = baselines[-1] + (prev_lines - 1) * pitch + pitch
+            need = (2 * clearance + 0.8 * (table.hrules[r] > 1) * 2.5) if has_rule else cell_clearance
+            y = baselines[-1] + prev_last_y + (pitch if has_rule else line_step)
             while (y - asc) - prev_bottom < need:
                 y += pitch
             if has_rule:
                 rule_y[r] = 0.5 * (prev_bottom + (y - asc))
         baselines.append(y)
     last = len(rows_out) - 1
-    bottom = baselines[last] + (rows_out[last][1] - 1) * pitch + rows_out[last][3]
+    bottom = baselines[last] + rows_out[last][3]
     if table.hrules[-1] or len(rows_out) in table.clines:
         rule_y[len(rows_out)] = bottom + clearance
 
@@ -488,7 +499,7 @@ def layout_table(dl: DocumentLayout, table: Table) -> None:
         while end < len(rows_out):
             cand_notes = n_note_lines + len(row_notes[end])
             note_rows = cand_notes + 1 if cand_notes else 0
-            r_bottom = baselines[end] + (rows_out[end][1] - 1) * pitch + rows_out[end][3]
+            r_bottom = baselines[end] + rows_out[end][3]
             if r_bottom - top > page_rows - note_rows * o.pitch / scale:
                 break
             if note_rows:
@@ -507,16 +518,16 @@ def layout_table(dl: DocumentLayout, table: Table) -> None:
         origin = baselines[start]
         strokes = []
         for r in range(start, end):
-            cells_out, n_lines, asc, desc = rows_out[r]
-            for left, width, a, boxes in cells_out:
-                for k, box in enumerate(boxes):
+            cells_out, last_y, asc, row_bottom = rows_out[r]
+            for left, width, a, boxes, ys in cells_out:
+                for box, cy in zip(boxes, ys):
                     if a == "r":
                         bx = left + width - box.width
                     elif a == "c":
                         bx = left + 0.5 * (width - box.width)
                     else:
                         bx = left
-                    strokes.extend(box.shifted(bx, baselines[r] - origin + k * pitch))
+                    strokes.extend(box.shifted(bx, baselines[r] - origin + cy))
         # Horizontal rules.
         top_y = None
         bot_y = None
@@ -542,13 +553,13 @@ def layout_table(dl: DocumentLayout, table: Table) -> None:
             top = rule_y.get(r)
             if top is None:
                 top = (baselines[r] - rows_out[r][2] - clearance) if r == start else \
-                    0.5 * (baselines[r - 1] + (rows_out[r - 1][1] - 1) * pitch + rows_out[r - 1][3]
+                    0.5 * (baselines[r - 1] + rows_out[r - 1][3]
                            + baselines[r] - rows_out[r][2])
             bot = rule_y.get(r + 1)
             if bot is None:
-                bot = (baselines[r] + (rows_out[r][1] - 1) * pitch + rows_out[r][3] + clearance) \
+                bot = (baselines[r] + rows_out[r][3] + clearance) \
                     if r == end - 1 else \
-                    0.5 * (baselines[r] + (rows_out[r][1] - 1) * pitch + rows_out[r][3]
+                    0.5 * (baselines[r] + rows_out[r][3]
                            + baselines[r + 1] - rows_out[r + 1][2])
             covered = set()
             for cell, col, span, words in grid[r]:
