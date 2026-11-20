@@ -14,8 +14,9 @@ A stroke with no step tokens is a dot. The encoder is a feedback quantizer:
 each token is aimed from the *reconstructed* pen position at the true path,
 so quantization errors do not accumulate.
 
-Coordinates are normalized first: 1 unit = median stroke size (roughly one
-symbol), origin at the left edge / vertical centre of the ink, y down.
+Coordinates are normalized first: 1 unit = filtered median stroke size
+(roughly one symbol, see ``stroke_scale``), origin at the first point of the
+first stroke, y down.
 """
 
 from __future__ import annotations
@@ -32,23 +33,54 @@ PAD, BOS, EOS = 0, 1, 2
 N_SPECIAL = 3
 
 
+# Scale estimator (``stroke_scale``): which strokes count as "symbol-sized".
+DOT_FRACTION = 0.25  # strokes smaller than this x the 90th percentile of sizes are dots
+BAR_ASPECT = 3.5  # width > this x height ...
+BAR_MEDIAN = 1.5  # ... and width > this x the plain median: a long horizontal bar
+
+
+def stroke_scale(strokes: Sequence[np.ndarray]) -> float:
+    """Filtered median of stroke sizes (size = max(width, height)).
+
+    Dots and long horizontal bars (fraction bars, overlines, minus signs in a
+    long row) do not say how big the symbols are, and their share varies a lot
+    between formulas, so they are left out. On 3,000 synthetic inks (constant
+    true font size) this cuts the p95/p5 spread of the estimate from 1.95
+    (plain median) to 1.81; see ``scripts/measure_codec.py scale``.
+    """
+    wh = np.array([np.ptp(s, axis=0) for s in strokes], dtype=np.float64).reshape(-1, 2)
+    width, height = wh[:, 0], wh[:, 1]
+    sizes = wh.max(axis=1)
+    plain = float(np.median(sizes))
+    keep = ~((width > BAR_ASPECT * height) & (width > BAR_MEDIAN * plain))
+    if not keep.any():
+        return plain
+    # Bars are dropped before the dot threshold is set: otherwise a formula
+    # with several fraction bars puts its 90th percentile on a bar and the
+    # threshold then removes the symbols as well.
+    keep &= sizes >= DOT_FRACTION * float(np.percentile(sizes[keep], 90))
+    return float(np.median(sizes[keep])) if keep.any() else plain
+
+
 def normalize(strokes: Sequence[Stroke]) -> tuple[list[np.ndarray], float]:
     """Scale and shift an ink into model units. Returns ``(strokes, unit)``.
 
-    ``unit`` is the size of one model unit in the input's coordinates.
+    ``unit`` (``stroke_scale``) is the size of one model unit in the input's
+    coordinates. The origin is the first point of the first stroke, so the
+    first jump is (0, 0) and the model never has to guess the height of the
+    whole formula before it starts writing.
     """
     strokes = [np.asarray(s, dtype=np.float64) for s in strokes if len(s) > 0]
     if not strokes:
         return [], 1.0
     pts = np.concatenate(strokes, axis=0)
-    lo, hi = pts.min(axis=0), pts.max(axis=0)
-    sizes = np.array([float(np.ptp(s, axis=0).max()) for s in strokes])
-    diag = float(np.hypot(*(hi - lo)))
-    unit = float(np.median(sizes))
-    # Inks made mostly of dots/short dashes: fall back to the larger strokes.
+    diag = float(np.hypot(*np.ptp(pts, axis=0)))
+    unit = stroke_scale(strokes)
+    # Inks made mostly of dots/short dashes: fall back to the largest stroke.
     if unit < 0.02 * diag or unit <= 0:
-        unit = float(sizes.max()) if sizes.max() > 0 else max(diag, 1.0)
-    origin = np.array([lo[0], (lo[1] + hi[1]) / 2])
+        largest = max(float(np.ptp(s, axis=0).max()) for s in strokes)
+        unit = largest if largest > 0 else max(diag, 1.0)
+    origin = strokes[0][0].copy()
     return [(s - origin) / unit for s in strokes], unit
 
 

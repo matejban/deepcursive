@@ -3,7 +3,7 @@ import math
 import numpy as np
 import pytest
 
-from deepcursive.model.inkcode import BOS, EOS, InkCodec, normalize
+from deepcursive.model.inkcode import BOS, EOS, InkCodec, normalize, stroke_scale
 
 
 def _circle(cx, cy, r, n=60):
@@ -94,10 +94,37 @@ def test_config_roundtrip():
 def test_normalize_unit_and_origin():
     strokes = [_circle(100, 50, 10), _circle(140, 50, 10), _line(90, 80, 150, 80)]
     normalized, unit = normalize(strokes)
-    assert unit == pytest.approx(20, rel=0.05)
-    points = np.concatenate(normalized)
-    assert points[:, 0].min() == pytest.approx(0, abs=1e-6)
-    assert points[:, 1].min() == pytest.approx(-points[:, 1].max(), abs=1e-6)
+    assert unit == pytest.approx(20, rel=0.05)  # the long bar is not a symbol
+    np.testing.assert_allclose(normalized[0][0], [0.0, 0.0], atol=1e-12)  # origin = first point
+    np.testing.assert_allclose(normalized[2][0], (np.array([90, 80]) - strokes[0][0]) / unit)
     assert normalize([]) == ([], 1.0)
     dots, unit = normalize([np.array([[0.0, 0.0]]), np.array([[5.0, 0.0]])])
     assert unit > 0 and len(dots) == 2
+
+
+def test_first_jump_is_zero():
+    codec = InkCodec()
+    tokens = codec.encode(normalize([_circle(300, 200, 25), _line(250, 260, 400, 260)])[0])
+    zero = int(np.flatnonzero(codec.jump_values == 0.0)[0])
+    assert tokens[1] == codec.jx_offset + zero and tokens[2] == codec.jy_offset + zero
+
+
+def test_stroke_scale_ignores_dots_and_bars():
+    symbols = [_circle(30 * i, 0, 10) for i in range(4)]  # four symbols of size 20
+    dots = [np.array([[30.0 * i, 40.0], [30.5 * i, 40.5]]) for i in range(10)]
+    bars = [_line(0, 60, 200, 60), _line(0, 70, 150, 71)]
+    assert stroke_scale(symbols) == pytest.approx(20, rel=0.02)
+    # the plain median would follow the dots down to ~0.5 and the bars up
+    assert stroke_scale(symbols + dots) == pytest.approx(20, rel=0.02)
+    assert stroke_scale(symbols + bars) == pytest.approx(20, rel=0.02)
+    assert stroke_scale(symbols + dots + bars) == pytest.approx(20, rel=0.02)
+    # tall thin strokes (1, l) are symbols, not bars
+    assert stroke_scale(symbols + [_line(0, 0, 0, 20)] * 3) == pytest.approx(20, rel=0.02)
+
+
+def test_stroke_scale_falls_back_when_the_filter_leaves_nothing():
+    only_bars = [_line(0, 0, 100, 0), _line(0, 10, 120, 10.5)]
+    assert stroke_scale(only_bars) == pytest.approx(110, rel=0.02)  # plain median
+    assert stroke_scale([np.array([[1.0, 1.0]])]) == 0.0
+    normalized, unit = normalize([np.array([[1.0, 1.0]])])  # a single dot
+    assert unit == 1.0 and np.allclose(normalized[0], 0.0)
