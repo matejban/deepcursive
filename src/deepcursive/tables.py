@@ -382,7 +382,7 @@ def layout_table(dl: DocumentLayout, table: Table) -> None:
     scale = 1.0
     if total > text_width:
         scale = max(MIN_SCALE, text_width / total)
-        if text_width / total < MIN_SCALE:
+        if text_width / total < dl.opt.readable_scale(MIN_SCALE):
             dl.report(Issue("scaled", _table_source(table), "table wider than the text even at the smallest size"))
             scale = text_width / total
 

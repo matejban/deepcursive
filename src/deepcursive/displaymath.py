@@ -428,7 +428,9 @@ def top_level_breaks(latex: str) -> list[BreakPoint]:
 
 #: Readable minimum: a formula (or a line of text) that only fits when
 #: scaled below this fraction of its size is written so and reported as
-#: ``scaled``, which fails ``--strict``.
+#: ``scaled``, which fails ``--strict``. It is the minimum of the compact
+#: layout; layouts with bigger letters allow the same smallest letters
+#: (:meth:`deepcursive.layout.LayoutOptions.readable_scale`).
 MIN_DISPLAY_SCALE = 0.72
 #: Continuation lines of a broken formula are indented by this many ems.
 CONTINUATION_INDENT = 2.0
@@ -611,7 +613,7 @@ def _fit(dl, box, avail: float, latex: str):
     if box.width <= avail or box.width <= 0:
         return box
     factor = avail / box.width
-    if factor < MIN_DISPLAY_SCALE:
+    if factor < dl.opt.readable_scale(MIN_DISPLAY_SCALE, display=True):
         dl.report(Issue("scaled", latex, f"formula scaled to {factor:.0%} to fit the text width"))
     return _scaled(box, factor)
 
@@ -775,7 +777,7 @@ def layout_rows(dl, block: MathRows) -> None:
     scale = 1.0
     if total > avail:
         scale = avail / total
-        if scale < MIN_DISPLAY_SCALE:
+        if scale < o.readable_scale(MIN_DISPLAY_SCALE, display=True):
             from .document import Issue
 
             dl.report(Issue("scaled", " \\\\ ".join(" & ".join(r) for r in rows),
