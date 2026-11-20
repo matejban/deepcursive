@@ -87,8 +87,23 @@ class LayoutOptions:
     extra_skip: int = 0
     #: Headings in capitals (``False``: as written).
     heading_caps: bool = True
-    #: A blank row before every list item.
+    #: A blank row between list items (on top of the normal line spacing).
     blank_before_item: bool = False
+
+    def readable_scale(self, minimum: float, *, display: bool = False) -> float:
+        """Smallest scale of content that is still readable.
+
+        ``minimum`` is the readable minimum of the original (compact) look; a
+        layout with bigger letters may scale further, down to the same size
+        of the smallest letters. ``display``: for display formulas, else for
+        text and tables.
+        """
+        base = LayoutOptions()
+        if display:
+            ratio = (base.font_size * base.display_scale) / (self.font_size * self.display_scale)
+        else:
+            ratio = base.font_size / self.font_size
+        return minimum * min(1.0, ratio)
 
     @property
     def shear(self) -> float:
@@ -603,6 +618,8 @@ class PageBuilder:
         self.on_place: Callable[[], None] | None = None
         self.row = 0
         self.pending_rows = 0
+        #: Rows added on top of what the clearance needs (see :meth:`loosen`).
+        self.loose_rows = 0
         self._nbins = int(math.ceil(options.page_width / self.BIN)) + 2
         self._bottom = np.full(self._nbins, -np.inf)  # lowest ink per column (page y)
         #: Footnote lines waiting for the bottom of the current page.
@@ -631,6 +648,15 @@ class PageBuilder:
         if not self.at_page_top:
             self.pending_rows = max(self.pending_rows, rows + (self.opt.extra_skip if extra else 0))
 
+    def loosen(self, rows: int) -> None:
+        """Leave ``rows`` more rows than the next line needs anyway (not at a page top).
+
+        Unlike :meth:`skip`, which is absorbed when the clearance already
+        asks for that many rows, this always shows as a gap.
+        """
+        if not self.at_page_top:
+            self.loose_rows = max(self.loose_rows, rows)
+
     @property
     def ink_row(self) -> int:
         """The row of the lowest ink on the page (a tall block ends below its baseline row)."""
@@ -648,6 +674,7 @@ class PageBuilder:
         self.pages.append(Page())
         self.row = 0
         self.pending_rows = 0
+        self.loose_rows = 0
         self._bottom[:] = -np.inf
 
     def finish(self) -> list[Page]:
@@ -720,6 +747,7 @@ class PageBuilder:
                     row = touch if tight <= self.CONTACT_COLUMNS else full
                 else:
                     row = full
+            row += self.loose_rows
         bottom_limit = (
             min(self.opt.page_height - 0.5 * p, (last + 1.0) * p)
             if note_rows
@@ -755,6 +783,7 @@ class PageBuilder:
         strokes = [s + off for s in strokes]
         self.row = row
         self.pending_rows = 0
+        self.loose_rows = 0
         self.add_strokes(strokes)
         self._notes.extend(notes)
         if self.on_place is not None:
@@ -942,7 +971,7 @@ class DocumentLayout:
         """Report a line that had to be scaled below the readable minimum."""
         from .displaymath import MIN_DISPLAY_SCALE
 
-        if factor < (MIN_DISPLAY_SCALE if minimum is None else minimum):
+        if factor < self.opt.readable_scale(MIN_DISPLAY_SCALE if minimum is None else minimum):
             self.report(Issue("scaled", source,
                               f"line scaled to {factor:.0%} to fit the width"))
 
@@ -982,9 +1011,9 @@ class DocumentLayout:
         o = self.opt
         size = o.font_size
         self.pages.skip(1)
-        for item in block.items:
-            if o.blank_before_item:
-                self.pages.skip(1, extra=False)
+        for n, item in enumerate(block.items):
+            if o.blank_before_item and n and item.marker:
+                self.pages.loosen(1)  # a blank row between items, not inside one
             marker_x = o.text_left + item.level * o.pitch
             inlines = item.inlines
             first_left = None

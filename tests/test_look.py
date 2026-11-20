@@ -234,12 +234,14 @@ def _item_baselines(bank, opt) -> list[float]:
 
     dl.paragraph = spy
     dl.para(Paragraph([Text("uvod")]))
-    dl.list_block(ListBlock([ListItem([Text(w)], "-", 0) for w in ("a", "o", "e")]))
+    dl.list_block(ListBlock([ListItem([Text(w)], "-", 0) for w in ("Lgl", "hjp", "bgy")]))
     return ys[1:]
 
 
-def test_blank_row_before_every_list_item(synthetic_bank):
-    base = LayoutOptions(**QUIET)
+@pytest.mark.parametrize("preset", ["compact", "airy"])
+def test_blank_row_before_every_list_item(synthetic_bank, preset):
+    # Also in the airy layout, whose clearance already spaces lines by more than a row.
+    base = replace(LAYOUT_PRESETS[preset], blank_before_item=False, extra_skip=0, **QUIET)
     tight = np.diff(_item_baselines(synthetic_bank, base))
     airy = np.diff(_item_baselines(synthetic_bank, replace(base, blank_before_item=True)))
     assert np.allclose(airy - tight, base.pitch)
@@ -277,3 +279,29 @@ def test_cli_rejects_bad_slant(bad, capsys):
     with pytest.raises(SystemExit) as exc:
         cli.render_main(["a.md", "--slant", bad])
     assert exc.value.code == 2
+
+
+# -- readable minimum ----------------------------------------------------------
+
+
+def test_readable_minimum_keeps_the_smallest_letters_of_the_compact_look():
+    compact, airy = LAYOUT_PRESETS["compact"], LAYOUT_PRESETS["airy"]
+    assert compact.readable_scale(0.72) == 0.72
+    assert compact.readable_scale(0.72, display=True) == 0.72
+    # Display formulas: 16 * 1.05 pt instead of 12.5 * 1.15 pt.
+    assert airy.readable_scale(0.72, display=True) * 16.0 * 1.05 == pytest.approx(0.72 * 12.5 * 1.15)
+    assert airy.readable_scale(0.6) * 16.0 == pytest.approx(0.6 * 12.5)
+    small = replace(compact, font_size=10.0)
+    assert small.readable_scale(0.72) == 0.72  # smaller letters never relax it
+
+
+def test_wide_display_formula_report_uses_the_letter_size(synthetic_bank):
+    from deepcursive.displaymath import MIN_DISPLAY_SCALE, _fit
+    from deepcursive.layout import InkBox
+
+    for opt, reported in ((LAYOUT_PRESETS["compact"], True), (LAYOUT_PRESETS["airy"], False)):
+        setter = _setter(synthetic_bank, opt)
+        dl = DocumentLayout(setter, opt, setter.rng)
+        _fit(dl, InkBox([], 100.0, 1.0, 1.0), 0.66 * 100.0, "x")
+        assert bool(dl.issues) is reported
+    assert MIN_DISPLAY_SCALE == 0.72
