@@ -1,0 +1,571 @@
+"""Tests for whole-document evaluation (deepcursive.doceval and scripts/eval.py)."""
+
+from __future__ import annotations
+
+import hashlib
+import importlib.util
+import json
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from deepcursive import render
+from deepcursive.doceval.config import (
+    DEFAULT_TARGETS_PATH,
+    EvalTargets,
+    load_local_manifest,
+    load_targets,
+    parse_yaml_text,
+)
+from deepcursive.doceval.metrics import (
+    APPEARANCE_KEYS,
+    compare_with_reference,
+    compute_reference_stats,
+    document_appearance_stats,
+    measure_baselines,
+    measure_content,
+    measure_margins,
+    measure_overlaps,
+    measure_reproducibility_and_speed,
+    page_appearance_stats,
+)
+from deepcursive.doceval.report import render_markdown, report_to_dict, write_reports
+from deepcursive.doceval.runner import evaluate_document, evaluate_seed_metrics, evaluate_suite
+from deepcursive.document import Issue
+from deepcursive.layout import LayoutOptions, LineBaseline, PlacedBlock
+from deepcursive.pdf import GRID_PITCH, PAGE_HEIGHT, PAGE_WIDTH, STROKE_WIDTH, Page, render_pdf
+from deepcursive.remarkable import extract_strokes
+from deepcursive.render import kind_of, parse, render_document
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+EVAL_SCRIPT_PATH = REPO_ROOT / "scripts" / "eval.py"
+
+
+def _load_eval_script():
+    spec = importlib.util.spec_from_file_location("deepcursive_eval_script", EVAL_SCRIPT_PATH)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+@pytest.fixture
+def fake_default_bank(monkeypatch, synthetic_bank):
+    monkeypatch.setattr(render, "default_bank", lambda: synthetic_bank)
+    return synthetic_bank
+
+
+# --------------------------------------------------------------------------
+# Config / YAML parsing
+# --------------------------------------------------------------------------
+
+
+def test_parse_yaml_subset_and_repo_configs():
+    parsed = parse_yaml_text(
+        """
+# comment
+version: 1
+seeds:
+  - 0
+  - 1
+hard:
+  content.lost:
+    max: 0
+  reproducibility.byte_identical:
+    equals: true
+documents:
+  - path: dokumenti/a.tex
+    name: a
+  - plain.md
+"""
+    )
+    assert parsed["version"] == 1
+    assert parsed["seeds"] == [0, 1]
+    assert parsed["hard"]["content.lost"]["max"] == 0
+    assert parsed["hard"]["reproducibility.byte_identical"]["equals"] is True
+    assert parsed["documents"] == [{"path": "dokumenti/a.tex", "name": "a"}, "plain.md"]
+
+    targets = load_targets(DEFAULT_TARGETS_PATH)
+    assert targets.seeds == (0, 1)
+    assert targets.max_lost == 0
+    assert targets.max_unknown == 0
+    assert targets.max_raw == 0
+    assert targets.max_scaled == 0
+    assert targets.max_table_cells_diff == 0
+    assert targets.max_out_of_margin == 0
+    assert targets.max_block_overlaps == 0
+    assert targets.min_overlap_pt == pytest.approx(1.0)
+    assert targets.min_baseline_within_limit_share == pytest.approx(0.99)
+    assert targets.max_baseline_deviation_ratio == pytest.approx(0.15)
+    assert targets.max_appearance_distance_ranges == pytest.approx(2.0)
+    assert targets.require_byte_identical is True
+    assert targets.max_seconds_per_page == pytest.approx(2.0)
+
+    local = load_local_manifest(REPO_ROOT / "eval" / "docs" / "local.yaml")
+    assert any(e.rel_path == "dokumenti/mmi-dz1.tex" for e in local)
+
+
+# --------------------------------------------------------------------------
+# Renderer byte-identity & LayoutInfo exposure
+# --------------------------------------------------------------------------
+
+_SAMPLE_TEX = r"""\documentclass{article}\begin{document}
+\section{Naslov}
+Tekst s formulom $x^2 + y^2 = 1$ i bilješkom\footnote{Fusnota}.
+\begin{itemize}\item Prva\item Druga\end{itemize}
+\begin{equation} a = \frac{1}{2} \end{equation}
+\begin{align} x &= 1 \\ y &= 2 \end{align}
+\begin{tabular}{|c|c|}\hline A & B \\ \hline 1 & 2 \\ \hline\end{tabular}
+\begin{figure}\includegraphics{f.png}\caption{Slika}\end{figure}
+\begin{verbatim}
+x = 1
+\end{verbatim}
+\end{document}"""
+
+
+def test_layout_instrumentation_keeps_pdf_byte_identical(synthetic_bank):
+    """Adding LayoutInfo must not alter any stroke, RNG draw, or PDF byte."""
+    expected_sha256 = {
+        0: "ec3b3be2c919113ec3c972ec3d75d1ba1cd85f961515b305e628f9cc3470aec0",
+        1: "bbd89033466c8538a19a03b7229c40451e55095a8c920eb6f877538a9e922d4f",
+    }
+    doc = parse(_SAMPLE_TEX, "latex")
+    for seed, expected in expected_sha256.items():
+        res = render_document(doc, seed=seed, bank=synthetic_bank)
+        assert hashlib.sha256(res.pdf).hexdigest() == expected
+        assert res.layout is not None
+        assert res.layout.table_cells_source == 4
+        assert res.layout.table_cells_rendered == 4
+        kinds = {b.kind for b in res.layout.blocks}
+        assert {"line", "formula", "cell", "footnote", "figure", "code", "marker", "rule"} <= kinds
+        assert len(res.layout.baselines) >= 10
+
+
+@pytest.mark.data
+def test_layout_instrumentation_keeps_real_docs_byte_identical():
+    expected = {
+        "examples/primjer.md": "da8a24be6788490580b92aaeb888a4e378dc1c25bc2e12813b415c6a2715d2b9",
+        "examples/zadaca.tex": "72fee332d3e3e352efe1bebeb837a6fae69e006534afae96a74e6761fdc02d76",
+    }
+    for rel, sha in expected.items():
+        path = REPO_ROOT / rel
+        doc = parse(path.read_text(encoding="utf-8"), kind_of(path))
+        res = render_document(doc, seed=0)
+        assert hashlib.sha256(res.pdf).hexdigest() == sha
+
+
+# --------------------------------------------------------------------------
+# Pure metric tests on hand-crafted layouts with known exact answers
+# --------------------------------------------------------------------------
+
+
+def test_group1_content_metrics_known_answers():
+    clean = measure_content([], table_cells_source=6, table_cells_rendered=6)
+    assert (clean.lost, clean.unknown, clean.raw, clean.scaled, clean.table_cells_diff) == (0, 0, 0, 0, 0)
+    assert clean.strict_failures == 0
+
+    issues = [
+        Issue("lost", "a", "dropped", page=1),
+        Issue("unknown", r"\foo", "unknown cmd", page=1),
+        Issue("raw", r"\bad", "raw formula", page=2),
+        Issue("scaled", "wide", "scaled to 50%", page=2),
+        Issue("placeholder", "fig.png", "figure frame", page=2),
+    ]
+    dirty = measure_content(issues, table_cells_source=6, table_cells_rendered=5, unsupported_formulas=1)
+    assert dirty.lost == 1
+    assert dirty.unknown == 1
+    assert dirty.raw == 1
+    assert dirty.scaled == 1
+    assert dirty.placeholder == 1
+    assert dirty.strict_failures == 4  # placeholder is not strict
+    assert dirty.table_cells_source == 6
+    assert dirty.table_cells_rendered == 5
+    assert dirty.table_cells_diff == 1
+
+
+def test_group1_layout_table_detects_dropped_cell(synthetic_bank):
+    """A table row with more cells than columns drops the extra cell; LayoutInfo detects it."""
+    from deepcursive.doceval.metrics import content_from_result
+    from deepcursive.document import Document, Table, TableCell, Text
+
+    table = Table(
+        rows=[[TableCell([Text("a")]), TableCell([Text("b")]), TableCell([Text("extra")])]],
+        align=["l", "l"],
+        widths=[None, None],
+        vrules=[0, 0, 0],
+        hrules=[0, 0],
+        clines={},
+    )
+    res = render_document(Document([table]), seed=0, bank=synthetic_bank)
+    cm = content_from_result(res)
+    assert cm.table_cells_source == 3
+    assert cm.table_cells_rendered == 2
+    assert cm.table_cells_diff == 1
+
+
+def test_group4_margin_violations_known_answers():
+    opt = LayoutOptions()
+    top = (opt.first_row - 1.2) * opt.pitch
+    bottom = opt.page_height - 0.5 * opt.pitch
+
+    inside = np.array([[opt.text_left + 5.0, top + 10.0], [opt.text_right - 5.0, bottom - 10.0]])
+    ok = measure_margins([Page([inside])], opt)
+    assert ok.out_of_margin == 0
+    assert ok.max_overshoot_pt == pytest.approx(0.0)
+    assert ok.outside_page == 0
+
+    left_bad = np.array([[opt.text_left - 3.0, 100.0], [opt.text_left + 10.0, 100.0]])
+    right_bad = np.array([[opt.text_right - 10.0, 100.0], [opt.text_right + 4.0, 100.0]])
+    top_bad = np.array([[100.0, top - 2.0], [120.0, top + 5.0]])
+    bot_bad = np.array([[100.0, bottom - 5.0], [120.0, bottom + 5.0]])
+    off_page = np.array([[-5.0, 100.0], [10.0, 100.0]])
+
+    m = measure_margins([Page([inside, left_bad, right_bad, top_bad, bot_bad, off_page])], opt)
+    assert m.out_of_margin == 5
+    assert m.left_violations == 2  # left_bad + off_page
+    assert m.right_violations == 1
+    assert m.top_violations == 1
+    assert m.bottom_violations == 1
+    assert m.outside_page == 1
+    assert m.max_right_overshoot_pt == pytest.approx(4.0)
+    assert m.max_top_overshoot_pt == pytest.approx(2.0)
+    assert m.max_bottom_overshoot_pt == pytest.approx(5.0)
+    assert m.max_overshoot_pt == pytest.approx(opt.text_left + 5.0)
+
+    # Tolerance filters small overshoots while keeping larger ones.
+    tol = measure_margins([Page([inside, left_bad, right_bad, top_bad, bot_bad])], opt, tolerance_pt=3.5)
+    assert tol.out_of_margin == 2  # right_bad (4.0) and bot_bad (5.0)
+
+
+def test_group4_block_overlaps_known_answers():
+    blocks = [
+        PlacedBlock(0, "line", (40.0, 50.0, 200.0, 62.0)),
+        PlacedBlock(0, "formula", (100.0, 58.0, 220.0, 80.0)),  # overlaps line by 100 x 4 pt -> HIT
+        PlacedBlock(0, "cell", (200.0, 100.0, 250.0, 120.0)),
+        PlacedBlock(0, "cell", (249.2, 100.0, 300.0, 120.0)),  # overlaps by 0.8 pt <= 1.0 pt -> OK
+        PlacedBlock(1, "line", (40.0, 50.0, 200.0, 62.0)),  # different page -> OK
+    ]
+    ov = measure_overlaps(blocks, min_overlap_pt=1.0)
+    assert ov.count == 1
+    assert ov.max_overlap_pt == pytest.approx(4.0)
+    ev = ov.events[0]
+    assert ev.page == 1
+    assert (ev.kind_a, ev.kind_b) == ("line", "formula")
+    assert ev.overlap_x == pytest.approx(100.0)
+    assert ev.overlap_y == pytest.approx(4.0)
+
+
+def test_group4_baseline_grid_deviation_known_answers():
+    p = GRID_PITCH
+    on_grid = [LineBaseline(0, "line", r * p, r * p) for r in range(3, 13)]
+    m_ok = measure_baselines(on_grid, p, max_deviation_ratio=0.15)
+    assert m_ok.line_count == 10
+    assert m_ok.within_limit_share == pytest.approx(1.0)
+    assert m_ok.max_deviation_ratio == pytest.approx(0.0)
+
+    shifted = [LineBaseline(0, "line", 3.0 * p, 3.0 * p),
+               LineBaseline(0, "line", 4.0 * p, 4.0 * p),
+               LineBaseline(0, "line", 5.0 * p, 5.0 * p),
+               LineBaseline(0, "line", 6.25 * p, 6.0 * p)]
+    m_bad = measure_baselines(shifted, p, max_deviation_ratio=0.15)
+    assert m_bad.line_count == 4
+    assert m_bad.within_limit_count == 3
+    assert m_bad.within_limit_share == pytest.approx(0.75)
+    assert m_bad.max_deviation_ratio == pytest.approx(0.25)
+
+
+def _synthetic_handwriting_page(
+    *,
+    slant_deg: float = 15.0,
+    letter_h: float = 8.0,
+    letter_w: float = 4.0,
+    letter_gap: float = 1.5,
+    word_gap: float = 12.0,
+    rows: tuple[int, ...] = (4, 6, 8, 10),
+    words_per_line: int = 3,
+    letters_per_word: int = 3,
+) -> tuple[Page, float]:
+    """Build a synthetic page of slanted rectangular glyphs with exact known geometry."""
+    opt = LayoutOptions()
+    p = opt.pitch
+    dx_slant = letter_h * np.tan(np.deg2rad(slant_deg))
+    strokes: list[np.ndarray] = []
+    total_len = 0.0
+    for r in rows:
+        base_y = r * p
+        x = opt.text_left + 10.0
+        for w_idx in range(words_per_line):
+            for l_idx in range(letters_per_word):
+                # Slanted rectangle: bottom-left (x, base_y), top-left (x + dx_slant, base_y - letter_h)
+                bl = np.array([x, base_y], dtype=np.float32)
+                tl = np.array([x + dx_slant, base_y - letter_h], dtype=np.float32)
+                tr = np.array([x + dx_slant + letter_w, base_y - letter_h], dtype=np.float32)
+                br = np.array([x + letter_w, base_y], dtype=np.float32)
+                # Two slanted vertical stems + top/bottom bars
+                for seg in (np.vstack([tl, bl]), np.vstack([tr, br]), np.vstack([tl, tr]), np.vstack([bl, br])):
+                    strokes.append(seg)
+                    total_len += float(np.hypot(*(seg[1] - seg[0])))
+                x += letter_w + letter_gap
+            x -= letter_gap
+            if w_idx < words_per_line - 1:
+                x += word_gap
+    return Page(strokes), total_len
+
+
+def test_group5_appearance_stats_known_geometry_and_remarkable_roundtrip():
+    page, total_len = _synthetic_handwriting_page(slant_deg=15.0, letter_h=8.0, word_gap=12.0, rows=(4, 6, 8, 10))
+    opt = LayoutOptions()
+    stats = page_appearance_stats(page, options=opt)
+
+    assert stats.detected_lines == 4
+    assert stats.slant_deg == pytest.approx(15.0, abs=1.0)
+    assert stats.x_height_ratio == pytest.approx(8.0 / opt.pitch, abs=0.05)
+    assert stats.ink_density == pytest.approx(
+        total_len * STROKE_WIDTH / (PAGE_WIDTH * PAGE_HEIGHT), rel=1e-3
+    )
+    assert stats.word_gap_ratio == pytest.approx(12.0 / 8.0, abs=0.35)
+    n_writable = opt.last_row - opt.first_row + 1
+    assert stats.blank_line_ratio == pytest.approx(1.0 - 4 / n_writable, abs=1e-6)
+    assert 0.1 < stats.line_fill < 0.8
+
+    # Check opposite slant sign (-12 deg leans left).
+    left_page, _ = _synthetic_handwriting_page(slant_deg=-12.0)
+    left_stats = page_appearance_stats(left_page, options=opt)
+    assert left_stats.slant_deg == pytest.approx(-12.0, abs=1.0)
+
+    # Round-trip through PDF with faint grid + deepcursive.remarkable.extract_strokes:
+    # the exact same Group 5 functions must work identically on PdfPage exports!
+    pdf_bytes = render_pdf([page], width=PAGE_WIDTH, height=PAGE_HEIGHT, grid=GRID_PITCH)
+    rm_pages = extract_strokes(pdf_bytes)
+    assert len(rm_pages) == 1
+    rm_stats = page_appearance_stats(rm_pages[0], options=opt)
+    for key in APPEARANCE_KEYS:
+        assert rm_stats.as_metric_dict()[key] == pytest.approx(
+            stats.as_metric_dict()[key], abs=0.03, rel=0.03
+        ), key
+
+
+def test_group5_reference_stats_and_distances():
+    p1, _ = _synthetic_handwriting_page(slant_deg=5.0, letter_h=7.0, rows=(4, 6, 8))
+    p2, _ = _synthetic_handwriting_page(slant_deg=10.0, letter_h=8.0, rows=(4, 6, 8, 10))
+    p3, _ = _synthetic_handwriting_page(slant_deg=15.0, letter_h=9.0, rows=(4, 6, 8, 10, 12))
+    ref = compute_reference_stats([p1, p2, p3])
+    assert ref["format"] == "deepcursive-reference-stats"
+    assert ref["pages"] == 3
+    assert ref["metrics"]["slant_deg"]["median"] == pytest.approx(10.0, abs=1.0)
+    assert ref["metrics"]["slant_deg"]["range"] == pytest.approx(10.0, abs=1.5)
+
+    # Page matching median -> distance ~0 (passes <= 2 ranges).
+    near = compare_with_reference(document_appearance_stats([p2]), ref, max_ranges=2.0)
+    assert near["slant_deg"].distance_ranges < 0.1
+    assert near["slant_deg"].passed is True
+
+    # Slant far outside (> 2 ranges away: 10 + 2.5 * 10 = 35 deg) -> fails soft threshold.
+    far_metrics = {k: ref["metrics"][k]["median"] for k in APPEARANCE_KEYS}
+    far_metrics["slant_deg"] = ref["metrics"]["slant_deg"]["median"] + 2.5 * ref["metrics"]["slant_deg"]["range"]
+    far = compare_with_reference(far_metrics, ref, max_ranges=2.0)
+    assert far["slant_deg"].distance_ranges == pytest.approx(2.5)
+    assert far["slant_deg"].passed is False
+
+
+def test_group6_reproducibility_speed_and_unmeasured_placeholders():
+    same = measure_reproducibility_and_speed(b"%PDF-abc", b"%PDF-abc", render_seconds=1.5, pages=3)
+    assert same.byte_identical is True
+    assert same.seconds_per_page == pytest.approx(0.5)
+
+    diff = measure_reproducibility_and_speed(b"%PDF-abc", b"%PDF-abd", render_seconds=5.0, pages=2)
+    assert diff.byte_identical is False
+    assert diff.seconds_per_page == pytest.approx(2.5)
+
+    # Groups 2 & 3 are reported as "nije mjereno" and never fail hard_passed.
+    opt = LayoutOptions()
+    p, _ = _synthetic_handwriting_page()
+    sr = evaluate_seed_metrics(
+        seed=0,
+        pages=1,
+        content=measure_content([], 0, 0),
+        layout=render_dummy_layout(opt),
+        appearance=document_appearance_stats([p], options=opt),
+        repro_speed=same,
+        targets=EvalTargets(),
+    )
+    assert sr.hard_passed is True
+    unmeasured_checks = [c for c in sr.checks if c.group in (2, 3)]
+    assert len(unmeasured_checks) == 2
+    assert all(c.value == "nije mjereno" and c.kind == "unmeasured" and c.passed is None for c in unmeasured_checks)
+
+
+def render_dummy_layout(opt: LayoutOptions):
+    from deepcursive.doceval.metrics import LayoutMetrics
+
+    return LayoutMetrics(
+        margins=measure_margins([Page()], opt),
+        overlaps=measure_overlaps([]),
+        baselines=measure_baselines([3 * opt.pitch], opt.pitch),
+    )
+
+
+# --------------------------------------------------------------------------
+# Anti-overfitting / invariance test (rename + paragraph permutation)
+# --------------------------------------------------------------------------
+
+
+def test_invariance_to_filename_and_paragraph_order(tmp_path, synthetic_bank):
+    """Renaming a file and reordering its paragraphs must yield identical Groups 1, 4, and 6 scores."""
+    p1 = "Prvi odlomak govori o entropiji $H(X)$ i osnovnim svojstvima."
+    p2 = "Drugi odlomak sadrži jednostavnu jednadžbu $E = m c^2$ bez prijeloma."
+    p3 = "Treći odlomak opisuje kratak primjer s hrvatskim slovima č ć š ž đ."
+    table = "| A | B |\n|---|---|\n| 1 | 2 |\n| 3 | 4 |"
+
+    doc_a = tmp_path / "original_ref.md"
+    doc_b = tmp_path / "completely_different_name_999.md"
+    doc_a.write_text("\n\n".join([p1, p2, p3, table]) + "\n", encoding="utf-8")
+    doc_b.write_text("\n\n".join([p3, p1, table, p2]) + "\n", encoding="utf-8")
+
+    targets = load_targets(DEFAULT_TARGETS_PATH)
+    # Zero random margin/baseline wobble isolates structural invariance of Groups 1, 4, 6.
+    quiet = LayoutOptions(line_slant=0.0, baseline_wobble=0.0, margin_jitter=0.0)
+    rep_a = evaluate_document(doc_a, targets=targets, seeds=(0, 1), bank=synthetic_bank, options=quiet)
+    rep_b = evaluate_document(doc_b, targets=targets, seeds=(0, 1), bank=synthetic_bank, options=quiet)
+
+    assert rep_a.hard_passed == rep_b.hard_passed is True
+    for sa, sb in zip(rep_a.seeds, rep_b.seeds):
+        # Group 1
+        assert (sa.content.lost, sa.content.unknown, sa.content.raw, sa.content.scaled) == (
+            sb.content.lost, sb.content.unknown, sb.content.raw, sb.content.scaled,
+        )
+        assert sa.content.table_cells_source == sb.content.table_cells_source == 6
+        assert sa.content.table_cells_rendered == sb.content.table_cells_rendered == 6
+        assert sa.content.table_cells_diff == sb.content.table_cells_diff == 0
+        # Group 4
+        assert sa.layout.margins.out_of_margin == sb.layout.margins.out_of_margin == 0
+        assert sa.layout.overlaps.count == sb.layout.overlaps.count == 0
+        assert sa.layout.baselines.within_limit_share == pytest.approx(sb.layout.baselines.within_limit_share)
+        # Group 6
+        assert sa.repro_speed.byte_identical == sb.repro_speed.byte_identical is True
+        assert sa.hard_passed == sb.hard_passed is True
+
+
+# --------------------------------------------------------------------------
+# End-to-end scripts/eval.py CLI tests
+# --------------------------------------------------------------------------
+
+
+def test_eval_cli_pass_fail_reports_and_reference_stats(tmp_path, fake_default_bank):
+    eval_mod = _load_eval_script()
+
+    # Clean document indented via bullet list + display math so strokes stay strictly inside margins
+    # even with default margin_jitter and tolerance_pt=0.0.
+    clean_md = tmp_path / "clean.md"
+    clean_md.write_text("- Kratka stavka s $x + y = z$.\n- Druga stavka.\n\n$$a = b + c$$\n", encoding="utf-8")
+    out_clean = tmp_path / "out_clean"
+
+    # Build a synthetic reference stats JSON
+    ref_page, _ = _synthetic_handwriting_page()
+    ref_json = tmp_path / "ref.json"
+    ref_json.write_text(json.dumps(compute_reference_stats([ref_page])), encoding="utf-8")
+
+    code = eval_mod.main([
+        str(clean_md),
+        "--targets", str(DEFAULT_TARGETS_PATH),
+        "--out", str(out_clean),
+        "--seeds", "0", "1",
+        "--reference-stats", str(ref_json),
+    ])
+    assert code == 0
+    report_json = out_clean / "report.json"
+    report_md = out_clean / "report.md"
+    assert report_json.is_file() and report_md.is_file()
+
+    data = json.loads(report_json.read_text(encoding="utf-8"))
+    assert data["hard_passed"] is True
+    assert data["exit_code"] == 0
+    assert len(data["documents"]) == 1
+    assert [s["seed"] for s in data["documents"][0]["seeds"]] == [0, 1]
+    s0 = data["documents"][0]["seeds"][0]
+    assert s0["groups"]["2_formula_readability"]["label"] == "nije mjereno"
+    assert s0["groups"]["3_text_readability"]["label"] == "nije mjereno"
+    assert set(s0["groups"]["5_appearance"]["reference_distances"]) == set(APPEARANCE_KEYS)
+
+    md_text = report_md.read_text(encoding="utf-8")
+    assert "Evaluacija dokumenta" in md_text
+    assert "PROLAZ" in md_text
+    assert "nije mjereno" in md_text
+    assert "| Skupina | Metrika | Vrijednost | Prag | Vrsta | Prolaz |" in md_text
+    assert "tvrdi" in md_text and "meki" in md_text
+
+    # Document with an unknown LaTeX command -> hard failure -> exit code 1.
+    broken_tex = tmp_path / "broken.tex"
+    broken_tex.write_text(r"\documentclass{article}\begin{document} Tekst \nepoznato{x}. \end{document}", encoding="utf-8")
+    out_broken = tmp_path / "out_broken"
+    code_bad = eval_mod.main([
+        str(broken_tex),
+        "--targets", str(DEFAULT_TARGETS_PATH),
+        "--out", str(out_broken),
+        "--seeds", "0",
+    ])
+    assert code_bad == 1
+    bad_data = json.loads((out_broken / "report.json").read_text(encoding="utf-8"))
+    assert bad_data["hard_passed"] is False
+    assert bad_data["documents"][0]["seeds"][0]["groups"]["1_content"]["unknown"] == 1
+
+
+def test_eval_cli_local_manifest_skip_and_require_all(tmp_path, fake_default_bank, monkeypatch, capsys):
+    eval_mod = _load_eval_script()
+    monkeypatch.setenv("DEEPCURSIVE_DATA", str(tmp_path / "missing_data"))
+
+    manifest = tmp_path / "local.yaml"
+    manifest.write_text("documents:\n  - path: dokumenti/does-not-exist.tex\n    name: missing-doc\n", encoding="utf-8")
+
+    # Without --require-all: missing local document is skipped with a message, exit 0.
+    out_skip = tmp_path / "out_skip"
+    code_skip = eval_mod.main([str(manifest), "--out", str(out_skip), "--seeds", "0"])
+    assert code_skip == 0
+    err = capsys.readouterr().err
+    assert "preskočeno" in err and "does-not-exist.tex" in err
+
+    # With --require-all: missing local document fails with exit code 1.
+    out_req = tmp_path / "out_req"
+    code_req = eval_mod.main([str(manifest), "--out", str(out_req), "--seeds", "0", "--require-all"])
+    assert code_req == 1
+    req_data = json.loads((out_req / "report.json").read_text(encoding="utf-8"))
+    assert req_data["hard_passed"] is False
+    assert len(req_data["skipped"]) == 1
+
+
+def test_eval_cli_missing_explicit_file_returns_2(tmp_path, capsys):
+    eval_mod = _load_eval_script()
+    code = eval_mod.main([str(tmp_path / "no_such_file.md"), "--out", str(tmp_path / "out")])
+    assert code == 2
+    assert "error:" in capsys.readouterr().err
+
+
+# --------------------------------------------------------------------------
+# Dataset integration tests (@pytest.mark.data)
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.data
+def test_eval_public_reference_docs_with_dataset(tmp_path):
+    targets = load_targets(DEFAULT_TARGETS_PATH)
+    suite = evaluate_suite(
+        [REPO_ROOT / "eval" / "docs" / "primjer.md", REPO_ROOT / "eval" / "docs" / "zadaca.tex"],
+        targets=targets,
+        targets_path=DEFAULT_TARGETS_PATH,
+        seeds=(0, 1),
+    )
+    assert len(suite.documents) == 2
+    for doc in suite.documents:
+        for sr in doc.seeds:
+            assert sr.content.strict_failures == 0
+            assert sr.content.table_cells_diff == 0
+            assert sr.repro_speed.byte_identical is True
+            assert sr.appearance.metrics["ink_density"] > 0.0
+            assert sr.appearance.metrics["x_height_ratio"] > 0.0
+
+    json_path, md_path = write_reports(suite, tmp_path / "report")
+    assert json_path.is_file() and md_path.is_file()
+    payload = report_to_dict(suite)
+    assert len(payload["documents"]) == 2
+    assert "Evaluacija dokumenta" in render_markdown(suite)
