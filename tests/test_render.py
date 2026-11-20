@@ -97,3 +97,12 @@ def test_model_fallback_to_mathtext_tries_each_formula_once(monkeypatch, synthet
     assert result.unsupported == [bad]
     assert result.engine_fallbacks == []
     assert calls.count(bad) == 1
+
+
+def test_cli_rejects_negative_seed(tmp_path, capsys):
+    src = tmp_path / "notes.md"
+    src.write_text("x", encoding="utf-8")
+    with pytest.raises(SystemExit) as exc:
+        cli.render_main([str(src), "--seed", "-1"])
+    assert exc.value.code == 2
+    assert "seed" in capsys.readouterr().err

@@ -9,12 +9,22 @@ from pathlib import Path
 from .engines.registry import ENGINE_NAMES
 
 
+def _seed(value: str) -> int:
+    try:
+        seed = int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"seed must be an integer, got {value!r}") from None
+    if seed < 0:
+        raise argparse.ArgumentTypeError(f"seed must be 0 or greater, got {seed}")
+    return seed
+
+
 def _add_render_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("input", type=Path, help="input notes (.md or .tex)")
     parser.add_argument("-o", "--output", type=Path, help="output PDF (default: INPUT with .pdf)")
     parser.add_argument("--engine", choices=ENGINE_NAMES, default="mathtext",
                         help="formula engine (default: mathtext; 'model' falls back to mathtext)")
-    parser.add_argument("--seed", type=int, default=0,
+    parser.add_argument("--seed", type=_seed, default=0,
                         help="seed of the hand and of all imperfections (same seed = same PDF)")
     parser.add_argument("--grid", action="store_true", help="draw the squared-paper grid faintly")
     parser.add_argument("-v", "--verbose", action="store_true",

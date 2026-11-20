@@ -66,7 +66,28 @@ def test_missing_glyph_falls_back_to_outline(synthetic_bank):
     assert w.coverage.how[ord("&")][0] == "outline"
 
 
-def test_variant_pool_is_fixed_by_style_seed(synthetic_bank):
-    a = GlyphWriter(synthetic_bank, style_seed=3, pool_size=1).pool("a")
-    b = GlyphWriter(synthetic_bank, style_seed=3, pool_size=1).pool("a")
-    assert [s.source for s in a] == [s.source for s in b]
+def _many_variant_bank(n=12):
+    from conftest import _ink_for
+
+    from deepcursive.ink import Ink
+    from deepcursive.symbols import SymbolBank
+
+    base = _ink_for("a", 0)
+    inks = []
+    for i in range(n):
+        lean = -0.2 + 0.5 * i / (n - 1)  # different slants: the style's lean picks among them
+        strokes = [np.stack([s[:, 0] - lean * s[:, 1], s[:, 1] * (1.0 + 0.02 * i)], axis=1) for s in base.strokes]
+        inks.append(Ink(strokes=strokes))
+    return SymbolBank.from_inks({"a": inks}, name="many")
+
+
+def test_variant_pool_is_fixed_by_style_seed():
+    bank = _many_variant_bank()
+
+    def pool(seed):
+        return tuple(s.source for s in GlyphWriter(bank, style_seed=seed, pool_size=3).pool("a"))
+
+    for seed in (0, 3, 11):
+        assert pool(seed) == pool(seed)  # same seed, same hand
+        assert len(pool(seed)) == 3
+    assert len({pool(seed) for seed in range(12)}) > 1  # the seed does choose the variants
