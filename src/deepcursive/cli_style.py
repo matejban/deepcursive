@@ -1,0 +1,106 @@
+"""Subcommands of the personal-style loop: ``template``, ``extract``,
+``build-style`` and ``styles`` (registered by :mod:`deepcursive.cli`)."""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+
+
+def add_commands(sub) -> None:
+    p = sub.add_parser("template", help="write the symbol template to fill in on a reMarkable")
+    p.add_argument("-o", "--output", type=Path, default=Path("template.pdf"), help="template PDF")
+    p.add_argument("--json", type=Path, help="cell description (default: OUTPUT with .json)")
+
+    p = sub.add_parser("extract", help="pen strokes of a reMarkable PDF export as JSON")
+    p.add_argument("input", type=Path, help="reMarkable PDF export")
+    p.add_argument("-o", "--output", type=Path, help="strokes JSON (default: INPUT with .strokes.json)")
+    p.add_argument("--min-width", type=float, default=None,
+                   help="drop thinner strokes (template lines); default 0.8 pt")
+    p.add_argument("--words", action="store_true", help="also group strokes into words by proximity")
+
+    p = sub.add_parser("build-style", help="build a style pack from a filled-in template")
+    p.add_argument("input", type=Path, help="filled-in template, exported from the reMarkable as PDF")
+    p.add_argument("--template", type=Path, required=True, help="template.json written with the template")
+    p.add_argument("--name", required=True, help="name of the style (used as render --style NAME)")
+    p.add_argument("--force", action="store_true", help="replace an existing style of that name")
+    p.add_argument("--keep-suspicious", action="store_true",
+                   help="keep cells with far too many strokes (left out by default)")
+
+    sub.add_parser("styles", help="list installed style packs")
+
+
+def _run_template(args: argparse.Namespace) -> int:
+    from .template import stats, write_template
+
+    tpl = write_template(args.output, args.json)
+    st = stats(tpl)
+    json_path = args.json or args.output.with_suffix(".json")
+    print(f"wrote {args.output} ({st.pages} pages, {st.symbols} symbols + {st.optional_rows} optional rows, "
+          f"{st.cells} cells) and {json_path}", file=sys.stderr)
+    return 0
+
+
+def _run_extract(args: argparse.Namespace) -> int:
+    from .remarkable import DEFAULT_MIN_WIDTH, PdfError, extract_strokes, write_strokes_json
+
+    if not args.input.is_file():
+        print(f"error: {args.input} does not exist", file=sys.stderr)
+        return 2
+    try:
+        pages = extract_strokes(args.input, min_width=args.min_width if args.min_width is not None
+                                else DEFAULT_MIN_WIDTH)
+    except PdfError as exc:
+        print(f"error: {args.input}: {exc}", file=sys.stderr)
+        return 1
+    output = args.output or args.input.with_suffix(".strokes.json")
+    write_strokes_json(output, pages, source=args.input.name, words=args.words)
+    n = sum(len(p.strokes) for p in pages)
+    print(f"wrote {output} ({len(pages)} pages, {n} strokes)", file=sys.stderr)
+    return 0
+
+
+def _run_build_style(args: argparse.Namespace) -> int:
+    from .remarkable import PdfError
+    from .styles import StyleError, build_style
+    from .template import TemplateError
+
+    for path in (args.input, args.template):
+        if not path.is_file():
+            print(f"error: {path} does not exist", file=sys.stderr)
+            return 2
+    try:
+        _, rep = build_style(args.input, args.template, args.name, overwrite=args.force,
+                             keep_suspicious=args.keep_suspicious)
+    except (StyleError, TemplateError, PdfError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    from .symbols import style_dir
+
+    print(rep.summary(), file=sys.stderr)
+    print(f"wrote style '{args.name}' to {style_dir(args.name)}", file=sys.stderr)
+    return 0
+
+
+def _run_styles(args: argparse.Namespace) -> int:
+    from .styles import list_styles
+    from .symbols import find_symbols_dir
+
+    styles = list_styles()
+    names = {s.name for s in styles}
+    for s in styles:
+        print(f"{s.name:<20} {s.kind:<9} {s.symbols:>4} symbols {s.variants:>6} variants  {s.path}")
+    if "generic" not in names and find_symbols_dir() is not None:
+        print(f"{'generic':<20} {'generic':<9} (built from MathWriting on first use)")
+    if not styles and find_symbols_dir() is None:
+        print("no styles installed (and no MathWriting data for the generic style)", file=sys.stderr)
+    return 0
+
+
+COMMANDS = {
+    "template": _run_template,
+    "extract": _run_extract,
+    "build-style": _run_build_style,
+    "styles": _run_styles,
+}

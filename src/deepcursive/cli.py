@@ -6,6 +6,7 @@ import argparse
 import sys
 from pathlib import Path
 
+from . import cli_style
 from .engines.registry import ENGINE_NAMES
 
 
@@ -27,8 +28,11 @@ def _add_render_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--seed", type=_seed, default=0,
                         help="seed of the hand and of all imperfections (same seed = same PDF)")
     parser.add_argument("--grid", action="store_true", help="draw the squared-paper grid faintly")
+    parser.add_argument("--style", default="generic",
+                        help="style pack (default: generic; see 'deepcursive styles'); symbols "
+                             "the pack lacks come from the generic hand")
     parser.add_argument("-v", "--verbose", action="store_true",
-                        help="report pages, glyph coverage and fallbacks on stderr")
+                        help="report pages, glyph coverage, symbol sources and fallbacks on stderr")
     parser.add_argument("--strict", action="store_true",
                         help="exit with code 3 if any content was lost, unknown, written as source text "
                              "or scaled below the readable minimum")
@@ -47,13 +51,28 @@ def _run_render(args: argparse.Namespace) -> int:
         print(f"error: {args.input} does not exist", file=sys.stderr)
         return 2
     output = args.output or args.input.with_suffix(".pdf")
+    writer = None
+    if args.style != "generic":
+        from .styles import StyleError, load_style
+
+        try:
+            writer = load_style(args.style, seed=args.seed,
+                                warn=lambda msg: print(f"warning: {msg}", file=sys.stderr))
+        except StyleError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
     try:
-        result = render_file(args.input, output, engine=args.engine, seed=args.seed, grid=args.grid)
+        result = render_file(args.input, output, engine=args.engine, seed=args.seed, grid=args.grid,
+                             writer=writer)
     except SymbolBankUnavailable as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     if args.verbose:
         report(result)
+        if writer is not None:
+            from .styles import origin_report
+
+            print(origin_report(writer, result.coverage), file=sys.stderr)
     print(f"wrote {output} ({len(result.pages)} page{'s' if len(result.pages) != 1 else ''})", file=sys.stderr)
     if getattr(args, "strict", False) and result.strict_failures:
         print(f"strict: {len(result.strict_failures)} problem(s):", file=sys.stderr)
@@ -75,9 +94,12 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="deepcursive", description="Handwritten notes from markdown/LaTeX.")
     sub = parser.add_subparsers(dest="command", required=True)
     _add_render_args(sub.add_parser("render", help="render notes as a handwritten vector PDF"))
+    cli_style.add_commands(sub)
     args = parser.parse_args(argv)
     if args.command == "render":
         return _run_render(args)
+    if args.command in cli_style.COMMANDS:
+        return cli_style.COMMANDS[args.command](args)
     parser.error(f"unknown command {args.command!r}")
     return 2
 
