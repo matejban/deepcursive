@@ -272,6 +272,8 @@ class InkTransformer(nn.Module):
     # ---- pieces --------------------------------------------------------------
     def encode(self, latex: torch.Tensor, source: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         """Returns ``(memory, mask)``; mask is (B, 1, 1, T), True = real token."""
+        if latex.shape[1] > self.config.max_latex_len:
+            raise ValueError(f"LaTeX input of {latex.shape[1]} tokens exceeds max_latex_len {self.config.max_latex_len}")
         positions = torch.arange(latex.shape[1], device=latex.device)
         x = self.latex_emb(latex) + self.latex_pos(positions) + self.source_emb(source)[:, None, :]
         x = self.drop(x)
@@ -373,8 +375,19 @@ class InkTransformer(nn.Module):
         Returns one token list per row, starting with BOS and ending with EOS
         when the model finished within ``max_len``.
         """
+        if max_len < 2:
+            raise ValueError(f"max_len must be at least 2 (BOS and one token), got {max_len}")
+        if generator is not None and generator.device.type != "cpu":
+            raise ValueError("generator must be a CPU generator: sampling runs on the CPU")
         was_training = self.training
         self.eval()
+        try:
+            return self._generate(latex, source, max_len, temperature, top_p, generator)
+        finally:
+            if was_training:
+                self.train()
+
+    def _generate(self, latex, source, max_len, temperature, top_p, generator) -> list[list[int]]:
         device = latex.device
         batch = latex.shape[0]
         if source is None:
@@ -401,6 +414,7 @@ class InkTransformer(nn.Module):
                 if top_p < 1.0:
                     sorted_probs, order = probs.sort(dim=-1, descending=True)
                     keep = sorted_probs.cumsum(dim=-1) - sorted_probs < top_p
+                    keep[:, 0] = True  # top_p <= 0: greedy among the allowed tokens, never all-zero
                     sorted_probs = sorted_probs * keep
                     probs = torch.zeros_like(probs).scatter(1, order, sorted_probs)
                     probs = probs / probs.sum(dim=-1, keepdim=True)
@@ -411,8 +425,6 @@ class InkTransformer(nn.Module):
             done = done | (choice == EOS)
             if bool(done.all()):
                 break
-        if was_training:
-            self.train()
         out = []
         for row in tokens.tolist():
             if EOS in row:

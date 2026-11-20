@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 from dataclasses import replace
 
+import numpy as np
 import pytest
 import torch
 
@@ -200,9 +201,11 @@ def tiny_preset():
     from .conftest import TINY_PRESET
     from deepcursive.model import net
 
+    registered = "tiny" in net.PRESETS  # the module-scoped ``runs`` fixture may hold it
     net.PRESETS["tiny"] = TINY_PRESET
     yield "tiny"
-    net.PRESETS.pop("tiny", None)
+    if not registered:
+        net.PRESETS.pop("tiny", None)
 
 
 def _fail_on_loss_call(monkeypatch, call: int, action):
@@ -380,3 +383,121 @@ def test_train_warns_about_unknown_preview_tokens(prepared_dir, tmp_path, tiny_p
     train(config, log=messages.append)
     warnings = [m for m in messages if "preview formula" in m]
     assert len(warnings) == 1 and "\\\\lim" in warnings[0]
+
+
+# ---- sampling and checkpoints ------------------------------------------------------------
+def _small_model(prepared_dir, seed=0):
+    from deepcursive.model.data import load_meta
+    from deepcursive.model.net import InkTransformer, ModelConfig
+
+    codec, vocab, _ = load_meta(prepared_dir)
+    torch.manual_seed(seed)
+    config = ModelConfig(ink_vocab=codec.vocab_size, latex_vocab=len(vocab), d_model=32, n_heads=2, enc_layers=1, dec_layers=1)
+    return InkTransformer(config, codec).eval(), codec, vocab
+
+
+def test_sample_formulas_basics(prepared_dir):
+    from deepcursive.model.train import sample_formulas
+
+    model, codec, vocab = _small_model(prepared_dir)
+    labels = ["x^{2}", "\\frac{1}{2}", "a"]
+    inks = sample_formulas(model, codec, vocab, labels, seed=3, max_len=80)
+    assert len(inks) == len(labels)
+    for strokes in inks:
+        assert len(strokes) >= 1
+        assert all(s.ndim == 2 and s.shape[1] == 2 and len(s) >= 1 and np.isfinite(s).all() for s in strokes)
+    again = sample_formulas(model, codec, vocab, labels, seed=3, max_len=80)
+    assert all(len(a) == len(b) and all(np.array_equal(x, y) for x, y in zip(a, b)) for a, b in zip(inks, again))
+    assert sample_formulas(model, codec, vocab, [], seed=3) == []
+    assert not model.training
+
+
+def test_checkpoint_round_trip_reproduces_outputs(prepared_dir, tmp_path):
+    """The payload train() writes, loaded by load_checkpoint_model, gives the same logits and samples."""
+    from dataclasses import asdict
+
+    from deepcursive.model.data import TokenSet, collate
+    from deepcursive.model.train import sample_formulas
+
+    model, codec, vocab = _small_model(prepared_dir, seed=4)
+    with torch.no_grad():  # move away from the init so a fresh model would differ
+        for p in model.parameters():
+            p.add_(0.01 * torch.randn_like(p))
+    payload = {
+        "model": model.state_dict(),
+        "model_config": model.config.to_dict(),
+        "codec": codec.to_config(),
+        "latex_vocab": vocab.tokens,
+        "train_config": asdict(tiny_config(prepared_dir, tmp_path, "s")),
+        "state": {"step": 7},
+    }
+    torch.save(payload, tmp_path / "best.pt")
+    loaded, loaded_codec, loaded_vocab, checkpoint = load_checkpoint_model(tmp_path / "best.pt")
+    assert checkpoint["state"]["step"] == 7 and loaded_vocab.tokens == vocab.tokens
+    valid = TokenSet.load(prepared_dir, ("valid",))
+    batch = {k: torch.from_numpy(v) for k, v in collate([valid.get(i) for i in range(len(valid))]).items()}
+    with torch.no_grad():
+        torch.testing.assert_close(
+            loaded(batch["latex"], batch["source"], batch["ink"]), model(batch["latex"], batch["source"], batch["ink"]), atol=0, rtol=0
+        )
+    labels = ["x^{2}", "a+b"]
+    a = sample_formulas(model, codec, vocab, labels, seed=1, max_len=60)
+    b = sample_formulas(loaded, loaded_codec, loaded_vocab, labels, seed=1, max_len=60)
+    assert all(len(x) == len(y) and all(np.array_equal(s, t) for s, t in zip(x, y)) for x, y in zip(a, b))
+
+
+def test_validation_loss_leaves_an_eval_model_in_eval_mode(prepared_dir):
+    import contextlib
+
+    from deepcursive.model.data import TokenSet
+    from deepcursive.model.train import validation_loss
+
+    model, _, _ = _small_model(prepared_dir)
+    valid = TokenSet.load(prepared_dir, ("valid",))
+    validation_loss(model, valid, np.arange(len(valid)), "cpu", contextlib.nullcontext, max_tokens=50)
+    assert not model.training
+
+
+# ---- resume edge cases ---------------------------------------------------------------------
+def test_resume_exactly_at_an_epoch_boundary_matches_the_uninterrupted_run(runs, prepared_dir, tmp_path):
+    from deepcursive.model.data import BatchSampler, TokenSet
+
+    config = tiny_config(prepared_dir, tmp_path, "tiny")
+    data = TokenSet.load(prepared_dir, ("train", "symbols", "synthetic"), augmented=True)
+    sampler = BatchSampler(
+        data, max_tokens=config.max_tokens, max_batch=config.max_batch, seed=config.seed,
+        synthetic_fraction=config.synthetic_fraction, max_attention=config.max_attention, augmented=True,
+    )
+    epoch_steps = len(sampler.epoch_batches(0))
+    assert 0 < epoch_steps < N_STEPS
+    first = train(replace(config, stop_after_steps=epoch_steps), log=lambda *_: None)
+    stored = final_weights(tmp_path)["state"]
+    assert first["step"] == epoch_steps
+    assert (stored["epoch"], stored["batch_in_epoch"]) in {(0, epoch_steps), (1, 0)}
+    assert train(config, log=lambda *_: None)["stop_reason"] == "finished"
+    weights_a, weights_b = final_weights(runs["a_dir"])["model"], final_weights(tmp_path)["model"]
+    for name in weights_a:
+        assert torch.allclose(weights_a[name], weights_b[name], atol=1e-6), name
+
+
+def test_resume_drops_metrics_rows_written_after_the_checkpoint(prepared_dir, tmp_path, tiny_preset):
+    config = tiny_config(prepared_dir, tmp_path, tiny_preset, stop_after_steps=24, snapshot_every=0)
+    train(config, log=lambda *_: None)
+    # a crash between the evaluation at step 40 and the save of last.pt leaves a row behind
+    progress.append_metrics(tmp_path, {"step": 40, "val_loss": 9.9})
+    train(replace(config, stop_after_steps=None), log=lambda *_: None)
+    steps = [r["step"] for r in progress.read_metrics(tmp_path)]
+    assert steps == [20, 40, N_STEPS]
+    assert all(r["val_loss"] != 9.9 for r in progress.read_metrics(tmp_path))
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [{"use_synthetic": False}, {"augment": False}, {"neighbor_smoothing": 0.0, "input_noise": 0.0}],
+)
+def test_training_variants_run_and_resume(prepared_dir, tmp_path, tiny_preset, overrides):
+    config = tiny_config(prepared_dir, tmp_path, tiny_preset, total_steps=12, eval_every=6, snapshot_every=0, **overrides)
+    assert train(replace(config, stop_after_steps=5), log=lambda *_: None)["step"] == 5
+    summary = train(config, log=lambda *_: None)
+    assert summary["stop_reason"] == "finished" and summary["step"] == 12
+    assert np.isfinite(summary["best_val_loss"])

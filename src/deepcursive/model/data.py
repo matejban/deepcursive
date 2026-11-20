@@ -196,6 +196,8 @@ def prepare_all(
             aug_flat, aug_offsets = _pack([t for i in keep for t in tokens[i][1:]], np.int16)
             np.savez(out_dir / f"{split}_aug.npz", ink=aug_flat, ink_offsets=aug_offsets, k=augment.k)
             counts[split]["augmented_ink_tokens"] = int(len(aug_flat))
+        elif split in AUGMENTED_SPLITS:
+            (out_dir / f"{split}_aug.npz").unlink(missing_ok=True)  # stale variants of an earlier run
         print(f"  {split}: kept {len(keep)}/{len(ids)}, {len(ink_flat) / 1e6:.1f}M ink tokens", flush=True)
 
     meta = {

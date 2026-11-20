@@ -1,5 +1,7 @@
 """InkTransformer: KV-cache decoding matches teacher forcing; grammar of sampled tokens."""
 
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 import torch
@@ -278,3 +280,114 @@ def test_input_noise_changes_step_inputs_only_and_keeps_targets():
         expected = torch.nn.functional.cross_entropy(logits.reshape(-1, logits.shape[-1]), ink[:, 1:].reshape(-1), ignore_index=PAD)
     torch.testing.assert_close(noisy_loss, expected)
     assert not torch.equal(expected_inputs, ink[:, :-1])
+
+
+# ---- causality, padding and edge cases ---------------------------------------------
+def padded(rows: list[list[int]], width: int | None = None) -> torch.Tensor:
+    width = width or max(map(len, rows))
+    out = torch.zeros(len(rows), width, dtype=torch.long)
+    for i, row in enumerate(rows):
+        out[i, : len(row)] = torch.tensor(row)
+    return out
+
+
+@pytest.mark.parametrize("cut", [1, 3, 6, 10])
+def test_future_ink_tokens_never_change_earlier_logits(cut):
+    """Output i sees inputs 0..i only, including the pen position (a cumulative
+    sum of the input deltas): changing tokens from ``cut`` on must not move
+    any logit before ``cut``."""
+    model = tiny_model(seed=4)
+    rng = np.random.default_rng(cut)
+    rows = [valid_ink_sequence(rng, 4), valid_ink_sequence(rng, 4)]
+    ink = padded(rows)
+    assert ink.shape[1] > cut + 1
+    mutated = ink.clone()
+    future = mutated[:, cut:]
+    real = future != PAD
+    # other tokens of the same kind keep the sequence grammatical and move the pen
+    shifted = torch.where(torch.from_numpy(KINDS)[future] == 1, CODEC.step_offset + (future - CODEC.step_offset + 7) % CODEC.n_step, future)
+    shifted = torch.where(torch.from_numpy(KINDS)[future] >= 2, future + 1 - 2 * (future % 2), shifted)
+    mutated[:, cut:] = torch.where(real, shifted, future)
+    assert not torch.equal(mutated, ink)
+    latex, source = latex_batch(), torch.tensor([0, 1])
+    with torch.no_grad():
+        a, b = model(latex, source, ink), model(latex, source, mutated)
+    torch.testing.assert_close(a[:, :cut], b[:, :cut], atol=0, rtol=0)
+    assert not torch.allclose(a[:, cut], b[:, cut])  # the first changed input does matter
+
+
+def test_padding_does_not_change_real_logits_loss_or_greedy_samples():
+    model = tiny_model(seed=5)
+    rng = np.random.default_rng(1)
+    rows = [valid_ink_sequence(rng, 2), valid_ink_sequence(rng, 3)]
+    latex, source = latex_batch(), torch.tensor([0, 1])
+    with torch.no_grad():
+        tight = model(latex, source, padded(rows))
+        wide_latex = torch.cat([latex, torch.zeros(2, 5, dtype=torch.long)], dim=1)
+        wide = model(wide_latex, source, padded(rows, width=padded(rows).shape[1] + 7))
+        for i, row in enumerate(rows):  # each row alone, without the other row's padding
+            alone = model(latex[i : i + 1, : int((latex[i] != 0).sum())], source[i : i + 1], padded([row]))
+            torch.testing.assert_close(alone[0, : len(row) - 1], tight[i, : len(row) - 1], atol=1e-5, rtol=0)
+        loss_tight = model.loss(latex, source, padded(rows))
+        loss_wide = model.loss(wide_latex, source, padded(rows, width=padded(rows).shape[1] + 7))
+    torch.testing.assert_close(wide[:, : tight.shape[1]], tight, atol=1e-5, rtol=0)
+    torch.testing.assert_close(loss_wide, loss_tight, atol=1e-6, rtol=0)
+    batch = model.generate(latex, source, max_len=40, temperature=0)
+    singles = [model.generate(latex[i : i + 1, : int((latex[i] != 0).sum())], source[i : i + 1], max_len=40, temperature=0)[0] for i in range(2)]
+    assert batch == singles
+
+
+def test_padding_rows_stay_zero_after_an_adamw_step():
+    model = tiny_model(seed=6).train()
+    decay = [p for p in model.parameters() if p.dim() >= 2]
+    no_decay = [p for p in model.parameters() if p.dim() < 2]
+    optimizer = torch.optim.AdamW([{"params": decay, "weight_decay": 0.05}, {"params": no_decay, "weight_decay": 0.0}], lr=1e-2)
+    rng = np.random.default_rng(2)
+    ink = padded([valid_ink_sequence(rng, 2), valid_ink_sequence(rng, 4)])
+    for _ in range(3):
+        optimizer.zero_grad()
+        model.loss(latex_batch(), torch.tensor([0, 1]), ink, smoothing=0.1, input_noise=0.3).backward()
+        optimizer.step()
+    assert torch.count_nonzero(model.latex_emb.weight[0]) == 0
+    assert torch.count_nonzero(model.ink_emb.weight[PAD]) == 0
+    assert torch.count_nonzero(model.ink_emb.weight[BOS]) > 0
+
+
+def test_generate_rows_that_finish_early_are_cut_at_eos():
+    model = tiny_model(seed=7)
+    rows = model.generate(latex_batch(), max_len=60, temperature=1.0, generator=torch.Generator().manual_seed(3))
+    for row in rows:
+        check_grammar(row)
+        assert EOS not in row[:-1]
+        assert row[-1] == EOS or len(row) == 60
+
+
+@pytest.mark.parametrize("top_p", [0.0, -1.0, 1e-9])
+def test_top_p_at_or_below_zero_samples_the_most_likely_token(top_p):
+    model = tiny_model(seed=8)
+    greedy = model.generate(latex_batch(), max_len=50, temperature=0)
+    sampled = model.generate(latex_batch(), max_len=50, temperature=0.7, top_p=top_p, generator=torch.Generator().manual_seed(0))
+    assert sampled == greedy
+
+
+def test_generate_edge_cases_raise_clear_errors():
+    model = tiny_model().train()
+    for max_len in (0, 1):
+        with pytest.raises(ValueError, match="max_len"):
+            model.generate(latex_batch(), max_len=max_len)
+    long_latex = torch.full((1, model.config.max_latex_len + 1), 5)
+    with pytest.raises(ValueError, match="max_latex_len"):
+        model.generate(long_latex, max_len=10)
+    assert model.training  # restored even though generate raised
+    with pytest.raises(ValueError, match="CPU generator"):
+        accelerator = SimpleNamespace(device=torch.device("cuda"))  # stands in for a CUDA/MPS generator
+        model.generate(latex_batch(), max_len=10, generator=accelerator)
+
+
+def test_generate_with_synthetic_source():
+    model = tiny_model(seed=9)
+    human = model.generate(latex_batch(), torch.tensor([0, 0]), max_len=40, temperature=0)
+    synthetic = model.generate(latex_batch(), torch.tensor([1, 1]), max_len=40, temperature=0)
+    for row in synthetic:
+        check_grammar(row)
+    assert human != synthetic

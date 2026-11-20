@@ -49,7 +49,7 @@ def main() -> None:
     p.add_argument("--seed", type=int, default=0)
     args = p.parse_args()
 
-    prepared = args.prepared or data_dir() / "prepared" / "v1"
+    prepared = args.prepared or data_dir() / "prepared" / "v2"
     codec, vocab, _ = load_meta(prepared)
     splits = ("train", "symbols") if args.no_synthetic else ("train", "symbols", "synthetic")
     data = TokenSet.load(prepared, splits)

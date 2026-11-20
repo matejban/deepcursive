@@ -299,3 +299,12 @@ def test_max_attention_none_is_unchanged_and_pure():
             np.testing.assert_array_equal(x, y)
         for x, y in zip(c.epoch_batches(epoch), d.epoch_batches(epoch), strict=True):
             np.testing.assert_array_equal(x, y)
+
+
+def test_prepare_without_augment_removes_stale_variants(fake_mathwriting, tmp_path):
+    from deepcursive.model.data import prepare_all
+
+    prepare_all(tmp_path, root=fake_mathwriting, max_ink_tokens=400)
+    assert (tmp_path / "train_aug.npz").exists()
+    prepare_all(tmp_path, root=fake_mathwriting, max_ink_tokens=400, augment=None)
+    assert not (tmp_path / "train_aug.npz").exists()

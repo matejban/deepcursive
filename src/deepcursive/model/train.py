@@ -191,6 +191,8 @@ def sample_formulas(
     max_len: int = 1024,
 ) -> list[list[np.ndarray]]:
     """Generate ink (model units) for each LaTeX label, human style."""
+    if not labels:
+        return []
     device = next(model.parameters()).device
     rows = [vocab.encode(label) for label in labels]
     width = max(len(row) for row in rows)
@@ -211,7 +213,15 @@ def validation_loss(
     """Plain teacher-forced cross-entropy (no smoothing, no input noise), so
     numbers stay comparable across runs: ``all`` target tokens, and separately
     ``step`` and ``jump`` (x and y) targets."""
+    was_training = model.training
     model.eval()
+    try:
+        return _validation_loss(model, data, indices, device, autocast, max_tokens)
+    finally:
+        model.train(was_training)
+
+
+def _validation_loss(model, data, indices, device, autocast, max_tokens) -> dict[str, float]:
     order = indices[np.argsort(data.ink_lengths()[indices], kind="stable")]
     sums = {"all": 0.0, "step": 0.0, "jump": 0.0}
     counts = {"all": 0, "step": 0, "jump": 0}
@@ -231,7 +241,6 @@ def validation_loss(
             sums[name] += float(nll[select].sum())
             counts[name] += int(select.sum())
         start = end
-    model.train()
     return {name: sums[name] / max(counts[name], 1) for name in sums}
 
 
@@ -314,6 +323,9 @@ def train(config: TrainConfig, log=print) -> dict:
         if checkpoint.get("rng_state") is not None:  # dropout continues identically
             _set_rng_state(checkpoint["rng_state"], device)
         losses = list(checkpoint.get("recent_losses", []))
+        # Evaluations after this checkpoint (a crash before the next save) are
+        # redone on the way: drop their rows so no step appears twice.
+        progress.truncate_metrics(run_dir, state["step"])
         if state["step"] >= config.total_steps:
             log(f"run already finished at step {state['step']}; nothing to do")
             return {"stop_reason": "already finished", **state}
