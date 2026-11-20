@@ -10,9 +10,9 @@ marks) or drawn with hairlines far thinner than the 1.27 pt pen, so the
 strokes extracted from the filled-in export are only the user's handwriting.
 
 Registration: filled squares in the four page corners, one small square at
-the left end of every row (on its baseline), and a strip of 16 bit squares
-at the bottom that encodes the page number (6 bits) and the template id
-(10 bits). ``build-style`` uses them to undo any scaling or offset the
+the left end of every row (on its baseline), and a strip of 21 bit squares
+at the bottom that encodes the page number (6 bits), the template id
+(10 bits) and a 5-bit check (:func:`decode_page_code`). ``build-style`` uses them to undo any scaling or offset the
 tablet applied, to recognise pages even when some are missing or reordered,
 and to refuse a filled template that does not belong to the JSON it is given.
 
@@ -36,7 +36,59 @@ from pathlib import Path
 from .glyphs import FONT_DIR, glyph_metrics, glyph_outline
 
 TEMPLATE_FORMAT = "deepcursive-template"
-TEMPLATE_VERSION = 1
+TEMPLATE_VERSION = 2
+
+# Page code at the bottom of every page: page number, template id bits and a
+# CRC-5 (x^5 + x^2 + 1; Hamming distance 3 for up to 26 data bits, so any one
+# missing or extra mark is detected and can be repaired). The check is XORed
+# with a constant chosen so that every code has at least two marks: an empty
+# strip (e.g. read upside down) is neither valid nor one repair from valid.
+PAGE_BITS = 6
+ID_BITS = 10
+CHECK_BITS = 5
+CODE_BITS = PAGE_BITS + ID_BITS + CHECK_BITS
+_CRC5_POLY = 0b100101
+_CHECK_XOR = 0b10110
+
+
+def _crc5(data: int, nbits: int = PAGE_BITS + ID_BITS) -> int:
+    reg = 0
+    for i in range(nbits):  # least significant bit first
+        reg = (reg << 1) | ((data >> i) & 1)
+        if reg & 0b100000:
+            reg ^= _CRC5_POLY
+    for _ in range(CHECK_BITS):
+        reg <<= 1
+        if reg & 0b100000:
+            reg ^= _CRC5_POLY
+    return reg & 0b11111
+
+
+def encode_page_code(page: int, id_bits: int) -> int:
+    data = (page & ((1 << PAGE_BITS) - 1)) | ((id_bits & ((1 << ID_BITS) - 1)) << PAGE_BITS)
+    return data | ((_crc5(data) ^ _CHECK_XOR) << (PAGE_BITS + ID_BITS))
+
+
+def _code_ok(value: int) -> bool:
+    data = value & ((1 << (PAGE_BITS + ID_BITS)) - 1)
+    return value >> (PAGE_BITS + ID_BITS) == _crc5(data) ^ _CHECK_XOR
+
+
+def decode_page_code(value: int) -> tuple[int, int, int] | None:
+    """``(page, id_bits, repaired_bit)`` of a code read off a page.
+
+    ``repaired_bit`` is -1 if the code was intact, else the one bit that was
+    missing or extra. ``None`` if the code cannot be read (two or more errors,
+    another template version, or no code at all).
+    """
+    value &= (1 << CODE_BITS) - 1
+    fixes = [-1] if _code_ok(value) else [b for b in range(CODE_BITS) if _code_ok(value ^ (1 << b))]
+    if len(fixes) != 1:
+        return None
+    if fixes[0] >= 0:
+        value ^= 1 << fixes[0]
+    data = value & ((1 << (PAGE_BITS + ID_BITS)) - 1)
+    return data & ((1 << PAGE_BITS) - 1), data >> PAGE_BITS, fixes[0]
 
 SERIF = str(FONT_DIR / "DejaVuSerif.ttf")
 SANS = str(FONT_DIR / "DejaVuSans.ttf")
@@ -235,7 +287,7 @@ class Geometry:
     corner_inset: float = 6.0
     row_mark: float = 3.0
     row_mark_left: float = 10.0
-    code_bits: int = 16
+    code_bits: int = CODE_BITS
     code_left: float = 60.0
     code_pitch: float = 10.0
     code_mark: float = 3.0
@@ -312,8 +364,8 @@ class Template:
         return int(self.id[:8], 16) & 0x3FF
 
     def page_code(self, page: int) -> list[int]:
-        """Bits of the bottom strip: 6 bits of page number, 10 of template id."""
-        value = (page & 0x3F) | (self.id_bits << 6)
+        """Bits of the bottom strip: page number, template id bits, check."""
+        value = encode_page_code(page, self.id_bits)
         return [(value >> i) & 1 for i in range(self.geometry.code_bits)]
 
     def cells_on(self, page: int) -> list[Cell]:

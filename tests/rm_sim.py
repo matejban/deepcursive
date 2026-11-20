@@ -229,6 +229,9 @@ def export_pdf(
     pen: str = "nested",
     background: bool = False,
     drop_corner: int | None = None,
+    rotate: int = 0,
+    page_rotate: int = 0,
+    drop_bits: tuple[int, ...] = (),
 ) -> bytes:
     """reMarkable-like export of the filled template.
 
@@ -245,7 +248,13 @@ def export_pdf(
 
     ``background`` paints a white page-sized ``re f`` (in pixels) under everything (an
     opaque page background, as many exporters write). ``drop_corner`` (0..3:
-    TL, TR, BL, BR) leaves that corner mark out, like a cropped export.
+    TL, TR, BL, BR) leaves that corner mark out, like a cropped export;
+    ``drop_bits`` leaves out those bits of the page code (if printed).
+
+    ``rotate`` (0, 90, 180, 270) turns the whole page content counter-
+    clockwise in user space (the MediaBox becomes landscape for 90/270);
+    ``page_rotate`` is the page's ``/Rotate`` (clockwise when displayed). The
+    template looks upright when both are equal.
     """
     rng = np.random.default_rng(seed + 1)
     W, H = 445.0, 594.0
@@ -255,6 +264,16 @@ def export_pdf(
         # Background flattened: drop every filled path (labels and marks).
         streams = [re.sub(rb"[^\n]* f\n", b"", s) for s in streams]
 
+    if drop_bits:
+        out_streams = []
+        for page, st in enumerate(streams):
+            for m in tpl.marks_on(page, "bit"):
+                if m.index in drop_bits:
+                    line = f"{_g(m.x0)} {_g(H - m.y1)} {_g(m.x1 - m.x0)} {_g(m.y1 - m.y0)} re f\n".encode()
+                    assert line in st, line
+                    st = st.replace(line, b"", 1)
+            out_streams.append(st)
+        streams = out_streams
     if drop_corner is not None:
         out_streams = []
         for page, st in enumerate(streams):
@@ -338,6 +357,14 @@ def export_pdf(
         s2 = zlib.compress(("\n".join(ink) + "\n").encode("ascii"))
         len_id = new(b"%d" % len(s2))
         s2_id = new(b"<< /Length %d 0 R /Filter /FlateDecode >>\nstream\n" % len_id + s2 + b"\nendstream")
+        rot_cm = {0: None, 90: (0, 1, -1, 0, H, 0), 180: (-1, 0, 0, -1, W, H), 270: (0, -1, 1, 0, 0, W)}[rotate]
+        if rot_cm is not None:
+            pre = new(b"<< /Length %d >>\nstream\n" % 0 + b"\nendstream")
+            body = ("q " + " ".join(f"{v:g}" for v in rot_cm) + " cm\n").encode("ascii")
+            objects[pre] = b"<< /Length %d >>\nstream\n" % len(body) + body + b"\nendstream"
+            post = new(b"<< /Length 2 >>\nstream\nQ\n\nendstream")
+            s1_id = (pre, s1_id)
+            s2_id = (s2_id, post)
         page_ids.append((page, s1_id, s2_id, form_id))
     if reverse:
         page_ids.reverse()
@@ -351,8 +378,11 @@ def export_pdf(
         next_id[0] += 1
         kids = []
         for page, s1_id, s2_id, form_id in grp:
-            pid = new(f"<< /Type /Page /Parent {node_id} 0 R /Contents [{s1_id} 0 R {s2_id} 0 R] "
-                      f"/Resources << /XObject << /Tpl {form_id} 0 R >> >> >>".encode("ascii"))
+            refs = [r for part in (s1_id, s2_id) for r in (part if isinstance(part, tuple) else (part,))]
+            extra = " /MediaBox [0 0 594 445]" if rotate in (90, 270) else ""
+            extra += f" /Rotate {page_rotate}" if page_rotate else ""
+            pid = new(f"<< /Type /Page /Parent {node_id} 0 R /Contents [{' '.join(f'{r} 0 R' for r in refs)}]"
+                      f"{extra} /Resources << /XObject << /Tpl {form_id} 0 R >> >> >>".encode("ascii"))
             kids.append(pid)
         objects[node_id] = (f"<< /Type /Pages /Parent {root_id} 0 R /MediaBox [0 0 445 594] "
                             f"/Kids [{' '.join(f'{k} 0 R' for k in kids)}] /Count {len(kids)} >>").encode("ascii")

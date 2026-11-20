@@ -42,7 +42,7 @@ from .symbols import (
     shape_descriptor,
     style_dir,
 )
-from .template import Cell, Template, TemplateError, load_template
+from .template import TEMPLATE_VERSION, Cell, Template, TemplateError, decode_page_code, load_template
 
 GENERIC = "generic"
 RESERVED = frozenset({"generic", "generic-excerpt"})
@@ -164,6 +164,7 @@ class PageRegistration:
     registered: bool  # False: no marks, page order and identity assumed
     residual: float = 0.0  # RMS error of the mark fit (pt)
     rotation: int = 0  # how the template is turned on the export page (degrees, clockwise)
+    repaired_bit: int = -1  # a missing/extra page-code mark that the check repaired
 
 
 def _read_code(A: Affine, squares: Sequence[_Square], tpl: Template):
@@ -196,9 +197,14 @@ def _read_code(A: Affine, squares: Sequence[_Square], tpl: Template):
 def register_page(page: PdfPage, tpl: Template) -> PageRegistration | None:
     """Locate the template page in an export page from its marks.
 
+    The template may be turned by any multiple of 90 degrees on the export
+    page (content rotated with or without a matching ``/Rotate``): every
+    rotation whose corner map is a similarity is tried and the one whose page
+    code decodes (with its check) is used.
+
     Returns ``None`` if the page has no registration marks (fewer than three
     corner marks). Raises :class:`TemplateError` if the marks say the page
-    belongs to another template.
+    belongs to another template, or if the page code cannot be read.
     """
     W, H = page.width, page.height
     squares = _squares(page.fills, W, H)
@@ -206,7 +212,8 @@ def register_page(page: PdfPage, tpl: Template) -> PageRegistration | None:
     if len(corners) < 3:
         return None
     tcorner = {m.index: m.center for m in tpl.marks_on(0, "corner")}  # same on every page
-    for rot in (0,):
+    found = []  # (rotation, A, corner pairs, decoded, code matches, present)
+    for rot in range(4):
         src, dst = [], []
         for k in range(4):
             q = (k + rot) % 4
@@ -220,29 +227,48 @@ def register_page(page: PdfPage, tpl: Template) -> PageRegistration | None:
         if float(np.abs(fit).max()) > 0.02 * max(W, H):
             continue  # four squares that are not the corners of the template
         value, matched, present = _read_code(A, squares, tpl)
-        page_no = value & 0x3F
-        id_bits = value >> 6
-        if id_bits != tpl.id_bits:
+        found.append((rot, A, (src, dst), decode_page_code(value), matched, present))
+    if not found:
+        return None
+    good = [f for f in found if f[3] is not None and f[3][1] == tpl.id_bits]
+    if not good:
+        other = [f[3] for f in found if f[3] is not None]
+        if other:
             raise TemplateError(
-                f"page {page.index + 1} of the filled PDF was printed from another template "
-                f"(its marks encode template bits {id_bits:#05x}, {tpl.id} has {tpl.id_bits:#05x}); "
-                "use the template.json that was generated together with the filled-in PDF"
+                f"page {page.index + 1} of the filled PDF was printed from another template or an older "
+                f"template version (its marks encode template bits {other[0][1]:#05x}, {tpl.id} has "
+                f"{tpl.id_bits:#05x}); use the template.json that was generated together with the "
+                "filled-in PDF, or print a new template with 'deepcursive template'"
             )
-        if page_no >= tpl.num_pages:
-            raise TemplateError(f"page {page.index + 1} of the filled PDF claims to be template page "
-                                f"{page_no + 1}, but the template has {tpl.num_pages} pages")
-        matched_src = list(src) + [a for a, _ in matched]
-        matched_dst = list(dst) + [b for _, b in matched]
-        for m in tpl.marks_on(page_no, "row"):
-            s = present(m.center, m.x1 - m.x0)
-            if s is not None:
-                matched_src.append(m.center)
-                matched_dst.append((s.cx, s.cy))
-        A = fit_affine(np.array(matched_src), np.array(matched_dst))
-        resid = apply_affine(A, np.array(matched_src)) - np.array(matched_dst)
-        rms = float(np.sqrt((resid**2).sum(axis=1).mean()))
-        return PageRegistration(page.index, page_no, invert_affine(A), len(matched_src), True, rms, 90 * rot)
-    return None
+        raise TemplateError(
+            f"the page code of page {page.index + 1} of the filled PDF cannot be read: the page was "
+            f"printed from an older template version (this DeepCursive reads version {TEMPLATE_VERSION}) "
+            "or several of its code marks are missing; print a new template with 'deepcursive template' "
+            "and fill that in"
+        )
+    # Intact codes before repaired ones (an upside-down page reads no code).
+    rot, A, (src, dst), (page_no, _, repaired), matched, present = min(good, key=lambda f: f[3][2] >= 0)
+    if page_no >= tpl.num_pages:
+        raise TemplateError(f"page {page.index + 1} of the filled PDF claims to be template page "
+                            f"{page_no + 1}, but the template has {tpl.num_pages} pages")
+    matched_src = list(src) + [a for a, _ in matched]
+    matched_dst = list(dst) + [b for _, b in matched]
+    if repaired >= 0:  # an extra square at a code position is not a mark
+        g = tpl.geometry
+        xr = g.code_left + repaired * g.code_pitch + 0.5 * g.code_mark
+        keep = [i for i, p in enumerate(matched_src) if i < len(src) or abs(p[0] - xr) > 1e-6]
+        matched_src = [matched_src[i] for i in keep]
+        matched_dst = [matched_dst[i] for i in keep]
+    for m in tpl.marks_on(page_no, "row"):
+        s = present(m.center, m.x1 - m.x0)
+        if s is not None:
+            matched_src.append(m.center)
+            matched_dst.append((s.cx, s.cy))
+    A = fit_affine(np.array(matched_src), np.array(matched_dst))
+    resid = apply_affine(A, np.array(matched_src)) - np.array(matched_dst)
+    rms = float(np.sqrt((resid**2).sum(axis=1).mean()))
+    return PageRegistration(page.index, page_no, invert_affine(A), len(matched_src), True, rms,
+                            90 * rot, repaired)
 
 
 # ==========================================================================
@@ -455,6 +481,10 @@ def build_style(
         if len(pages) > tpl.num_pages:
             warnings.append(f"the PDF has {len(pages)} pages, the template {tpl.num_pages}; extra pages ignored")
         warnings.append("no registration marks found: pages assumed to be the template pages in order")
+    for reg in regs:
+        if reg.repaired_bit >= 0:
+            warnings.append(f"page {reg.export_page + 1}: one mark of the page code was missing or extra "
+                            f"(bit {reg.repaired_bit}); repaired by the check bits")
     seen: dict[int, PageRegistration] = {}
     for reg in regs:
         if reg.template_page in seen:

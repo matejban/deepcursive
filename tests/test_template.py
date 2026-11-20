@@ -181,3 +181,22 @@ def test_frequency_table_matches_the_dataset():
     spec.loader.exec_module(mod)
     counts = mod.count_symbols("valid")
     assert {k: counts.get(k, 0) for k in MATHWRITING_VALID_COUNTS} == MATHWRITING_VALID_COUNTS
+
+
+def test_page_code_check_bits():
+    from deepcursive.template import CODE_BITS, decode_page_code, encode_page_code
+
+    words = [encode_page_code(p, i) for p in range(64) for i in range(1024)]
+    assert len(set(words)) == len(words)
+    # Minimum distance 3 (linear code shifted by a constant): every one
+    # missing or extra mark is repaired to the right page, never to another.
+    base = encode_page_code(0, 0)
+    assert min(bin(w ^ base).count("1") for w in words if w != base) >= 3
+    for p, i in ((0, 0), (5, 0x2A5), (63, 0x3FF), (1, 0x155)):
+        w = encode_page_code(p, i)
+        assert decode_page_code(w) == (p, i, -1)
+        for b in range(CODE_BITS):
+            assert decode_page_code(w ^ (1 << b)) == (p, i, b)
+    # No marks at all (e.g. the strip read upside down) is not a code.
+    assert decode_page_code(0) is None
+    assert min(bin(w).count("1") for w in words) >= 2

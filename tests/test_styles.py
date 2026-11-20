@@ -387,3 +387,61 @@ def test_a_missing_corner_mark_is_not_replaced_by_a_smaller_mark(small, tmp_path
         assert reg is not None and reg.residual < 0.01, reg
     bank, rep = build_style(export, tpl, "x", out_dir=tmp_path / "x")
     _assert_recovered(bank, filled)
+
+
+@pytest.mark.parametrize("rotate,page_rotate", [
+    (90, 0), (180, 0), (270, 0),  # content turned, no /Rotate: the page shows it turned
+    (90, 90), (180, 180), (270, 270),  # /Rotate undoes it: upright
+    (0, 90), (0, 270),  # upright content, the page turned by /Rotate
+])
+def test_rotated_content_with_and_without_rotate(small, tmp_path, rotate, page_rotate):
+    tpl, pdf, person = small
+    filled = rm_sim.fill_template(tpl, person, seed=15, empty=0.0)
+    export = rm_sim.export_pdf(tpl, pdf, filled, rotate=rotate, page_rotate=page_rotate,
+                               display=(0.96, 5.0, 7.0))
+    pages = read_pdf(export)
+    for page in pages:
+        reg = styles.register_page(page, tpl)
+        assert reg is not None, (rotate, page_rotate)
+        assert reg.rotation == (page_rotate - rotate) % 360
+        assert reg.residual < 0.01
+    bank, rep = build_style(export, tpl, "x", out_dir=tmp_path / "x")
+    assert rep.unregistered_pages == [] and rep.stray_strokes == []
+    _assert_recovered(bank, filled)
+
+
+def test_page_code_detects_and_repairs_a_missing_bit(small, tmp_path):
+    """One missing code mark must not move the page to another template page."""
+    tpl, pdf, person = small
+    filled = rm_sim.fill_template(tpl, person, seed=16, empty=0.0)
+    on = {m.index for m in tpl.marks_on(1, "bit")} & {m.index for m in tpl.marks_on(0, "bit")}
+    page_bit = min(i for i in range(6) if tpl.page_code(1)[i])  # page 2 has bit 0 set
+    for drop in (page_bit, max(on)):
+        export = rm_sim.export_pdf(tpl, pdf, filled, drop_bits=(drop,))
+        regs = [styles.register_page(p, tpl) for p in read_pdf(export)]
+        assert [r.template_page for r in regs] == [0, 1], drop
+        bank, rep = build_style(export, tpl, "x", out_dir=tmp_path / f"x{drop}")
+        _assert_recovered(bank, filled)
+        assert any("code" in w and "repaired" in w for w in rep.warnings), rep.warnings
+
+
+def test_filled_template_of_an_older_version_is_refused(small, tmp_path):
+    """A page printed from a version 1 template (16-bit code without check)."""
+    import dataclasses
+
+    from deepcursive.template import Mark
+
+    tpl, _, person = small
+    g = tpl.geometry
+    marks = [m for m in tpl.marks if m.kind != "bit"]
+    for page in range(tpl.num_pages):
+        value = (page & 0x3F) | (tpl.id_bits << 6)  # the version 1 page code
+        for bit in range(16):
+            if value >> bit & 1:
+                x = g.code_left + bit * g.code_pitch
+                marks.append(Mark(page, "bit", x, g.code_top, x + g.code_mark, g.code_top + g.code_mark, bit))
+    old = dataclasses.replace(tpl, marks=marks, version=1)
+    filled = rm_sim.fill_template(tpl, person, seed=17, empty=0.0)
+    export = rm_sim.export_pdf(old, template_pdf(old), filled)
+    with pytest.raises(TemplateError, match="older template version"):
+        build_style(export, tpl, "x", out_dir=tmp_path / "x")
