@@ -129,3 +129,43 @@ def test_stroke_scale_falls_back_when_the_filter_leaves_nothing():
     assert stroke_scale([np.array([[1.0, 1.0]])]) == 0.0
     normalized, unit = normalize([np.array([[1.0, 1.0]])])  # a single dot
     assert unit == 1.0 and np.allclose(normalized[0], 0.0)
+
+
+# ---- documented defects (review 2026-11-20, findings 2 and 6) -----------------------
+# Fixing these changes the codec output, so data/prepared/v2 and the checkpoints
+# trained on it would no longer match. They are kept as strict xfails until a
+# deliberate re-preparation; a fix makes them pass and turns them into failures.
+FINDING_2 = (
+    "review finding 2: the fallback in normalize keeps a dot-sized unit when the largest stroke is "
+    "itself a dot, and stroke_scale drops the bar of \\div as a 'long bar' against a dot-sized median; "
+    "the fix changes the codec output (needs a new prepared set)"
+)
+FINDING_6 = (
+    "review finding 6: on coarse jump bins (spacing ~1 unit near 50) the quantized jump can overshoot "
+    "a short stroke, whose first step then points backwards; the fix changes the codec output"
+)
+
+
+@pytest.mark.xfail(strict=True, reason=FINDING_2)
+def test_vdots_made_of_noise_dots_keeps_a_sane_scale():
+    # \vdots as a stylus writes it: three dots of 0-1 px, 130 px apart
+    dots = [np.array([[100, 100], [100, 100.0]]), np.array([[100, 160], [100, 161.0]]), np.array([[100, 230], [100, 230.0]])]
+    strokes, _ = normalize(dots)
+    extent = np.ptp(np.concatenate(strokes), axis=0)
+    assert extent.max() <= 10  # today: 130 units, beyond the linear jump range
+
+
+@pytest.mark.xfail(strict=True, reason=FINDING_2)
+def test_div_keeps_its_bar_in_the_scale_estimate():
+    div = [np.array([[40, 0], [42, 2.0]]), np.array([[0, 30], [70, 32.0]]), np.array([[40, 60], [43, 62.0]])]
+    strokes, unit = normalize(div)
+    assert unit >= 20  # today: 2.5 (a dot), so \div becomes ~28 units and 88 tokens
+    assert len(InkCodec().encode(strokes)) <= 40
+
+
+@pytest.mark.xfail(strict=True, reason=FINDING_6)
+def test_short_stroke_after_a_coarse_jump_keeps_its_direction():
+    codec = InkCodec()
+    stroke = np.array([[50.44, 0.0], [50.84, 0.0]])  # 0.4 units to the right, ~50 units from the pen
+    (decoded,) = codec.decode(codec.encode([stroke]))
+    assert decoded[-1, 0] > decoded[0, 0]  # today: 50.93 -> 50.53, written right to left
