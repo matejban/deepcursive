@@ -109,6 +109,46 @@ def radical(
     return polyline(pts, rng, wobble=0.012, max_wobble=0.02 * unit)
 
 
+def brace(x0: float, x1: float, y_end: float, y_tip: float, rng: np.random.Generator, *,
+          unit: float) -> Stroke:
+    """A horizontal curly brace in one stroke, from ``x0`` to ``x1``.
+
+    The ends are at height ``y_end`` and the middle tip at ``y_tip`` (below
+    the ends for an underbrace, above them for an overbrace).
+    """
+    h = y_tip - y_end
+    ym = y_end + 0.5 * h
+    mid = 0.5 * (x0 + x1) + float(rng.normal(0.0, 0.01 * unit))
+    r = min(0.5 * abs(h), 0.25 * (x1 - x0))
+    sgn = 1.0 if h >= 0 else -1.0
+
+    def arc(cx: float, cy: float, a0: float, a1: float, n: int = 6) -> np.ndarray:
+        t = np.linspace(a0, a1, n)
+        return np.stack([cx + r * np.cos(t), cy + sgn * r * np.sin(t)], axis=1)
+
+    left = np.concatenate([
+        arc(x0 + r, y_end, np.pi, 0.5 * np.pi),         # end curls toward the bar
+        arc(mid - r, ym + sgn * r, 1.5 * np.pi, 2.0 * np.pi)[1:],  # bar curls into the tip
+    ])
+    right = np.concatenate([
+        arc(mid + r, ym + sgn * r, np.pi, 1.5 * np.pi),
+        arc(x1 - r, y_end, 0.5 * np.pi, 0.0)[1:],
+    ])
+    pts = np.concatenate([left, right[1:]])
+    jitter = rng.normal(0.0, 0.006 * unit, size=pts.shape)
+    jitter[[0, -1]] = 0.0
+    return (pts + jitter).astype(np.float32)
+
+
+def box(x0: float, y0: float, x1: float, y1: float, rng: np.random.Generator, *, unit: float) -> Stroke:
+    """A rectangle drawn in one stroke, the end slightly overshooting the start."""
+    j = lambda s: float(rng.normal(0.0, s * unit))  # noqa: E731
+    pts = [(x0 + j(0.01), y0 + j(0.01)), (x1 + j(0.012), y0 + j(0.01)), (x1 + j(0.01), y1 + j(0.012)),
+           (x0 + j(0.012), y1 + j(0.01)), (x0 + j(0.01), y0 + 0.08 * unit + j(0.01)),
+           (x0 + 0.12 * unit + j(0.01), y0 - 0.02 * unit + j(0.01))]
+    return polyline(pts, rng, wobble=0.006, max_wobble=0.02 * unit)
+
+
 # --------------------------------------------------------------------------
 # Simple shapes drawn into a box (xmin, ymin, xmax, ymax), y down
 # --------------------------------------------------------------------------

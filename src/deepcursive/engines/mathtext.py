@@ -8,8 +8,15 @@ together with its overline.
 
 The engine also accepts the *normalized* LaTeX of MathWriting labels as far as
 mathtext can lay it out (``\\le``, ``\\ne``, ``\\lt``, ``\\limits``... are
-translated). Anything mathtext cannot parse (matrices, ``\\underbrace``,
-multi-line formulas) raises :class:`UnsupportedFormula`.
+translated). Anything mathtext cannot parse (multi-line formulas, unknown
+commands) raises :class:`UnsupportedFormula`.
+
+Decorations mathtext does not have (``\\boxed``, ``\\cancel``,
+``\\bcancel``, ``\\xcancel``, ``\\underbrace``, ``\\overbrace``) are laid
+out as their content between invisible zero-height *marker* glyphs; after
+the layout the markers tell where the content is, and the box, the strike
+or the brace is drawn by hand around it. Matrix rows carry markers too, so
+that their baselines can be spaced evenly.
 """
 
 from __future__ import annotations
@@ -38,6 +45,11 @@ _RADICAL = 0x221A
 
 # Control words mathtext does not know -> equivalent it does.
 _ALIASES: dict[str, str] = {
+    "coloneqq": ":=",
+    "eqqcolon": "=:",
+    "bmod": r"\mathrm{mod}",
+    "dotsi": r"\cdots",
+    "dddot": r"\ddot",
     "le": r"\leq",
     "ge": r"\geq",
     "ne": r"\neq",
@@ -81,16 +93,122 @@ _ALIASES: dict[str, str] = {
 
 # Control words that only tune TeX's layout: dropped.
 _DROPPED = frozenset(
-    "limits nolimits displaystyle textstyle scriptstyle scriptscriptstyle "
+    "limits nolimits displaystyle textstyle scriptstyle scriptscriptstyle mathstrut strut "
     "big Big bigg Bigg bigl bigr bigm Bigl Bigr Bigm biggl biggr biggm Biggl Biggr Biggm "
     "nonumber notag middle".split()
 )
 
 # Control words taking one braced argument that is dropped with them.
-_DROPPED_WITH_ARG = ("label", "tag")
+_DROPPED_WITH_ARG = ("label", "tag", "vphantom", "color")
 
 # Constructs that need a layout mathtext does not have.
-_UNSUPPORTED = re.compile(r"\\(begin|end|hline|cline|multicolumn|underbrace|overbrace|over|choose|atop)\b")
+_UNSUPPORTED = re.compile(r"\\(begin|end|hline|cline|multicolumn|over|choose|atop)\b")
+
+# --------------------------------------------------------------------------
+# Markers: invisible glyphs of zero height that mathtext lays out like any
+# other character. A pair of them around a group tells where the group ended
+# up; the advance of the space-like ones is cancelled with \hspace.
+# --------------------------------------------------------------------------
+
+DECORATIONS = ("boxed", "cancel", "bcancel", "xcancel", "underbrace", "overbrace", "matrix")
+_MARK_CODES = (0x2061, 0x2062, 0x2063, 0x2064, 0x2000, 0x2001, 0x2002, 0x2003,
+               0x2004, 0x2005, 0x2006, 0x2007, 0x2008, 0x200A, 0x205F)
+#: kind -> (open code, close code)
+_MARK_PAIRS = {kind: (_MARK_CODES[2 * k], _MARK_CODES[2 * k + 1]) for k, kind in enumerate(DECORATIONS)}
+_MARK_OPEN = {o: kind for kind, (o, c) in _MARK_PAIRS.items()}
+_MARK_CLOSE = {c: kind for kind, (o, c) in _MARK_PAIRS.items()}
+_ROW_MARK = 0x2800
+MARKERS = frozenset(_MARK_CODES) | {_ROW_MARK}
+_MARKER_CHARS = re.compile("[%s]" % "".join(chr(c) for c in MARKERS))
+_DECORATION_CMD = re.compile(r"\\(boxed|fbox|cancel|bcancel|xcancel|underbrace|overbrace)\s*(?=\{)")
+#: Room between a box and its content, em.
+BOX_PAD = 0.18
+
+
+def _marker(code: int) -> str:
+    """A marker glyph whose advance is cancelled (net width zero)."""
+    width = _layout_cached(chr(code)).width if code not in (0x2061, 0x2062, 0x2063, 0x2064) else 0.0
+    if width <= 0.0:
+        return "{%s}" % chr(code)
+    return r"{%s}\hspace{-%.4f}" % (chr(code), width / _hspace_unit())
+
+
+def _brace_group(text: str, start: int) -> tuple[str, int] | None:
+    """``{...}`` at ``text[start]`` (after spaces): content and index after it."""
+    i = start
+    while i < len(text) and text[i] == " ":
+        i += 1
+    if i >= len(text) or text[i] != "{":
+        return None
+    depth = 0
+    j = i
+    while j < len(text):
+        c = text[j]
+        if c == "\\":
+            j += 2
+            continue
+        if c == "{":
+            depth += 1
+        elif c == "}":
+            depth -= 1
+            if depth == 0:
+                return text[i + 1 : j], j + 1
+        j += 1
+    return None
+
+
+def _script_arg(text: str, start: int, sign: str) -> tuple[str, int] | None:
+    """``_{...}``/``_x`` (or ``^``) at ``text[start]``: the argument and the index after it."""
+    i = start
+    while i < len(text) and text[i] == " ":
+        i += 1
+    if i >= len(text) or text[i] != sign:
+        return None
+    grp = _brace_group(text, i + 1)
+    if grp is not None:
+        return grp
+    m = re.match(r"\s*(\\[A-Za-z]+|\S)", text[i + 1 :])
+    return (m.group(1), i + 1 + m.end()) if m else None
+
+
+def _rewrite_decorations(text: str) -> str:
+    """Replace decorations by their content between markers (innermost first)."""
+    out: list[str] = []
+    i = 0
+    while True:
+        m = _DECORATION_CMD.search(text, i)
+        if m is None:
+            out.append(text[i:])
+            return "".join(out)
+        grp = _brace_group(text, m.end())
+        if grp is None:
+            out.append(text[i : m.end()])
+            i = m.end()
+            continue
+        out.append(text[i : m.start()])
+        kind = "boxed" if m.group(1) == "fbox" else m.group(1)
+        content = _rewrite_decorations(grp[0]) if m.group(1) != "fbox" else r"\text{%s}" % grp[0]
+        o, c = _MARK_PAIRS[kind]
+        core = "%s%s%s" % (_marker(o), content, _marker(c))
+        j = grp[1]
+        if kind == "boxed":
+            pad = BOX_PAD / _hspace_unit()
+            rep = r"{\hspace{%.4f}{%s}\hspace{%.4f}}" % (pad, core, pad)
+        elif kind in ("underbrace", "overbrace"):
+            arg = _script_arg(text, j, "_" if kind == "underbrace" else "^")
+            if arg is not None:
+                label = _rewrite_decorations(arg[0])
+                j = arg[1]
+                # A phantom parenthesis lifts the label off the content: room for the brace.
+                cmd = r"\underset" if kind == "underbrace" else r"\overset"
+                strut = r"\phantom{(}" if kind == "underbrace" else r"\phantom{y}"
+                rep = r"{%s{%s%s}{%s}}" % (cmd, strut, label, core)
+            else:
+                rep = r"{%s{\phantom{(}}{%s}}" % (r"\underset" if kind == "underbrace" else r"\overset", core)
+        else:
+            rep = "{%s}" % core
+        out.append(rep)
+        i = j
 
 # Matrix-like environments: name -> (left delimiter, right delimiter).
 _MATRIX_ENVS: dict[str, tuple[str, str]] = {
@@ -190,8 +308,9 @@ def _matrix_body(env: str, body: str, spec: str | None = None, inline: bool = Fa
             if pad - left > 1e-4:
                 parts.append(r"\hspace{%.4f}" % (pad - left))
             cells.append("".join(parts) or r"\,")
-        lines.append(r"\quad ".join(cells))
-    return _stack_rows(lines)
+        lines.append(_marker(_ROW_MARK) + r"\quad ".join(cells))
+    o, c = _MARK_PAIRS["matrix"]
+    return "{%s%s%s}" % (_marker(o), _stack_rows(lines), _marker(c))
 
 
 def _rewrite_matrices(text: str, inline: bool = False) -> str:
@@ -240,8 +359,18 @@ def normalize_latex(latex: str, *, inline: bool = False) -> str:
         raise UnsupportedFormula("empty formula")
     if re.search(r"(?<!\\)\$", text):
         raise UnsupportedFormula("stray $")
+    text = _MARKER_CHARS.sub("", text)
     for name in _DROPPED_WITH_ARG:
         text = re.sub(r"\\%s\*?\s*\{[^{}]*\}" % name, "", text)
+    text = re.sub(r"\\(smash|textcolor\s*\{[^{}]*\})\s*(?=\{)", "", text)  # keep the argument
+    text = re.sub(r"\\pmod\s*\{([^{}]*)\}", r"\\quad(\\mathrm{mod}\\ \1)", text)
+    text = re.sub(r"\\x(right|left)arrow\s*\{([^{}]*)\}", r"\\overset{\2}{\\long\1arrow}", text)
+    text = re.sub(r"\\(eqref|ref)\s*\{[^{}]*\}", r"\\text{(?)}", text)
+    # Handwritten letters are wider than the font's: words inside \text need a
+    # wider space to stay apart (two spaces are about a handwritten word gap).
+    text = re.sub(r"\\(text|textrm|textnormal|mbox|textit|textbf)\s*\{([^{}]*)\}",
+                  lambda m: "\\%s{%s}" % (m.group(1), re.sub(r" +", "  ", m.group(2))), text)
+    text = _rewrite_decorations(text)
     text = _rewrite_matrices(text, inline)
     match = _UNSUPPORTED.search(text)
     if match:
@@ -446,12 +575,21 @@ class MathtextEngine:
 
     def render(self, latex: str, rng: np.random.Generator, *, inline: bool = False) -> FormulaInk:
         layout = layout_formula(latex, inline=inline)
+        decorations: list[_Decoration] = []
+        if any(g.codepoint in MARKERS for g in layout.glyphs):
+            glyphs, rules = _even_matrix_rows(list(layout.glyphs), list(layout.rules))
+            decorations = _find_decorations(glyphs, rules)
+            _make_room_for_braces(glyphs, decorations)
+            layout = FormulaLayout(tuple(glyphs), tuple(rules), layout.width, layout.height, layout.depth)
         writer = self.writer
-        strokes: list[Stroke] = []
+        glyph_ink: dict[int, list[Stroke]] = {}
+        rule_ink: dict[int, Stroke] = {}
         used_rules: set[int] = set()
-        for glyph in layout.glyphs:
+        for i, glyph in enumerate(layout.glyphs):
+            if glyph.codepoint in MARKERS:
+                continue
             if glyph.codepoint == _RADICAL:
-                strokes.append(self._radical(glyph, layout, used_rules, rng))
+                glyph_ink[i] = [self._radical(glyph, layout, used_rules, rng)]
                 writer.coverage.record(_RADICAL, "procedural", "radical")
                 continue
             if not writer.can_write(glyph.codepoint, glyph.font_path):
@@ -459,24 +597,26 @@ class MathtextEngine:
                     continue
                 raise UnsupportedFormula(f"no way to write U+{glyph.codepoint:04X}")
             placed = writer.write(glyph.codepoint, glyph.font_path, glyph.fontsize, glyph.x, glyph.y, rng)
-            strokes.extend(placed.strokes)
+            glyph_ink[i] = list(placed.strokes)
         for i, (x0, y0, x1, y1) in enumerate(layout.rules):
             if i in used_rules:
                 continue
             if (x1 - x0) >= (y1 - y0):
                 y = 0.5 * (y0 + y1)
-                strokes.append(
-                    handdrawn.wobbly_line(
-                        (x0 + float(rng.normal(-0.005, 0.01)), y + float(rng.normal(0.0, 0.006))),
-                        (x1 + float(rng.normal(0.01, 0.012)), y + float(rng.normal(0.0, 0.006))),
-                        rng,
-                        wobble=0.01,
-                        max_wobble=0.018,
-                    )
+                rule_ink[i] = handdrawn.wobbly_line(
+                    (x0 + float(rng.normal(-0.005, 0.01)), y + float(rng.normal(0.0, 0.006))),
+                    (x1 + float(rng.normal(0.01, 0.012)), y + float(rng.normal(0.0, 0.006))),
+                    rng,
+                    wobble=0.01,
+                    max_wobble=0.018,
                 )
             else:
                 x = 0.5 * (x0 + x1)
-                strokes.append(handdrawn.wobbly_line((x, y0), (x, y1), rng, wobble=0.01, max_wobble=0.018))
+                rule_ink[i] = handdrawn.wobbly_line((x, y0), (x, y1), rng, wobble=0.01, max_wobble=0.018)
+        strokes: list[Stroke] = [s for i in sorted(glyph_ink) for s in glyph_ink[i]]
+        strokes += [rule_ink[i] for i in sorted(rule_ink)]
+        for deco in decorations:
+            strokes.extend(_decoration_strokes(deco, glyph_ink, rule_ink, rng))
         return FormulaInk(strokes=strokes, width=layout.width, height=layout.height, depth=layout.depth)
 
     @staticmethod
@@ -505,3 +645,215 @@ class MathtextEngine:
             top = 0.5 * (y0 + y1)
             end = x1
         return handdrawn.radical(left, right, top, bottom, end, rng, unit=glyph.fontsize)
+
+
+# --------------------------------------------------------------------------
+# Marker post-processing: even matrix rows, decorations
+# --------------------------------------------------------------------------
+
+
+def _content_box(glyphs: list[LaidGlyph], rules: list, lo: int, hi: int, x_lo: float, x_hi: float):
+    """Ink box of the glyphs ``glyphs[lo:hi]`` (markers excluded) and the rules among them."""
+    boxes = [g.box() for g in glyphs[lo:hi] if g.codepoint not in MARKERS]
+    boxes = [b for b in boxes if b is not None]
+    if not boxes:
+        return None
+    x0 = min(b[0] for b in boxes)
+    y0 = min(b[1] for b in boxes)
+    x1 = max(b[2] for b in boxes)
+    y1 = max(b[3] for b in boxes)
+    for rx0, ry0, rx1, ry1 in rules:
+        cx, cy = 0.5 * (rx0 + rx1), 0.5 * (ry0 + ry1)
+        if x_lo - 1e-3 <= cx <= x_hi + 1e-3 and y0 - 0.2 <= cy <= y1 + 0.2:
+            x0, x1 = min(x0, rx0), max(x1, rx1)
+            y0, y1 = min(y0, ry0), max(y1, ry1)
+    return x0, y0, x1, y1
+
+
+def _even_matrix_rows(glyphs: list[LaidGlyph], rules: list) -> tuple[list[LaidGlyph], list]:
+    """Space the rows of every matrix evenly.
+
+    mathtext stacks the rows as a tree of rule-less fractions, which leaves
+    uneven gaps from three rows on. Every row is at least as tall as a strut
+    (an ordinary line of letters) and the gaps between consecutive rows are
+    made equal, so rows of letters get equal baseline distances and a tall
+    row (a fraction) gets the room it needs. The first and the last row stay
+    where they are, so the delimiters still fit.
+    """
+    o_code, c_code = _MARK_PAIRS["matrix"]
+    stack: list[dict] = []
+    matrices: list[dict] = []
+    for i, g in enumerate(glyphs):
+        if g.codepoint == o_code:
+            stack.append({"open": i, "rows": []})
+        elif g.codepoint == c_code and stack:
+            m = stack.pop()
+            m["close"] = i
+            matrices.append(m)
+        elif g.codepoint == _ROW_MARK and stack:
+            stack[-1]["rows"].append(i)
+    for m in matrices:  # inner matrices close first
+        rows = m["rows"]
+        if len(rows) < 3:
+            continue
+        x_lo = glyphs[m["open"]].x
+        x_hi = glyphs[m["close"]].x
+        bounds = rows + [m["close"]]
+        info = []
+        for k in range(len(rows)):
+            base = glyphs[rows[k]].y
+            fs = glyphs[rows[k]].fontsize
+            box = _content_box(glyphs, [], rows[k] + 1, bounds[k + 1], x_lo, x_hi)
+            asc = base - box[1] if box else 0.6 * fs
+            desc = box[3] - base if box else 0.2 * fs
+            # A strut (TeX-like): rows of ordinary letters all count as equally tall.
+            info.append((base, max(asc, 0.76 * fs), max(desc, 0.24 * fs)))
+        span = info[-1][0] - info[0][0]
+        n = len(info)
+        need = sum(info[k][2] + info[k + 1][1] for k in range(n - 1))
+        gap = (span - need) / (n - 1)
+        if gap <= 0.05:
+            continue
+        targets = [info[0][0]]
+        for k in range(1, n):
+            targets.append(targets[-1] + info[k - 1][2] + gap + info[k][1])
+        shifts = [t - b for t, (b, _, _) in zip(targets, info)]
+        if max(abs(d) for d in shifts) < 1e-4:
+            continue
+        # Rules (fraction bars in cells) move with the row they belong to.
+        for r_i, (rx0, ry0, rx1, ry1) in enumerate(rules):
+            cx, cy = 0.5 * (rx0 + rx1), 0.5 * (ry0 + ry1)
+            if not (x_lo <= cx <= x_hi):
+                continue
+            for k, (base, asc, desc) in enumerate(info):
+                if base - asc - 0.05 <= cy <= base + desc + 0.05:
+                    d = shifts[k]
+                    rules[r_i] = (rx0, ry0 + d, rx1, ry1 + d)
+                    break
+        for k in range(len(rows)):
+            d = shifts[k]
+            for i in range(rows[k], bounds[k + 1]):
+                g = glyphs[i]
+                glyphs[i] = LaidGlyph(g.codepoint, g.font_path, g.fontsize, g.x, g.y + d)
+    return glyphs, rules
+
+
+@dataclass
+class _Decoration:
+    kind: str
+    glyphs: list[int]  # content glyph indices
+    rules: list[int]  # content rule indices
+    label: list[int]  # glyph indices of a brace label
+    unit: float  # font size at the decoration (em)
+    box: tuple[float, float, float, float]  # font-metric box of the content
+
+
+def _find_decorations(glyphs: list[LaidGlyph], rules: list) -> list[_Decoration]:
+    """Decorations from their marker pairs (nested pairs of one kind match like brackets)."""
+    out = []
+    stack: list[tuple[str, int]] = []
+    for i, g in enumerate(glyphs):
+        if g.codepoint in _MARK_OPEN and _MARK_OPEN[g.codepoint] != "matrix":
+            stack.append((_MARK_OPEN[g.codepoint], i))
+        elif g.codepoint in _MARK_CLOSE and _MARK_CLOSE[g.codepoint] != "matrix":
+            kind = _MARK_CLOSE[g.codepoint]
+            for k in range(len(stack) - 1, -1, -1):
+                if stack[k][0] == kind:
+                    _, start = stack.pop(k)
+                    break
+            else:
+                continue
+            x_lo, x_hi = glyphs[start].x, g.x
+            box = _content_box(glyphs, rules, start + 1, i, x_lo, x_hi)
+            if box is None:
+                continue
+            content = [j for j in range(start + 1, i) if glyphs[j].codepoint not in MARKERS]
+            content_rules = []
+            for r, (rx0, ry0, rx1, ry1) in enumerate(rules):
+                cx, cy = 0.5 * (rx0 + rx1), 0.5 * (ry0 + ry1)
+                if x_lo - 1e-3 <= cx <= x_hi + 1e-3 and box[1] - 1e-3 <= cy <= box[3] + 1e-3:
+                    content_rules.append(r)
+            label = []
+            if kind in ("underbrace", "overbrace"):
+                # The label: glyphs outside the content, beside it horizontally, below/above it.
+                inside = set(range(start, i + 1))
+                for j, h in enumerate(glyphs):
+                    if j in inside or h.codepoint in MARKERS:
+                        continue
+                    b = h.box()
+                    if b is None or not (box[0] - 0.1 <= 0.5 * (b[0] + b[2]) <= box[2] + 0.1):
+                        continue
+                    if (kind == "underbrace" and b[1] >= box[3] - 1e-3) or \
+                            (kind == "overbrace" and b[3] <= box[1] + 1e-3):
+                        label.append(j)
+            out.append(_Decoration(kind, content, content_rules, label, glyphs[start].fontsize, box))
+    return out
+
+
+#: Vertical room for a brace between its content and its label (em of the content).
+BRACE_ROOM = 0.6
+
+
+def _make_room_for_braces(glyphs: list[LaidGlyph], decorations: list[_Decoration]) -> None:
+    """Move brace labels away from their content so that the brace fits between them."""
+    for d in decorations:
+        if not d.label:
+            continue
+        boxes = [glyphs[j].box() for j in d.label]
+        boxes = [b for b in boxes if b is not None]
+        if not boxes:
+            continue
+        if d.kind == "underbrace":
+            gap = min(b[1] for b in boxes) - d.box[3]
+            shift = max(0.0, BRACE_ROOM * d.unit - gap)
+        else:
+            gap = d.box[1] - max(b[3] for b in boxes)
+            shift = -max(0.0, BRACE_ROOM * d.unit - gap)
+        if shift:
+            for j in d.label:
+                g = glyphs[j]
+                glyphs[j] = LaidGlyph(g.codepoint, g.font_path, g.fontsize, g.x, g.y + shift)
+
+
+def _ink_box(strokes: list[Stroke]) -> tuple[float, float, float, float] | None:
+    if not strokes:
+        return None
+    pts = np.concatenate(strokes, axis=0)
+    return float(pts[:, 0].min()), float(pts[:, 1].min()), float(pts[:, 0].max()), float(pts[:, 1].max())
+
+
+def _decoration_strokes(d: _Decoration, glyph_ink: dict, rule_ink: dict, rng: np.random.Generator) -> list[Stroke]:
+    """Box, strike or brace around the *handwritten* ink of the content."""
+    unit = d.unit
+    content = [s for j in d.glyphs for s in glyph_ink.get(j, [])] + [rule_ink[r] for r in d.rules if r in rule_ink]
+    box = _ink_box(content) or d.box
+    x0, y0, x1, y1 = box
+    j = lambda s: float(rng.normal(0.0, s * unit))  # noqa: E731
+    if d.kind == "boxed":
+        p = 0.12 * unit
+        return [handdrawn.box(x0 - p, y0 - p, x1 + p, y1 + p, rng, unit=unit)]
+    if d.kind in ("cancel", "xcancel", "bcancel"):
+        lines = []
+        if d.kind in ("cancel", "xcancel"):
+            lines.append(handdrawn.wobbly_line((x0 - 0.04 * unit + j(0.01), y1 + 0.05 * unit + j(0.01)),
+                                               (x1 + 0.05 * unit + j(0.01), y0 - 0.05 * unit + j(0.01)),
+                                               rng, wobble=0.01, max_wobble=0.02 * unit))
+        if d.kind in ("bcancel", "xcancel"):
+            lines.append(handdrawn.wobbly_line((x0 - 0.04 * unit + j(0.01), y0 - 0.05 * unit + j(0.01)),
+                                               (x1 + 0.05 * unit + j(0.01), y1 + 0.05 * unit + j(0.01)),
+                                               rng, wobble=0.01, max_wobble=0.02 * unit))
+        return lines
+    label = _ink_box([s for k in d.label for s in glyph_ink.get(k, [])])
+    if d.kind == "underbrace":
+        top = y1 + 0.07 * unit
+        bottom = top + 0.4 * unit
+        if label is not None:
+            bottom = max(top + 0.15 * unit, min(bottom, label[1] - 0.08 * unit))
+        return [handdrawn.brace(x0, x1, top, bottom, rng, unit=unit)]
+    if d.kind == "overbrace":
+        bottom = y0 - 0.07 * unit
+        top = bottom - 0.4 * unit
+        if label is not None:
+            top = min(bottom - 0.15 * unit, max(top, label[3] + 0.08 * unit))
+        return [handdrawn.brace(x0, x1, bottom, top, rng, unit=unit)]
+    return []
