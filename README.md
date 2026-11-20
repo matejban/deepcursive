@@ -220,7 +220,8 @@ Unit tests use a tiny synthetic symbol bank and need no dataset; tests marked
 
 The code in this repository is licensed under the **MIT Licence** (see
 `LICENSE`). Symbol packs and model weights derived from Google's MathWriting
-dataset are licensed under **CC BY-NC-SA 4.0** and are therefore not shipped
-in this repository; users build them locally with `scripts/download_mathwriting.py`.
-A personal style pack built from your own filled-in template belongs to its
-writer.
+dataset are **not** covered by the MIT Licence and are not shipped in this
+repository; the generic pack is built from the downloaded dataset on first
+use. They may only be used and shared under **CC BY-NC-SA 4.0**, with
+attribution to Google's MathWriting, for non-commercial purposes. A personal
+style pack built from your own filled-in template belongs to its writer.
