@@ -59,7 +59,7 @@ def test_cli_template(tmp_path, capsys):
     assert cli.main(["template", "-o", str(out)]) == 0
     assert out.is_file() and (tmp_path / "x" / "template.json").is_file()
     err = capsys.readouterr().err
-    assert "13 pages" in err and "1296 cells" in err
+    assert "14 pages" in err and "178 symbols + 2 optional rows" in err and "1440 cells" in err
 
 
 def test_cli_build_style_render_and_styles(full, data_tmp, tmp_path, synthetic_bank, monkeypatch, capsys):

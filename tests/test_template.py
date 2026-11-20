@@ -39,8 +39,13 @@ def test_symbol_list_covers_what_the_renderer_asks_for(tpl):
     assert {"(", ")", "=", "+", "-", ",", ".", r"\{", r"\}", "|"} <= labels
     assert {r"\alpha", r"\pi", r"\Sigma", r"\sum", r"\int", r"\prod", r"\le", r"\in",
             r"\infty", r"\partial", r"\langle", r"\rightarrow"} <= labels
+    # Also the less frequent ones the renderer asks for (logic, sets, arrows,
+    # number sets, escaped specials).
+    assert {r"\oplus", r"\neg", r"\vee", r"\Leftrightarrow", r"\|", r"\backslash", r"\leftarrow",
+            r"\leftrightarrow", r"\Leftarrow", r"\bigcap", r"\supset", r"\supseteq", r"\mathbb{C}",
+            r"\mathbb{Q}", r"\mathbb{E}", r"\%", r"\&", r"\#"} <= labels
     plain = [s for s in tpl.symbols if not s.optional]
-    assert 150 <= len(plain) <= 165
+    assert len(plain) == 178
     assert len({s.label for s in plain}) == len(plain)  # one row per symbol
     habits = [s for s in tpl.symbols if s.optional]
     assert {(s.label, s.habit) for s in habits} == {("0", "slashed-zero"), ("1", "flagged-one")}
@@ -225,3 +230,48 @@ def test_no_dataset_counts_in_the_package(tpl):
     assert "mw_count" not in json.dumps(tpl.to_json())
     src = Path(template_mod.__file__).read_text(encoding="utf-8")
     assert not re.search(r'"[^"]{1,12}": \d{3,5},', src)  # no label -> count table
+
+
+def test_printed_text_stays_in_its_place(tpl, tpl_pages):
+    """Header inside the width of the table and above it; every row's label
+    and name inside the row and left of the cells, the name below the
+    printed symbol; nothing printed over a cell."""
+    g = tpl.geometry
+    marks = {(round(m.x0, 2), round(m.y0, 2)) for m in tpl.marks}
+    for page, pdf_page in enumerate(tpl_pages):
+        rows = {c.row: c for c in tpl.cells_on(page) if c.col == 0}
+        for f in pdf_page.fills:
+            x0, y0, x1, y1 = f.bbox()
+            if (round(x0, 2), round(y0, 2)) in marks:
+                continue
+            if y1 <= g.first_row_top:  # header
+                assert x1 <= g.cells_right + 0.01 and x0 >= g.label_left - 0.01, (page, f.bbox())
+                continue
+            if y0 >= g.code_top - 6:  # footer
+                assert x0 >= g.code_left + g.code_bits * g.code_pitch, (page, f.bbox())
+                continue
+            row = [c for c in rows.values() if c.y0 - 1e-6 <= 0.5 * (y0 + y1) < c.y1]
+            assert row, (page, f.bbox())
+            c = row[0]
+            assert c.y0 <= y0 and y1 <= c.y1 - 0.2, (page, c.row, f.bbox())
+            assert x1 <= g.cells_left - 1.0, (page, c.row, f.bbox())
+
+
+def test_names_do_not_touch_the_printed_symbol(tpl, tpl_pages):
+    from deepcursive.template import name_layout
+
+    g = tpl.geometry
+    for i, sym in enumerate(tpl.symbols):
+        page, row = divmod(i, g.rows_per_page)
+        c = next(c for c in tpl.cells_on(page) if c.row == row and c.col == 0)
+        lines, size, first_baseline, glyph_bottom = name_layout(sym, c, g)
+        assert 1 <= len(lines) <= 2 and size >= 4.0
+        assert first_baseline - 0.75 * size >= glyph_bottom + 0.5, sym  # caps clear the symbol
+        last = first_baseline + (len(lines) - 1) * (size + 0.6)
+        assert last + 0.25 * size <= c.y1 - 0.2, sym  # descenders stay in the row
+
+
+def test_template_says_which_pen_to_use(tpl):
+    from deepcursive.template import HEADER
+
+    assert "Fineliner" in HEADER and "black" in HEADER

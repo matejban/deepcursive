@@ -124,9 +124,11 @@ def test_build_style_recovers_every_drawn_symbol(full, data_tmp):
     report = json.loads((data_tmp / "styles" / "me" / "report.json").read_text())
     assert report["cells_filled"] == rep.cells_filled
     variants = json.loads((data_tmp / "styles" / "me" / "variants.json").read_text())
-    v = next(x for x in variants if x["label"] == "x")
-    # x sits on the baseline, and its height is about the x-height guide.
-    assert v["baseline"] == pytest.approx(1.0, abs=0.12)
+    # x sits on the baseline (the median over its variants: the simulated
+    # hand puts each one up to a point above or below it).
+    xs = [v["baseline"] for v in variants if v["label"] == "x"]
+    assert len(xs) >= 6
+    assert float(np.median(xs)) == pytest.approx(1.0, abs=0.12)
 
 
 def test_render_style_without_generic_bank(full, data_tmp):

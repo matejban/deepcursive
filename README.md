@@ -129,33 +129,42 @@ symbols, fill in a template on the reMarkable once (about an hour) and build a
 
 ```bash
 deepcursive template -o template.pdf          # also writes template.json
-# copy template.pdf to the tablet, write every symbol 8 times, export as PDF
+# copy template.pdf to the tablet, write every symbol 8 times with the black
+# Fineliner, export as PDF
 deepcursive build-style filled.pdf --template template.json --name me
 deepcursive styles                            # installed packs
 render notes.md -o notes.pdf --style me --verbose
 ```
 
-- **Template**: 13 pages of 445 × 594 pt, 160 symbols (letters, digits,
-  `č ć š ž đ`, punctuation, Greek, operators, relations, big operators) plus
-  two optional rows for personal habits (slashed zero, one with a flag).
+- **Template** (version 2): 14 pages of 445 × 594 pt, 178 symbols (letters,
+  digits, `č ć š ž đ`, punctuation, Greek, operators, relations, logic,
+  arrows, number sets, big operators) plus two optional rows for personal
+  habits (slashed zero, one with a flag), 1440 cells. Write with the black
+  **Fineliner**: the tablet exports it as stroked paths; some other pens come
+  out as filled outlines that build-style cannot read.
   Every symbol has 8 cells with a faint baseline and x-height guide and a
   small typeset label; look-alikes are named (`small L`, `capital i`,
   `digit one`, `vertical bar`, `sum sign (big)` vs `capital Sigma`…). Rows
-  are ordered by how often the symbols occur in MathWriting labels and in
-  Croatian text. `template.json` describes every cell (page, label, variant,
+  are in a fixed order of importance (from how often the symbols occur in
+  MathWriting labels and in Croatian text; no counts are shipped). `template.json` describes every cell (page, label, variant,
   box, baseline, x-height) and the registration marks.
-- **build-style** reads the pen strokes of the export, finds the registration
-  marks (corner and row squares, a page/template code at the bottom), so
-  scaled, reordered or missing pages are handled and a PDF from another
-  template is refused. Every stroke goes to the cell that holds most of its
-  length; symbols are normalized exactly like the generic MathWriting
+- **build-style** reads the pen strokes of the export (opaque, not white:
+  highlighter and white pen are ignored), finds the registration marks
+  (corner and row squares, a page/template code with check bits at the
+  bottom), so scaled, turned (90/180/270°), reordered or missing pages are
+  handled, one damaged code mark is repaired, and a PDF from another
+  template or an older template version is refused. Every stroke goes to
+  the cell that holds most of its length (a stroke mostly outside the cells
+  is stray; a dot or accent written over the top border stays with its
+  letter); symbols are normalized exactly like the generic MathWriting
   symbols. The pack goes to `<data>/styles/NAME/` (`bank.npz`, `meta.json`,
   `report.json`, `variants.json`) and the report lists symbols found,
   variants per symbol, empty cells, suspicious cells (ink at the border,
   unusual stroke counts; cells with far too many strokes are left out) and
   strokes outside every cell.
 - A thin pen may export below 0.8 pt: pass `--min-width` (e.g. `0.5`) to
-  `build-style` and `extract`.
+  `build-style` and `extract`; build-style never takes the template's own
+  0.25 pt lines, whatever the value.
 - **render --style NAME** uses the pack and falls back to the generic hand
   per symbol; `--verbose` lists which glyphs came from where. Without the
   MathWriting data only the pack is used.
@@ -167,7 +176,8 @@ deepcursive extract notes.pdf -o notes.strokes.json [--words]
 ```
 
 Points are in PDF points, origin top-left, `y` down, in writing order with
-their width; template lines thinner than `--min-width` (0.8 pt) are dropped.
+their width; template lines thinner than `--min-width` (0.8 pt), white and
+translucent strokes are dropped.
 `--words` adds groups of consecutive strokes that form words.
 
 A personal style pack contains your handwriting: keep it out of public

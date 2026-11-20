@@ -160,7 +160,9 @@ _BASIC = [
     (".", ".", "full stop"), ("/", "/", "slash"), (r"\prime", "′", "prime (f′)"),
     (r"\}", "}", "right brace"), (r"\{", "{", "left brace"), ("*", "*", "asterisk"),
     ("<", "<", "less than"), (":", ":", "colon"), (">", ">", "greater than"),
-    ("!", "!", "exclamation"), (";", ";", "semicolon"), ("?", "?", "question mark"),
+    ("!", "!", "exclamation"), (";", ";", "semicolon"), (r"\#", "#", "hash"),
+    (r"\%", "%", "percent"), ("?", "?", "question mark"), (r"\|", "‖", "double bar (norm)"),
+    (r"\&", "&", "ampersand"),
 ]
 _MATH = [
     (r"\int", "∫", "integral"), (r"\partial", "∂", "partial d"),
@@ -175,13 +177,19 @@ _MATH = [
     (r"\circ", "∘", "ring (compose)"), (r"\ne", "≠", "not equal"),
     (r"\forall", "∀", "for all"), (r"\mapsto", "↦", "maps to"),
     (r"\otimes", "⊗", "circled times"), (r"\cup", "∪", "union"),
-    (r"\equiv", "≡", "identical"), (r"\subset", "⊂", "subset"),
-    (r"\cap", "∩", "intersection"), (r"\bigcup", "⋃", "big union"),
-    (r"\subseteq", "⊆", "subset or equal"), (r"\wedge", "∧", "logical and"),
+    (r"\equiv", "≡", "identical"), (r"\oplus", "⊕", "circled plus"),
+    (r"\subset", "⊂", "subset"), (r"\cap", "∩", "intersection"),
+    (r"\bigcup", "⋃", "big union"), (r"\subseteq", "⊆", "subset or equal"),
+    (r"\wedge", "∧", "logical and"), (r"\neg", "¬", "logical not"),
     (r"\Rightarrow", "⇒", "implies"), (r"\emptyset", "∅", "empty set"),
-    (r"\exists", "∃", "exists"),
+    (r"\backslash", "\\", "backslash"), (r"\vee", "∨", "logical or"),
+    (r"\leftarrow", "←", "arrow left"), (r"\bigcap", "⋂", "big intersection"),
+    (r"\exists", "∃", "exists"), (r"\leftrightarrow", "↔", "arrow left-right"),
+    (r"\supseteq", "⊇", "superset or equal"), (r"\Leftrightarrow", "⇔", "if and only if"),
+    (r"\supset", "⊃", "superset"), (r"\Leftarrow", "⇐", "is implied by"),
     (r"\mathbb{R}", "ℝ", "real numbers"), (r"\mathbb{N}", "ℕ", "natural numbers"),
-    (r"\mathbb{Z}", "ℤ", "integers"),
+    (r"\mathbb{Z}", "ℤ", "integers"), (r"\mathbb{C}", "ℂ", "complex numbers"),
+    (r"\mathbb{Q}", "ℚ", "rational numbers"), (r"\mathbb{E}", "𝔼", "expectation"),
 ]
 _LOOKALIKE_NAMES = {
     "l": "small L", "I": "capital i", "1": "digit one", "0": "digit zero",
@@ -487,19 +495,75 @@ def text_ops(text: str, x: float, baseline: float, size: float, font: str = SANS
     return ops
 
 
-def _fit_text(text: str, max_width: float, size: float, min_size: float) -> tuple[list[str], float]:
-    """One line, else two lines, shrinking the size only as a last resort."""
-    s = size
-    while s >= min_size:
-        if text_width(text, s) <= max_width:
-            return [text], s
-        words = text.split()
-        for k in range(len(words) - 1, 0, -1):
-            a, b = " ".join(words[:k]), " ".join(words[k:])
-            if max(text_width(a, s), text_width(b, s)) <= max_width:
-                return [a, b], s
-        s -= 0.2
-    return [text], min_size
+#: Instructions printed at the top of every page. The pen matters: the
+#: reMarkable exports the Fineliner as stroked paths (what build-style reads);
+#: some other pens come out as filled outlines and would be lost.
+HEADER_PEN = "Pen: the black Fineliner (other pens may be exported as filled shapes that cannot be read)."
+HEADER_HOW = (
+    "Write each symbol 8 times, one per cell, the way you write it in your notes. Sit on the solid "
+    "baseline; the dashed line is the x-height. Leave a cell empty rather than crowding it. "
+    "Optional rows: only if you sometimes write the symbol that way."
+)
+HEADER = f"{HEADER_PEN} {HEADER_HOW}"
+HEADER_SIZE = 5.6
+
+
+def wrap_text(text: str, max_width: float, size: float, font: str = SANS) -> list[str]:
+    """Greedy word wrap to ``max_width``."""
+    lines: list[str] = []
+    cur = ""
+    for word in text.split():
+        cand = f"{cur} {word}" if cur else word
+        if cur and text_width(cand, size, font) > max_width:
+            lines.append(cur)
+            cur = word
+        else:
+            cur = cand
+    if cur:
+        lines.append(cur)
+    return lines
+
+
+def _name_text(sym: TemplateSymbol) -> str:
+    return f"{sym.name} (optional)" if sym.optional else sym.name
+
+
+def name_layout(sym: TemplateSymbol, cell: Cell, g: Geometry) -> tuple[list[str], float, float, float]:
+    """How the name of a row is printed: ``(lines, size, first baseline, bottom of the symbol)``.
+
+    One line if it fits (shrinking down to 4.2 pt), else two. The name sits
+    under the printed symbol (its capitals clear the symbol's descender) and
+    its last line, descenders included, stays inside the row.
+    """
+    width = g.cells_left - g.label_left - 4.0
+    m = glyph_metrics(_font_for(sym.char, SERIF), ord(sym.char))
+    glyph_bottom = cell.baseline - (min(m.ymin, 0.0) if m else 0.0) * g.label_size
+    text = _name_text(sym)
+    size = g.name_size
+    while True:
+        one = text_width(text, size) <= width
+        if one or size <= 4.2 + 1e-9:
+            break
+        size = round(size - 0.2, 2)
+    if one:
+        lines = [text]
+    else:
+        size = g.name_size
+        while True:
+            lines = wrap_text(text, width, size)
+            if len(lines) <= 2 or size <= 4.0 + 1e-9:
+                break
+            size = round(size - 0.2, 2)
+    while True:
+        step = size + 0.6
+        last_max = cell.y1 - 0.4 - 0.25 * size
+        first_min = glyph_bottom + 0.6 + 0.75 * size
+        first = min(cell.baseline + 9.0, last_max - (len(lines) - 1) * step)
+        if first >= first_min or size <= 4.0 + 1e-9:
+            return lines, size, max(first, first_min), glyph_bottom
+        size = round(size - 0.2, 2)
+        if len(lines) > 1:
+            lines = wrap_text(text, width, size)[:2]
 
 
 def _page_ops(tpl: Template, page: int) -> str:
@@ -531,26 +595,24 @@ def _page_ops(tpl: Template, page: int) -> str:
     out.append("q 0 g")
     by_row = {s_i % g.rows_per_page: tpl.symbols[s_i] for s_i in range(len(tpl.symbols))
               if s_i // g.rows_per_page == page}
-    label_w = g.cells_left - g.label_left - 4.0
     for row, sym in sorted(by_row.items()):
         c = rows[row]
         out.extend(text_ops(sym.char, g.label_left + 2.0, c.baseline, g.label_size, SERIF, H))
-        lines, size = _fit_text(sym.name, label_w, g.name_size, 3.8)
-        if sym.optional:
-            lines = [" ".join(lines), "(optional)"]  # optional rows have short names
-        y = c.baseline + 9.0
-        for line in lines[:2]:
+        lines, size, y, _ = name_layout(sym, c, g)
+        for line in lines:
             out.extend(text_ops(line, g.label_left, y, size, SANS, H))
-            y += size * 1.0 + 0.6
+            y += size + 0.6
     out.append("Q")
-    # Header.
-    out.append("q 0.25 g")
-    header1 = ("Write each symbol 8 times, one per cell, the way you write it in your notes. "
-               "Sit on the baseline;")
-    header2 = ("the dashed line is the x-height. Leave a cell empty rather than crowding it. "
-               "Optional rows: only if you sometimes write it that way.")
-    out.extend(text_ops(header1, g.cells_left, 20.0, 5.6, SANS, H))
-    out.extend(text_ops(header2, g.cells_left, 28.0, 5.6, SANS, H))
+    # Header: which pen, how to write.
+    width = g.cells_right - g.cells_left
+    lines = [(line, SANS_BOLD) for line in wrap_text(HEADER_PEN, width, HEADER_SIZE, SANS_BOLD)]
+    lines += [(line, SANS) for line in wrap_text(HEADER_HOW, width, HEADER_SIZE)]
+    step = HEADER_SIZE + 1.3
+    y = g.first_row_top - 3.0 - 0.25 * HEADER_SIZE - (len(lines) - 1) * step
+    out.append("q 0.2 g")
+    for line, font in lines:
+        out.extend(text_ops(line, g.cells_left, y, HEADER_SIZE, font, H))
+        y += step
     out.append("Q q 0 g")
     out.extend(text_ops("DeepCursive", g.label_left, 20.0, 7.0, SANS_BOLD, H))
     out.extend(text_ops(f"page {page + 1}/{tpl.num_pages}", g.label_left, 28.0, 5.6, SANS, H))
