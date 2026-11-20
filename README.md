@@ -33,6 +33,7 @@ python -m venv .venv && .venv/bin/pip install -e ".[dev]"
 .venv/bin/python scripts/download_mathwriting.py      # ~2.9 GB into data/
 .venv/bin/render examples/primjer.md -o outputs/primjer-md.pdf --verbose
 .venv/bin/render examples/primjer.tex -o outputs/primjer-tex.pdf --seed 3 --grid
+.venv/bin/render examples/zadaca.tex -o outputs/zadaca.pdf --strict   # every construct
 ```
 
 `DEEPCURSIVE_DATA=/path/to/data` points to a dataset elsewhere (the directory
@@ -40,7 +41,7 @@ that contains `mathwriting-2024/`). Without installing the package:
 `PYTHONPATH=src python -m deepcursive.cli render INPUT -o OUT.pdf`.
 
 ```
-render INPUT -o OUT.pdf [--engine mathtext|model] [--seed N] [--grid] [--verbose]
+render INPUT -o OUT.pdf [--engine mathtext|model] [--seed N] [--grid] [--verbose] [--strict]
 deepcursive render INPUT -o OUT.pdf ...
 ```
 
@@ -50,25 +51,60 @@ deepcursive render INPUT -o OUT.pdf ...
   refuses are done by mathtext.
 - `--grid` draws the squared paper faintly; `--verbose` reports pages, how
   every glyph was produced (dataset symbol, substitute, composed, procedural,
-  font outline) and formulas that needed a fallback.
+  font outline) and formulas that needed a fallback, plus every place where
+  content was not laid out as intended (page, reason, source text).
+- Nothing is dropped silently: whatever cannot be laid out (unknown command
+  or environment, formula the engine refuses, `\input` file, figure) is
+  written as its source text or as a placeholder and listed in the report.
+  `--strict` exits with code 3 if anything was lost, unknown or written as
+  source text (figure placeholders alone do not fail it).
 
 ### Supported input
 
 Markdown: `#`/`##`/`###` headings, paragraphs, `-`/`*`/`1.` lists (nested),
-inline `$...$` and `\(...\)`, display `$$...$$` and `\[...\]`, fenced code,
-`---`; `**bold**`/`*italic*` markers are dropped, `` `code` `` is written literally.
+inline `$...$` and `\(...\)`, display `$$...$$` and `\[...\]` (rows on `\\`
+are aligned at `&`), pipe tables (`| a | b |` with a `---` header row and
+`:---:` alignment), `**bold**` (heavier double stroke), `*italic*`
+(underlined), fenced code, `---`; `` `code` `` is written literally.
 
-LaTeX: the preamble is ignored (`\title` + `\maketitle` become a heading),
-`\section`/`\subsection`/`\subsubsection`, paragraphs, `$...$`, `\(...\)`,
-`\[...\]`, `equation`/`align`/`gather` (one formula per row),
-`itemize`/`enumerate`, `verbatim`, text commands and accent commands
-(`\v{c}` → č).
+LaTeX:
+- Preamble: `\documentclass`, `\usepackage` and unknown preamble commands
+  are ignored; `\title`/`\author`/`\date` + `\maketitle` become a title block.
+- Macros: `\newcommand`, `\renewcommand`, `\providecommand` (with `#1..#9`
+  and an optional default argument), simple `\def`, `\DeclareMathOperator`;
+  expanded in text and math before parsing, recursion guarded.
+- Structure: numbered and starred `\section`/`\subsection`/`\subsubsection`,
+  `\paragraph`, `itemize`/`enumerate`/`description`, `quote`, `center`,
+  `verbatim`, theorem-like environments, `\footnote` (bottom of the page),
+  `\label`/`\ref`/`\eqref` (`(?)` and a report entry when unknown),
+  `\newpage`/`\clearpage`, `\vspace`/`\hspace`/`\noindent`, `\\`/`\newline`.
+- Text: `\textbf` (heavier stroke), `\textit`/`\emph`/`\underline`
+  (underlined), accent commands (`\v{c}` → č), `~`, `--`/`---`, quotes
+  ``` ``..'' ``` and `,,..''`, `\%`, `\&`, `\_`, `\#`, `\$`, `\dots`.
+- Tables: `tabular` (inside or outside `table`/`center`) with `l c r p{..} |`
+  columns, `\hline`, `\cline`, `\multicolumn`, text and inline math in cells,
+  `\caption`. Rules are hand drawn, column widths follow the content, a table
+  wider than the text wraps its `p`/text columns (then scales), and a table
+  is not split across pages unless it is taller than a page.
+- Figures: `\includegraphics` becomes a hand-drawn empty frame with the file
+  name and the caption.
+- Display math: `\[..\]`, `equation`, `align`, `gather`, `multline`,
+  `eqnarray`, `split`/`aligned` inside them (starred forms too); rows on
+  `\\`, alignment at `&`, equation numbers and `\tag{..}` at the right
+  margin. A formula wider than the text is broken at top-level relations,
+  then at top-level `+`/`-` (never inside braces, fractions, roots or
+  delimiters; continuation lines are indented and start with the operator),
+  and only then scaled, never below a readable minimum. Long inline formulas
+  may break across lines.
 
 Formulas: what matplotlib mathtext can lay out, plus MathWriting-style
 LaTeX (`\le`, `\ge`, `\ne`, `\mathcal`, `\\` as set minus, `\sqrt[]`) and
 matrices (`matrix`, `pmatrix`, `bmatrix`, `cases`, …), which are rebuilt from
-stacked fractions. On the first 2,000 labels of MathWriting's `valid` split
-the engine lays out 100 % (`python scripts/mathtext_support.py`).
+stacked fractions with evenly spaced rows; `\boxed` (hand-drawn box),
+`\cancel`/`\bcancel`/`\xcancel` (strike over the ink), `\underbrace`/
+`\overbrace` with labels, `\underline`, `\text`/`\mathrm`/`\operatorname`,
+`\dfrac`/`\tfrac`, `\limits`, spacing commands; `\displaystyle` is ignored. On all 15,674 labels of MathWriting's `valid` split the
+engine lays out 100 % (`python scripts/mathtext_support.py --limit 0`).
 
 ## Python API
 
