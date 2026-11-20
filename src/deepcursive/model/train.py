@@ -205,6 +205,9 @@ def train(config: TrainConfig, log=print) -> dict:
         lr=config.lr,
         betas=(0.9, 0.98),
     )
+    # "auto" = fp16 autocast on CUDA only. On MPS (M4, torch 2.15) it measured no faster
+    # (22.6k vs 22.5k tokens/s, preset s, real batches) and, without a GradScaler there,
+    # trained measurably worse: +0.05 loss after 300 identical steps (see git log).
     use_amp = config.amp == "on" or (config.amp == "auto" and device.type == "cuda")
     scaler = torch.amp.GradScaler(device.type, enabled=use_amp and device.type == "cuda")
 
