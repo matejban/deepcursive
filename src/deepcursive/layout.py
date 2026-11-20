@@ -624,6 +624,11 @@ class PageBuilder:
                 # Spacious layouts keep the full clearance instead of squeezing past the pen width.
                 self.CONTACT_GAP = max(STROKE_WIDTH + 1.5, 0.5 * self.CLEARANCE)
                 self.CONTACT_COLUMNS = 0
+        self._airy = (
+            options.clearance != LayoutOptions.clearance
+            or options.extra_skip != LayoutOptions.extra_skip
+            or options.min_line_rows != LayoutOptions.min_line_rows
+        )
         self.pages: list[Page] = [Page()]
         #: Called with no arguments after a line was placed.
         self.on_place: Callable[[], None] | None = None
@@ -780,6 +785,12 @@ class PageBuilder:
         strokes = box.shifted(x, 0.0)
         if wobble:
             strokes = self._imperfect(strokes, x)
+        saved_bottom = None
+        if block and self._airy and not self.at_page_top:
+            finite = self._bottom[np.isfinite(self._bottom)]
+            if finite.size:
+                saved_bottom = self._bottom
+                self._bottom = np.maximum(self._bottom, float(finite.max()))
         notes = notes or []
         extra = len(notes) + (1 if notes and not self._notes else 0)
         row = self._choose_row(strokes, box.ascent, box.descent, extra)
@@ -789,6 +800,8 @@ class PageBuilder:
             row = self._choose_row(strokes, box.ascent, box.descent, extra)
             if row is None:  # taller than a page: put it at the top anyway
                 row = self.opt.first_row
+        elif saved_bottom is not None and not strokes:
+            self._bottom = saved_bottom
         y = row * self.opt.pitch
         off = np.array([0.0, y], dtype=np.float32)
         strokes = [s + off for s in strokes]
@@ -802,6 +815,8 @@ class PageBuilder:
         if block and strokes:
             low = max(float(s[:, 1].max()) for s in strokes)
             self._bottom = np.maximum(self._bottom, low)
+            if self._airy:
+                self.row = max(self.row, self.ink_row)
         return x, y
 
     def _imperfect(self, strokes: list[Stroke], x0: float) -> list[Stroke]:

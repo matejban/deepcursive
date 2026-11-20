@@ -13,6 +13,7 @@ import pytest
 from deepcursive import cli
 from deepcursive.document import (
     Document,
+    Figure,
     Heading,
     LineBreak,
     ListBlock,
@@ -570,3 +571,36 @@ def test_airy_table_bottom_rule_clears_descenders(synthetic_bank):
     bot_rule = max(hrules, key=lambda s: float(s[:, 1].mean()))
     text_bot = max(float(s[:, 1].max()) for s in text_strokes)
     assert float(bot_rule[:, 1].min()) - text_bot >= 3.5
+
+
+def test_airy_block_figure_goes_below_preceding_short_line(synthetic_bank):
+    """A centered figure block must sit strictly below a short preceding line, never beside it."""
+    opt = replace(LAYOUT_PRESETS["airy"], **QUIET)
+    # Full line followed by a very short last line on the left (x < figure_left), then a centered figure.
+    para = Paragraph([Text("tekst " * 10), LineBreak(), Text("x.")])
+    fig = Figure([], "rc_krug.pdf", 0.55)
+    setter = _setter(synthetic_bank, opt)
+    pages = layout_document(Document([para, fig]), setter)
+    assert len(pages) == 1
+    strokes = pages[0].strokes
+    # The figure frame is a closed polyline spanning > 150 pt horizontally and > 50 pt vertically.
+    fig_idx = next(i for i, s in enumerate(strokes) if np.ptp(s[:, 0]) > 150 and np.ptp(s[:, 1]) > 50)
+    para_bot = max(float(s[:, 1].max()) for s in strokes[:fig_idx])
+    fig_top = min(float(s[:, 1].min()) for s in strokes[fig_idx:])
+    assert fig_top - para_bot >= opt.clearance - 0.5
+
+
+def test_airy_block_after_table_keeps_extra_skip_gap(synthetic_bank):
+    """A heading after a multi-row table in airy must keep its blank-row gap (not just clearance)."""
+    opt = replace(LAYOUT_PRESETS["airy"], **QUIET)
+    table = Table([[TableCell([Text(f"r{i}")])] for i in range(4)], ["l"], [None], [1, 1], [1] * 5, {})
+    setter = _setter(synthetic_bank, opt)
+    pages = layout_document(Document([table, Heading(3, [Text("Podnaslov")])]), setter)
+    assert len(pages) == 1
+    strokes = pages[0].strokes
+    vrules = [i for i, s in enumerate(strokes) if np.ptp(s[:, 1]) > 30 and np.ptp(s[:, 0]) < 4]
+    last_table_idx = max(vrules)
+    tbl_bot = max(float(s[:, 1].max()) for s in strokes[: last_table_idx + 1])
+    head_top = min(float(s[:, 1].min()) for s in strokes[last_table_idx + 1 :])
+    # With extra_skip=1, the gap below the table bottom rule exceeds one grid pitch.
+    assert head_top - tbl_bot > opt.pitch
