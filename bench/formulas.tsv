@@ -1,0 +1,267 @@
+# DeepCursive coverage benchmark: formula constructs. Level 1 = one construct; 2 = two nested (class-pair covering design, see README); 3 = formulas students write (self-written); 4 = stress.
+# tokens_in_model_vocab: all tokens in the formula model's vocabulary (computed); in_model_vocab_after_rewrite: same after the MathWriting rewrite in README.md; oov_tokens lists tokens still missing after it. in_renderer/renderer_how as in symbols.tsv. n_tokens: MathWriting-scheme token count.
+# Level 2 constructs: '<outer class><inner class>,<outer>><inner>'; classes V vertical stack, S scripts/limits, E enclosure, M marks above/below.
+# items per level: L1=97 (vocab yes 32, vocab after rewrite 86, renderer yes 96), L2=55 (vocab yes 20, vocab after rewrite 41, renderer yes 55), L3=60 (vocab yes 34, vocab after rewrite 56, renderer yes 60), L4=50 (vocab yes 39, vocab after rewrite 49, renderer yes 50)
+id	level	constructs	latex	tokens_in_model_vocab	in_model_vocab_after_rewrite	in_renderer	renderer_how	n_tokens	oov_tokens
+f1-001	1	frac	\frac{a}{b}	yes	yes	yes	bank	7	
+f1-002	1	frac,inline	\tfrac{1}{2}	no	yes	yes	bank	7	
+f1-003	1	frac,display	\dfrac{x}{y}	no	yes	yes	bank	7	
+f1-004	1	slash_frac	a / b	yes	yes	yes	bank	3	
+f1-005	1	sqrt	\sqrt{x}	yes	yes	yes	bank+procedural	4	
+f1-006	1	nroot	\sqrt[3]{x}	yes	yes	yes	bank+procedural	7	
+f1-007	1	nroot	\sqrt[n]{a}	yes	yes	yes	bank+procedural	7	
+f1-008	1	sup	x^{2}	yes	yes	yes	bank	5	
+f1-009	1	sup	e^{x}	yes	yes	yes	bank	5	
+f1-010	1	sub	x_{i}	yes	yes	yes	bank	5	
+f1-011	1	sub	a_{n}	yes	yes	yes	bank	5	
+f1-012	1	subsup	x_{i}^{2}	yes	yes	yes	bank	9	
+f1-013	1	presub	{}_{n}C_{k}	yes	yes	yes	bank	11	
+f1-014	1	sum_limits	\sum_{i=1}^{n} i	yes	yes	yes	bank	12	
+f1-015	1	prod_limits	\prod_{k=1}^{n} k	yes	yes	yes	bank	12	
+f1-016	1	int_limits	\int_{a}^{b} f ( x ) d x	yes	yes	yes	bank	15	
+f1-017	1	int_nolimits	\int f ( x ) d x	yes	yes	yes	bank	7	
+f1-018	1	oint	\oint_{C} f d z	yes	yes	yes	bank	8	
+f1-019	1	iint_region	\iint_{D} f d A	yes	yes	yes	bank	8	
+f1-020	1	bigcup_limits	\bigcup_{i=1}^{n} A_{i}	yes	yes	yes	bank	16	
+f1-021	1	lim	\lim_{x \to 0} f ( x )	no	yes	yes	bank	11	
+f1-022	1	limsup	\limsup_{n \to \infty} a_{n}	no	yes	yes	bank	12	
+f1-023	1	liminf	\liminf_{n \to \infty} a_{n}	no	yes	yes	bank	12	
+f1-024	1	max_sub	\max_{x \in A} f ( x )	no	yes	yes	bank	11	
+f1-025	1	min_sub	\min_{i} x_{i}	no	yes	yes	bank	10	
+f1-026	1	sup_inf	\sup_{x} f ( x )	no	yes	yes	bank	9	
+f1-027	1	argmax	\arg\max_{x} f ( x )	no	yes	yes	bank	10	
+f1-028	1	binom	\binom{n}{k}	no	no	yes	bank	7	\binom
+f1-029	1	matrix	\begin{matrix} a & b \\ c & d \end{matrix}	yes	yes	yes	bank	9	
+f1-030	1	pmatrix	\begin{pmatrix} a & b \\ c & d \end{pmatrix}	no	yes	yes	bank	9	
+f1-031	1	bmatrix	\begin{bmatrix} a & b \\ c & d \end{bmatrix}	no	yes	yes	bank	9	
+f1-032	1	vmatrix	\begin{vmatrix} a & b \\ c & d \end{vmatrix}	no	yes	yes	bank	9	
+f1-033	1	Vmatrix	\begin{Vmatrix} a & b \\ c & d \end{Vmatrix}	no	yes	yes	bank	27	
+f1-034	1	Bmatrix	\begin{Bmatrix} a & b \\ c & d \end{Bmatrix}	no	yes	yes	bank	27	
+f1-035	1	column_vector	\begin{pmatrix} x \\ y \\ z \end{pmatrix}	no	yes	yes	bank	7	
+f1-036	1	array	\begin{array}{cc} 1 & 2 \\ 3 & 4 \end{array}	no	yes	yes	bank	13	
+f1-037	1	cases	f ( x ) = \begin{cases} 1 & x > 0 \\ 0 & x \le 0 \end{cases}	no	yes	yes	bank	18	
+f1-038	1	hat	\hat{y}	yes	yes	yes	bank	4	
+f1-039	1	bar	\bar{x}	no	yes	yes	bank+procedural	4	
+f1-040	1	tilde	\tilde{x}	yes	yes	yes	bank	4	
+f1-041	1	vec	\vec{v}	yes	yes	yes	bank	4	
+f1-042	1	dot_accent	\dot{x}	yes	yes	yes	bank	4	
+f1-043	1	ddot_accent	\ddot{x}	no	no	yes	bank+procedural	4	\ddot
+f1-044	1	widehat	\widehat{x y}	no	no	yes	bank	5	\widehat
+f1-045	1	overline	\overline{A B}	yes	yes	yes	bank	5	
+f1-046	1	underline	\underline{x}	yes	yes	yes	bank	4	
+f1-047	1	overbrace	\overbrace{a + b}^{2}	no	no	yes	bank	10	\overbrace
+f1-048	1	underbrace	\underbrace{a + b}_{n}	no	no	yes	bank	10	\underbrace
+f1-049	1	overset	\overset{d}{=}	no	no	yes	bank	7	\overset
+f1-050	1	stackrel	\stackrel{?}{=}	no	no	yes	bank	7	\stackrel
+f1-051	1	xrightarrow	A \xrightarrow{f} B	no	no	yes	bank	6	\xrightarrow
+f1-052	1	text	x = 1 \text{ ako } y > 0	no	yes	yes	bank	12	
+f1-053	1	mathrm	\mathrm{d} x	no	yes	yes	bank	5	
+f1-054	1	operatorname	\operatorname{rang} A	no	yes	yes	bank	8	
+f1-055	1	spacing	a \, b \: c \; d \quad e \qquad f	no	yes	yes	bank	11	
+f1-056	1	spacing_neg	a \! b	no	yes	yes	bank	3	
+f1-057	1	left_right_paren	\left( \frac{a}{b} \right)	no	yes	yes	bank	11	
+f1-058	1	left_right_bracket	\left[ \frac{a}{b} \right]	no	yes	yes	bank	11	
+f1-059	1	left_right_brace	\left\{ \frac{a}{b} \right\}	no	yes	yes	bank	11	
+f1-060	1	left_right_abs	\left| \frac{a}{b} \right|	no	yes	yes	bank	11	
+f1-061	1	left_right_norm	\left\| \frac{a}{b} \right\|	no	yes	yes	bank	11	
+f1-062	1	left_right_angle	\left\langle \frac{a}{b} \right\rangle	no	yes	yes	bank	11	
+f1-063	1	left_right_floor	\left\lfloor \frac{n}{2} \right\rfloor	no	yes	yes	bank	11	
+f1-064	1	left_right_ceil	\left\lceil \frac{n}{2} \right\rceil	no	yes	yes	bank	11	
+f1-065	1	left_right_evaluation	\left. \frac{d f}{d x} \right|_{x=0}	no	yes	yes	bank	19	
+f1-066	1	big_paren	\big( x \big) \Big( x \Big) \bigg( x \bigg)	no	yes	yes	bank	15	
+f1-067	1	func_sin	\sin x	no	yes	yes	bank	2	
+f1-068	1	func_cos	\cos x	no	yes	yes	bank	2	
+f1-069	1	func_tan	\tan x	no	yes	yes	bank	2	
+f1-070	1	func_cot	\cot x	no	yes	yes	bank	2	
+f1-071	1	func_arcsin	\arcsin x	no	yes	yes	bank	2	
+f1-072	1	func_sinh	\sinh x	no	yes	yes	bank	2	
+f1-073	1	func_log	\log x	no	yes	yes	bank	2	
+f1-074	1	func_ln	\ln x	no	yes	yes	bank	2	
+f1-075	1	func_log_base	\log_{2} x	no	yes	yes	bank	6	
+f1-076	1	func_exp	\exp x	no	yes	yes	bank	2	
+f1-077	1	func_det	\det A	no	yes	yes	bank	2	
+f1-078	1	func_dim	\dim V	no	yes	yes	bank	2	
+f1-079	1	func_ker	\ker f	no	yes	yes	bank	2	
+f1-080	1	func_gcd	\gcd ( a , b )	no	yes	yes	bank	6	
+f1-081	1	func_deg	\deg p	no	yes	yes	bank	2	
+f1-082	1	func_arg	\arg z	no	yes	yes	bank	2	
+f1-083	1	func_pmod	a \equiv b \pmod{n}	no	yes	yes	bank	7	
+f1-084	1	func_bmod	a \bmod n	no	yes	yes	bank	3	
+f1-085	1	boxed	\boxed{x = 1}	no	no	yes	bank	6	\boxed
+f1-086	1	cancel	\cancel{x}	no	no	yes	bank	4	\cancel
+f1-087	1	not_slash	a \not\in B	yes	yes	yes	bank	4	
+f1-088	1	prime_sup	f^{\prime \prime} ( x )	yes	yes	yes	bank	9	
+f1-089	1	degree	90^{\circ}	yes	yes	yes	bank	6	
+f1-090	1	factorial	n !	yes	yes	yes	bank	2	
+f1-091	1	align_amp	\begin{aligned} a & = b \\ c & = d \end{aligned}	no	yes	no	unsupported:unsupported construct \begin	11	
+f1-092	1	multiline_rows	x = 1 \\ y = 2	yes	yes	yes	bank	7	
+f1-093	1	display_size_sum	\displaystyle \sum_{i=1}^{n} i	no	yes	yes	bank	13	
+f1-094	1	text_size_sum	\textstyle \sum_{i=1}^{n} i	no	yes	yes	bank	13	
+f1-095	1	substack	\sum_{\substack{i < n \\ i \ne j}} a_{i}	no	no	yes	bank	19	\substack
+f1-096	1	decimal_comma	x = 3{,}14	yes	yes	yes	bank	8	
+f1-097	1	large_number	10^{-6} = 0{,}000001	yes	yes	yes	bank	18	
+f2-001	2	VV,frac>binom	\frac{1}{\binom{n}{k}}	no	no	yes	bank	13	\binom
+f2-002	2	VV,pmatrix>frac	\begin{pmatrix} \frac{1}{2} & 0 \\ 0 & \frac{3}{4} \end{pmatrix}	no	yes	yes	bank	21	
+f2-003	2	VV,binom>frac	\binom{n}{\frac{n}{2}}	no	no	yes	bank	13	\binom
+f2-004	2	VV,cases>frac	\begin{cases} \frac{1}{x} & x \ne 0 \\ 0 & x = 0 \end{cases}	no	yes	yes	bank	19	
+f2-005	2	VS,frac>subsup	\frac{x_{1}^{2}}{y_{1}^{2}}	yes	yes	yes	bank	23	
+f2-006	2	VS,cases>sum_limits	\begin{cases} \sum_{i=1}^{n} i & n > 0 \\ 0 & n = 0 \end{cases}	no	yes	yes	bank	24	
+f2-007	2	VS,binom>sub	\binom{n_{1}}{k_{1}}	no	no	yes	bank	15	\binom
+f2-008	2	VE,frac>sqrt	\frac{\sqrt{x + 1}}{2}	yes	yes	yes	bank+procedural	12	
+f2-009	2	VE,pmatrix>nroot	\begin{pmatrix} \sqrt[3]{a} & b \\ c & \sqrt[3]{d} \end{pmatrix}	no	yes	yes	bank+procedural	21	
+f2-010	2	VE,frac>abs	\frac{\left| x \right|}{x}	no	yes	yes	bank	11	
+f2-011	2	VM,frac>bar,hat	\frac{\bar{x} - \mu}{\hat{\sigma}}	no	yes	yes	bank+procedural	15	
+f2-012	2	VM,cases>vec,tilde	\begin{cases} \vec{v} & t > 0 \\ \tilde{v} & t \le 0 \end{cases}	no	yes	yes	bank	19	
+f2-013	2	SV,sup>frac	e^{\frac{x}{2}}	yes	yes	yes	bank	11	
+f2-014	2	SV,sum_limits>frac	\sum_{k=0}^{\frac{n}{2}} a_{k}	yes	yes	yes	bank	22	
+f2-015	2	SV,sub>binom	a_{\binom{n}{2}}	no	no	yes	bank	11	\binom
+f2-016	2	SS,sub>sub	x_{i_{j}}	yes	yes	yes	bank	9	
+f2-017	2	SS,int_limits>sup	\int_{0}^{x^{2}} t d t	yes	yes	yes	bank	16	
+f2-018	2	SS,sup>sup	2^{2^{n}}	yes	yes	yes	bank	9	
+f2-019	2	SE,sup>sqrt	e^{\sqrt{t}}	yes	yes	yes	bank+procedural	8	
+f2-020	2	SE,sum_limits>sqrt	\sum_{i=1}^{\sqrt{n}} i	yes	yes	yes	bank+procedural	15	
+f2-021	2	SE,sub>abs	x_{\left| k \right|}	no	yes	yes	bank	9	
+f2-022	2	SM,sup>overline	e^{\overline{z}}	yes	yes	yes	bank	8	
+f2-023	2	SM,lim>vec	\lim_{\vec{x} \to \vec{0}} f ( \vec{x} )	no	yes	yes	bank	20	
+f2-024	2	SM,subsup>hat	x_{\hat{i}}^{\hat{j}}	yes	yes	yes	bank	15	
+f2-025	2	EV,sqrt>frac	\sqrt{\frac{a}{b}}	yes	yes	yes	bank+procedural	10	
+f2-026	2	EV,left_right>pmatrix	\left( \begin{matrix} a & b \\ c & d \end{matrix} \right)^{-1}	no	yes	yes	bank	18	
+f2-027	2	EV,boxed>binom	\boxed{\binom{n}{2}}	no	no	yes	bank	10	\binom \boxed
+f2-028	2	ES,sqrt>sup	\sqrt{x^{2} + y^{2}}	yes	yes	yes	bank+procedural	14	
+f2-029	2	ES,left_right>sum_limits	\left( \sum_{i=1}^{n} x_{i} \right)^{2}	no	yes	yes	bank	24	
+f2-030	2	ES,nroot>subsup	\sqrt[n]{a_{1}^{2}}	yes	yes	yes	bank+procedural	15	
+f2-031	2	EE,sqrt>abs	\sqrt{\left| x \right|}	no	yes	yes	bank+procedural	8	
+f2-032	2	EE,boxed>nroot	\boxed{\sqrt[n]{a}}	no	no	yes	bank+procedural	10	\boxed
+f2-033	2	EE,abs>left_right	\left| \left( a + b \right) \right|	no	yes	yes	bank	11	
+f2-034	2	EM,sqrt>bar	\sqrt{\bar{x}}	no	yes	yes	bank+procedural	7	
+f2-035	2	EM,abs>vec	\left\| \vec{v} \right\|	no	yes	yes	bank	8	
+f2-036	2	EM,boxed>hat	\boxed{\hat{\theta}}	no	no	yes	bank	7	\boxed
+f2-037	2	MV,overline>frac	\overline{\frac{a}{b}}	yes	yes	yes	bank	10	
+f2-038	2	MV,underbrace>frac	\underbrace{\frac{1}{2} + \frac{1}{4}}_{n}	no	no	yes	bank	22	\underbrace
+f2-039	2	MS,overline>sub	\overline{x_{1} x_{2}}	yes	yes	yes	bank	13	
+f2-040	2	MS,underbrace>sub	\underbrace{a_{1} + a_{2} + a_{3}}_{3}	no	no	yes	bank	24	\underbrace
+f2-041	2	ME,overline>sqrt	\overline{\sqrt{z}}	yes	yes	yes	bank+procedural	7	
+f2-042	2	ME,underbrace>sqrt	\underbrace{\sqrt{a} + \sqrt{b}}_{2}	no	no	yes	bank+procedural	16	\underbrace
+f2-043	2	ME,tilde>left_right	\tilde{\left( x \right)}	no	yes	yes	bank	8	
+f2-044	2	MM,overline>overline	\overline{\overline{z}}	yes	yes	yes	bank	7	
+f2-045	2	MM,vec>hat	\vec{\hat{x}}	yes	yes	yes	bank	7	
+f2-046	2	MM,bar>tilde	\bar{\tilde{x}}	no	yes	yes	bank+procedural	7	
+f2-047	2	SV,int_limits>frac	\int_{0}^{\frac{\pi}{2}} \sin x d x	no	yes	yes	bank	19	
+f2-048	2	SE,lim>sqrt	\lim_{x \to \sqrt{2}} f ( x )	no	yes	yes	bank+procedural	14	
+f2-049	2	VS,frac>lim	\frac{1}{\lim_{n \to \infty} a_{n}}	no	yes	yes	bank	18	
+f2-050	2	ES,abs>int_limits	\left| \int_{a}^{b} f d x \right|	no	yes	yes	bank	16	
+f2-051	2	MS,hat>sup	\hat{x}^{2}	yes	yes	yes	bank	8	
+f2-052	2	VM,binom>overline	\binom{\overline{n}}{k}	no	no	yes	bank	10	\binom
+f2-053	2	VE,frac>boxed	\frac{\boxed{x}}{2}	no	no	yes	bank	10	\boxed
+f2-054	2	EV,boxed>cases	\boxed{f ( x ) = \begin{cases} 1 & x > 0 \\ 0 & x \le 0 \end{cases}}	no	no	yes	bank	21	\boxed
+f2-055	2	SM,sum_limits>underbrace	\sum_{i=1}^{n} \underbrace{( x_{i} - 1 )}_{d_{i}}	no	no	yes	bank	31	\underbrace
+f3-001	3	calculus,lim,frac	\lim_{h \to 0} \frac{f ( x + h ) - f ( x )}{h}	no	yes	yes	bank	24	
+f3-002	3	calculus,int_limits,frac	\int_{0}^{1} x^{n} d x = \frac{1}{n + 1}	yes	yes	yes	bank	26	
+f3-003	3	calculus,sum_limits,frac	e^{x} = \sum_{n=0}^{\infty} \frac{x^{n}}{n !}	yes	yes	yes	bank	29	
+f3-004	3	calculus,frac,partial	\frac{\partial^{2} u}{\partial x^{2}} + \frac{\partial^{2} u}{\partial y^{2}} = 0	yes	yes	yes	bank	37	
+f3-005	3	calculus,int,frac	\int u d v = u v - \int v d u	yes	yes	yes	bank	12	
+f3-006	3	calculus,sum_limits,frac,sup	f ( x ) = \sum_{k=0}^{n} \frac{f^{( k )} ( a )}{k !} ( x - a )^{k}	yes	yes	yes	bank	42	
+f3-007	3	calculus,int_limits,sqrt	\int_{-\infty}^{\infty} e^{-x^{2}} d x = \sqrt{\pi}	yes	yes	yes	bank+procedural	27	
+f3-008	3	calculus,lim,frac,func	\lim_{x \to 0} \frac{\sin x}{x} = 1	no	yes	yes	bank	17	
+f3-009	3	linalg,vmatrix	\det \begin{vmatrix} a & b \\ c & d \end{vmatrix} = a d - b c	no	yes	yes	bank	16	
+f3-010	3	linalg,sup,vec	A \vec{x} = \lambda \vec{x}	yes	yes	yes	bank	11	
+f3-011	3	linalg,pmatrix,sup	\begin{pmatrix} a & b \\ c & d \end{pmatrix}^{-1} = \frac{1}{a d - b c} \begin{pmatrix} d & -b \\ -c & a \end{pmatrix}	no	yes	yes	bank	37	
+f3-012	3	linalg,sup,sub	( A B )^{T} = B^{T} A^{T}	yes	yes	yes	bank	19	
+f3-013	3	linalg,abs,frac	\cos \theta = \frac{\langle u , v \rangle}{\| u \| \| v \|}	no	yes	yes	bank	19	
+f3-014	3	linalg,sum_limits,sub	( A B )_{i j} = \sum_{k=1}^{n} a_{i k} b_{k j}	yes	yes	yes	bank	33	
+f3-015	3	linalg,func	\dim \ker A + \operatorname{rang} A = n	no	yes	yes	bank	14	
+f3-016	3	linalg,sqrt,sum_limits	\| x \|_{2} = \sqrt{\sum_{i=1}^{n} x_{i}^{2}}	yes	yes	yes	bank+procedural	31	
+f3-017	3	prob,frac,sub	P ( A | B ) = \frac{P ( B | A ) P ( A )}{P ( B )}	yes	yes	yes	bank	26	
+f3-018	3	prob,frac,sqrt,sup	f ( x ) = \frac{1}{\sigma \sqrt{2 \pi}} e^{-\frac{( x - \mu )^{2}}{2 \sigma^{2}}}	yes	yes	yes	bank+procedural	42	
+f3-019	3	prob,sum_limits,frac,bar	\bar{x} = \frac{1}{n} \sum_{i=1}^{n} x_{i}	no	yes	yes	bank+procedural	28	
+f3-020	3	prob,binom,sup	P ( X = k ) = \binom{n}{k} p^{k} ( 1 - p )^{n - k}	no	no	yes	bank	30	\binom
+f3-021	3	prob,mathbb,sup	\operatorname{Var} ( X ) = \mathbb{E} [ X^{2} ] - ( \mathbb{E} [ X ] )^{2}	no	yes	yes	bank	29	
+f3-022	3	prob,frac,sup	P ( X = k ) = \frac{\lambda^{k} e^{-\lambda}}{k !}	yes	yes	yes	bank	25	
+f3-023	3	prob,sim,sub	X \sim \mathcal{N} ( \mu , \sigma^{2} )	no	no	yes	bank	15	\mathcal
+f3-024	3	prob,frac,sqrt,bar	z = \frac{\bar{x} - \mu}{\sigma / \sqrt{n}}	no	yes	yes	bank+procedural	19	
+f3-025	3	infotheory,sum_limits,func_log	H ( X ) = - \sum_{i=1}^{n} p_{i} \log_{2} p_{i}	no	yes	yes	bank	32	
+f3-026	3	infotheory,sum,frac,func_log	I ( X ; Y ) = \sum_{x , y} p ( x , y ) \log \frac{p ( x , y )}{p ( x ) p ( y )}	no	yes	yes	bank	40	
+f3-027	3	infotheory,frac,func_log	C = B \log_{2} \left( 1 + \frac{S}{N} \right)	no	yes	yes	bank	21	
+f3-028	3	infotheory,sum,frac,func_log,parallel	D ( p \| q ) = \sum_{x} p ( x ) \log \frac{p ( x )}{q ( x )}	no	yes	yes	bank	30	
+f3-029	3	infotheory,relation	H ( X , Y ) = H ( X ) + H ( Y | X )	yes	yes	yes	bank	18	
+f3-030	3	infotheory,sum_limits,sup	\sum_{i=1}^{n} 2^{-l_{i}} \le 1	yes	yes	yes	bank	23	
+f3-031	3	infotheory,max_sub	C = \max_{p ( x )} I ( X ; Y )	no	yes	yes	bank	16	
+f3-032	3	discrete,binom,sum_limits	\sum_{k=0}^{n} \binom{n}{k} = 2^{n}	no	no	yes	bank	24	\binom
+f3-033	3	discrete,logic,arrow	\neg ( p \land q ) \iff \neg p \lor \neg q	no	yes	yes	bank	12	
+f3-034	3	discrete,set,mathbb	A \cup B = \{ x : x \in A \lor x \in B \}	no	yes	yes	bank	15	
+f3-035	3	discrete,abs,set	| A \cup B | = | A | + | B | - | A \cap B |	yes	yes	yes	bank	19	
+f3-036	3	discrete,func_pmod,sup	a^{p - 1} \equiv 1 \pmod{p}	no	yes	yes	bank	13	
+f3-037	3	discrete,quantifier,mathbb	\forall n \in \mathbb{N} \exists m \in \mathbb{N} : m > n	yes	yes	yes	bank	12	
+f3-038	3	discrete,cases,sub	F_{n} = \begin{cases} n & n \le 1 \\ F_{n-1} + F_{n-2} & n > 1 \end{cases}	no	yes	yes	bank	33	
+f3-039	3	discrete,frac,factorial	\binom{n}{k} = \frac{n !}{k ! ( n - k ) !}	no	no	yes	bank	23	\binom
+f3-040	3	physics,frac,sup	F = G \frac{m_{1} m_{2}}{r^{2}}	yes	yes	yes	bank	23	
+f3-041	3	physics,sup	E = m c^{2}	yes	yes	yes	bank	8	
+f3-042	3	physics,vec,nabla	\nabla \times \vec{E} = - \frac{\partial \vec{B}}{\partial t}	yes	yes	yes	bank	20	
+f3-043	3	physics,frac,hbar,partial	i \hbar \frac{\partial \psi}{\partial t} = - \frac{\hbar^{2}}{2 m} \nabla^{2} \psi + V \psi	yes	yes	yes	bank	34	
+f3-044	3	physics,oint,vec	\oint_{C} \vec{B} \cdot d \vec{l} = \mu_{0} I	yes	yes	yes	bank	22	
+f3-045	3	physics,frac,sqrt	T = 2 \pi \sqrt{\frac{l}{g}}	yes	yes	yes	bank+procedural	14	
+f3-046	3	physics,frac,sup,sub	\frac{1}{2} m v^{2} + m g h = \text{konst.}	no	yes	yes	bank	27	
+f3-047	3	signals,int_limits,sup	X ( f ) = \int_{-\infty}^{\infty} x ( t ) e^{-j 2 \pi f t} d t	yes	yes	yes	bank	31	
+f3-048	3	signals,sum_limits,sup,frac	X [ k ] = \sum_{n=0}^{N-1} x [ n ] e^{-j \frac{2 \pi}{N} k n}	yes	yes	yes	bank	38	
+f3-049	3	signals,int_limits,conv	( f * g ) ( t ) = \int_{-\infty}^{\infty} f ( \tau ) g ( t - \tau ) d \tau	yes	yes	yes	bank	31	
+f3-050	3	signals,frac,sup	H ( z ) = \frac{1 - z^{-1}}{1 - 0{,}5 z^{-1}}	yes	yes	yes	bank	31	
+f3-051	3	signals,frac,sub	f_{s} > 2 f_{\max}	no	yes	yes	bank	12	
+f3-052	3	signals,sum_limits,sup	X ( z ) = \sum_{n=-\infty}^{\infty} x [ n ] z^{-n}	yes	yes	yes	bank	27	
+f3-053	3	signals,frac,abs	| H ( j \omega ) | = \frac{1}{\sqrt{1 + ( \omega / \omega_{c} )^{2 n}}}	yes	yes	yes	bank+procedural	33	
+f3-054	3	numerical,frac,sub,prime	x_{n+1} = x_{n} - \frac{f ( x_{n} )}{f' ( x_{n} )}	no	yes	yes	bank	36	
+f3-055	3	numerical,frac,sum_limits	\int_{a}^{b} f d x \approx \frac{h}{2} \left( f_{0} + 2 \sum_{i=1}^{n-1} f_{i} + f_{n} \right)	no	yes	yes	bank	55	
+f3-056	3	numerical,abs,frac	\frac{\| x - \tilde{x} \|}{\| x \|} \le \kappa ( A ) \frac{\| b - \tilde{b} \|}{\| b \|}	yes	yes	yes	bank	37	
+f3-057	3	numerical,sub,sup	\kappa ( A ) = \| A \| \| A^{-1} \|	yes	yes	yes	bank	16	
+f3-058	3	numerical,O,sup	| e_{n+1} | \le C | e_{n} |^{2}	yes	yes	yes	bank	22	
+f3-059	3	numerical,frac,sub	y_{n+1} = y_{n} + h f ( t_{n} , y_{n} )	yes	yes	yes	bank	29	
+f3-060	3	numerical,prod,frac	L_{i} ( x ) = \prod_{j \ne i} \frac{x - x_{j}}{x_{i} - x_{j}}	yes	yes	yes	bank	39	
+f4-001	4	bar_length,frac,len1	\frac{x_{1}}{2}	yes	yes	yes	bank	11	
+f4-002	4	bar_length,frac,len2	\frac{x_{1} + x_{2}}{2}	yes	yes	yes	bank	17	
+f4-003	4	bar_length,frac,len4	\frac{x_{1} + x_{2} + x_{3} + x_{4}}{2}	yes	yes	yes	bank	29	
+f4-004	4	bar_length,frac,len8	\frac{x_{1} + x_{2} + x_{3} + x_{4} + x_{5} + x_{6} + x_{7} + x_{8}}{2}	yes	yes	yes	bank	53	
+f4-005	4	bar_length,frac,len16	\frac{x_{1} + x_{2} + x_{3} + x_{4} + x_{5} + x_{6} + x_{7} + x_{8} + x_{9} + x_{10} + x_{11} + x_{12} + x_{13} + x_{14} + x_{15} + x_{16}}{2}	yes	yes	yes	bank	108	
+f4-006	4	bar_length,frac_denominator,len1	\frac{1}{a_{1}}	yes	yes	yes	bank	11	
+f4-007	4	bar_length,frac_denominator,len2	\frac{1}{a_{1} + a_{2}}	yes	yes	yes	bank	17	
+f4-008	4	bar_length,frac_denominator,len4	\frac{1}{a_{1} + a_{2} + a_{3} + a_{4}}	yes	yes	yes	bank	29	
+f4-009	4	bar_length,frac_denominator,len8	\frac{1}{a_{1} + a_{2} + a_{3} + a_{4} + a_{5} + a_{6} + a_{7} + a_{8}}	yes	yes	yes	bank	53	
+f4-010	4	bar_length,frac_denominator,len16	\frac{1}{a_{1} + a_{2} + a_{3} + a_{4} + a_{5} + a_{6} + a_{7} + a_{8} + a_{9} + a_{10} + a_{11} + a_{12} + a_{13} + a_{14} + a_{15} + a_{16}}	yes	yes	yes	bank	108	
+f4-011	4	bar_length,sqrt,len1	\sqrt{y_{1}}	yes	yes	yes	bank+procedural	8	
+f4-012	4	bar_length,sqrt,len2	\sqrt{y_{1} + y_{2}}	yes	yes	yes	bank+procedural	14	
+f4-013	4	bar_length,sqrt,len4	\sqrt{y_{1} + y_{2} + y_{3} + y_{4}}	yes	yes	yes	bank+procedural	26	
+f4-014	4	bar_length,sqrt,len8	\sqrt{y_{1} + y_{2} + y_{3} + y_{4} + y_{5} + y_{6} + y_{7} + y_{8}}	yes	yes	yes	bank+procedural	50	
+f4-015	4	bar_length,sqrt,len16	\sqrt{y_{1} + y_{2} + y_{3} + y_{4} + y_{5} + y_{6} + y_{7} + y_{8} + y_{9} + y_{10} + y_{11} + y_{12} + y_{13} + y_{14} + y_{15} + y_{16}}	yes	yes	yes	bank+procedural	105	
+f4-016	4	bar_length,overline,len1	\overline{z_{1}}	yes	yes	yes	bank	8	
+f4-017	4	bar_length,overline,len2	\overline{z_{1} + z_{2}}	yes	yes	yes	bank	14	
+f4-018	4	bar_length,overline,len4	\overline{z_{1} + z_{2} + z_{3} + z_{4}}	yes	yes	yes	bank	26	
+f4-019	4	bar_length,overline,len8	\overline{z_{1} + z_{2} + z_{3} + z_{4} + z_{5} + z_{6} + z_{7} + z_{8}}	yes	yes	yes	bank	50	
+f4-020	4	bar_length,overline,len16	\overline{z_{1} + z_{2} + z_{3} + z_{4} + z_{5} + z_{6} + z_{7} + z_{8} + z_{9} + z_{10} + z_{11} + z_{12} + z_{13} + z_{14} + z_{15} + z_{16}}	yes	yes	yes	bank	105	
+f4-021	4	bar_length,sqrt,tail	\sqrt{a + b + c + d + e + f + g} + \frac{x + y}{2} = 1	yes	yes	yes	bank+procedural	28	
+f4-022	4	bar_length,frac,tail	\frac{a + b + c + d + e + f + g + h}{2} - \sqrt{x} = y	yes	yes	yes	bank+procedural	28	
+f4-023	4	deep3,frac	\frac{1}{1 + \frac{1}{1 + \frac{1}{x}}}	yes	yes	yes	bank	23	
+f4-024	4	deep4,frac	\frac{1}{1 + \frac{1}{1 + \frac{1}{1 + \frac{1}{x}}}}	yes	yes	yes	bank	31	
+f4-025	4	deep3,sqrt	\sqrt{1 + \sqrt{1 + \sqrt{x}}}	yes	yes	yes	bank+procedural	14	
+f4-026	4	deep4,sqrt	\sqrt{2 + \sqrt{2 + \sqrt{2 + \sqrt{2}}}}	yes	yes	yes	bank+procedural	19	
+f4-027	4	deep3,sup	a^{b^{c^{d}}}	yes	yes	yes	bank	13	
+f4-028	4	deep3,sub	x_{i_{j_{k}}}	yes	yes	yes	bank	13	
+f4-029	4	deep3,mixed	\sqrt{\frac{1}{n} \sum_{i=1}^{n} ( x_{i} - \bar{x} )^{2}}	no	yes	yes	bank+procedural	37	
+f4-030	4	deep4,mixed	\left( \frac{\sqrt{a^{2} + b^{2}}}{\sum_{k=1}^{n} \frac{1}{k}} \right)^{2}	no	yes	yes	bank+procedural	45	
+f4-031	4	deep4,mixed	e^{-\frac{1}{2} \left( \frac{x - \mu}{\sigma_{1}} \right)^{2}}	no	yes	yes	bank	33	
+f4-032	4	tall,frac_stack	\frac{\frac{a}{b}}{\frac{c}{d}}	yes	yes	yes	bank	19	
+f4-033	4	tall,sum_int	\sum_{i=1}^{n} \int_{0}^{1} \frac{x^{i}}{1 + x^{2}} d x	yes	yes	yes	bank	39	
+f4-034	4	tall,matrix_frac	\begin{pmatrix} \frac{1}{2} \\ \frac{1}{3} \\ \frac{1}{4} \\ \frac{1}{5} \end{pmatrix}	no	yes	yes	bank	33	
+f4-035	4	tall,cases5	f ( n ) = \begin{cases} 0 & n = 0 \\ 1 & n = 1 \\ 2 & n = 2 \\ 3 & n = 3 \\ n & n > 3 \end{cases}	no	yes	yes	bank	36	
+f4-036	4	wide,matrix1x8	\begin{pmatrix} 1 & 2 & 3 & 4 & 5 & 6 & 7 & 8 \end{pmatrix}	no	yes	yes	bank	17	
+f4-037	4	wide,matrix3x6	\begin{bmatrix} 1 & 0 & 0 & 2 & 0 & 1 \\ 0 & 1 & 0 & 3 & 1 & 0 \\ 0 & 0 & 1 & 4 & 0 & 0 \end{bmatrix}	no	yes	yes	bank	37	
+f4-038	4	wide,matrix5x5	\begin{pmatrix} 2 & -1 & 0 & 0 & 0 \\ -1 & 2 & -1 & 0 & 0 \\ 0 & -1 & 2 & -1 & 0 \\ 0 & 0 & -1 & 2 & -1 \\ 0 & 0 & 0 & -1 & 2 \end{pmatrix}	no	yes	yes	bank	59	
+f4-039	4	wide,matrix_dots	\begin{pmatrix} a_{11} & \cdots & a_{1n} \\ \vdots & \ddots & \vdots \\ a_{m1} & \cdots & a_{mn} \end{pmatrix}	no	no	yes	bank+procedural	39	\ddots
+f4-040	4	repeat,digits	1111111111	yes	yes	yes	bank	10	
+f4-041	4	repeat,digits	3{,}14159265358979	yes	yes	yes	bank	18	
+f4-042	4	repeat,letter	x + x + x + x + x + x + x + x + x + x	yes	yes	yes	bank	19	
+f4-043	4	repeat,parens	( ( ( ( a ) ) ) )	yes	yes	yes	bank	9	
+f4-044	4	repeat,int	\int \int \int f d x d y d z	yes	yes	yes	bank	10	
+f4-045	4	repeat,prime	f'''' ( x )	no	yes	yes	bank	8	
+f4-046	4	long,break	a_{1} + a_{2} + a_{3} + a_{4} + a_{5} + a_{6} + a_{7} + a_{8} + a_{9} + a_{10} + a_{11} + a_{12} + a_{13} + a_{14} + a_{15} + a_{16} + a_{17} + a_{18} + a_{19} + a_{20} + a_{21} + a_{22} + a_{23} + a_{24} + a_{25} + a_{26} + a_{27} + a_{28} + a_{29} + a_{30} = S	yes	yes	yes	bank	202	
+f4-047	4	long,break	( a + b )^{5} = a^{5} + 5 a^{4} b + 10 a^{3} b^{2} + 10 a^{2} b^{3} + 5 a b^{4} + b^{5}	yes	yes	yes	bank	63	
+f4-048	4	long,break,frac	\frac{1}{2} + \frac{1}{4} + \frac{1}{8} + \frac{1}{16} + \frac{1}{32} + \frac{1}{64} + \frac{1}{128} + \frac{1}{256} + \frac{1}{512} + \frac{1}{1024} = 1 - \frac{1}{1024}	yes	yes	yes	bank	104	
+f4-049	4	long,break,mixed	H ( X_{1} , X_{2} , \ldots , X_{n} ) = H ( X_{1} ) + H ( X_{2} | X_{1} ) + H ( X_{3} | X_{1} , X_{2} ) + \cdots + H ( X_{n} | X_{1} , \ldots , X_{n-1} )	no	yes	yes	bank+procedural	94	
+f4-050	4	long,nobreak_inside_frac	\frac{a_{1} + a_{2} + a_{3} + a_{4} + a_{5} + a_{6} + a_{7} + a_{8} + a_{9} + a_{10} + a_{11} + a_{12} + a_{13} + a_{14} + a_{15} + a_{16} + a_{17} + a_{18} + a_{19} + a_{20}}{20}	yes	yes	yes	bank	137	

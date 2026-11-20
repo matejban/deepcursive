@@ -1,0 +1,317 @@
+# DeepCursive coverage benchmark: EN text items (cursive and print use the same items). UTF-8, tab-separated, one item per line.
+# items per kind: letter=52, digit=10, punct=41, word=73, word_capital=26, word_caps=3, pair_frequent=24, join_high=34, pangram=2, sentence=7, number_date_unit=27, markdown_inline_math=4, markdown_structure=7; total 310
+# alphabet (26 letters); counts below verified mechanically.
+# word position coverage (start/middle/end) in word items: every letter at all three positions
+# occurrences per letter in all items (lower/upper): a=145/3 b=60/3 c=42/3 d=43/5 e=180/7 f=43/4 g=23/4 h=61/4 i=127/8 j=7/4 k=14/3 l=60/4 m=46/4 n=110/7 o=145/4 p=34/5 q=10/4 r=108/5 s=75/3 t=134/10 u=45/3 v=28/2 w=28/3 x=15/5 y=37/3 z=13/3
+# pangrams: all letters; all letters
+id	kind	text
+en-letter-001	letter	a
+en-letter-002	letter	b
+en-letter-003	letter	c
+en-letter-004	letter	d
+en-letter-005	letter	e
+en-letter-006	letter	f
+en-letter-007	letter	g
+en-letter-008	letter	h
+en-letter-009	letter	i
+en-letter-010	letter	j
+en-letter-011	letter	k
+en-letter-012	letter	l
+en-letter-013	letter	m
+en-letter-014	letter	n
+en-letter-015	letter	o
+en-letter-016	letter	p
+en-letter-017	letter	q
+en-letter-018	letter	r
+en-letter-019	letter	s
+en-letter-020	letter	t
+en-letter-021	letter	u
+en-letter-022	letter	v
+en-letter-023	letter	w
+en-letter-024	letter	x
+en-letter-025	letter	y
+en-letter-026	letter	z
+en-letter-027	letter	A
+en-letter-028	letter	B
+en-letter-029	letter	C
+en-letter-030	letter	D
+en-letter-031	letter	E
+en-letter-032	letter	F
+en-letter-033	letter	G
+en-letter-034	letter	H
+en-letter-035	letter	I
+en-letter-036	letter	J
+en-letter-037	letter	K
+en-letter-038	letter	L
+en-letter-039	letter	M
+en-letter-040	letter	N
+en-letter-041	letter	O
+en-letter-042	letter	P
+en-letter-043	letter	Q
+en-letter-044	letter	R
+en-letter-045	letter	S
+en-letter-046	letter	T
+en-letter-047	letter	U
+en-letter-048	letter	V
+en-letter-049	letter	W
+en-letter-050	letter	X
+en-letter-051	letter	Y
+en-letter-052	letter	Z
+en-digit-001	digit	0
+en-digit-002	digit	1
+en-digit-003	digit	2
+en-digit-004	digit	3
+en-digit-005	digit	4
+en-digit-006	digit	5
+en-digit-007	digit	6
+en-digit-008	digit	7
+en-digit-009	digit	8
+en-digit-010	digit	9
+en-punct-001	punct	.
+en-punct-002	punct	,
+en-punct-003	punct	;
+en-punct-004	punct	:
+en-punct-005	punct	!
+en-punct-006	punct	?
+en-punct-007	punct	…
+en-punct-008	punct	-
+en-punct-009	punct	–
+en-punct-010	punct	—
+en-punct-011	punct	(
+en-punct-012	punct	)
+en-punct-013	punct	[
+en-punct-014	punct	]
+en-punct-015	punct	{
+en-punct-016	punct	}
+en-punct-017	punct	“
+en-punct-018	punct	”
+en-punct-019	punct	"
+en-punct-020	punct	'
+en-punct-021	punct	‘
+en-punct-022	punct	’
+en-punct-023	punct	/
+en-punct-024	punct	\
+en-punct-025	punct	*
+en-punct-026	punct	&
+en-punct-027	punct	%
+en-punct-028	punct	#
+en-punct-029	punct	@
+en-punct-030	punct	§
+en-punct-031	punct	°
+en-punct-032	punct	+
+en-punct-033	punct	=
+en-punct-034	punct	<
+en-punct-035	punct	>
+en-punct-036	punct	~
+en-punct-037	punct	_
+en-punct-038	punct	|
+en-punct-039	punct	$
+en-punct-040	punct	£
+en-punct-041	punct	€
+en-word-001	word	apple
+en-word-002	word	banana
+en-word-003	word	area
+en-word-004	word	bird
+en-word-005	word	about
+en-word-006	word	crab
+en-word-007	word	cat
+en-word-008	word	acid
+en-word-009	word	magic
+en-word-010	word	dog
+en-word-011	word	idea
+en-word-012	word	red
+en-word-013	word	egg
+en-word-014	word	bed
+en-word-015	word	tree
+en-word-016	word	fish
+en-word-017	word	after
+en-word-018	word	leaf
+en-word-019	word	gold
+en-word-020	word	eagle
+en-word-021	word	bag
+en-word-022	word	hat
+en-word-023	word	other
+en-word-024	word	fresh
+en-word-025	word	ink
+en-word-026	word	bite
+en-word-027	word	taxi
+en-word-028	word	jam
+en-word-029	word	major
+en-word-030	word	hajj
+en-word-031	word	kite
+en-word-032	word	make
+en-word-033	word	book
+en-word-034	word	lamp
+en-word-035	word	help
+en-word-036	word	ball
+en-word-037	word	moon
+en-word-038	word	camel
+en-word-039	word	arm
+en-word-040	word	nose
+en-word-041	word	and
+en-word-042	word	fun
+en-word-043	word	open
+en-word-044	word	boat
+en-word-045	word	zero
+en-word-046	word	pen
+en-word-047	word	top
+en-word-048	word	queue
+en-word-049	word	equal
+en-word-050	word	Iraq
+en-word-051	word	rain
+en-word-052	word	car
+en-word-053	word	sun
+en-word-054	word	mist
+en-word-055	word	bus
+en-word-056	word	tea
+en-word-057	word	water
+en-word-058	word	under
+en-word-059	word	build
+en-word-060	word	menu
+en-word-061	word	van
+en-word-062	word	over
+en-word-063	word	rev
+en-word-064	word	towel
+en-word-065	word	snow
+en-word-066	word	xenon
+en-word-067	word	box
+en-word-068	word	yes
+en-word-069	word	payment
+en-word-070	word	eye
+en-word-071	word	zebra
+en-word-072	word	lazy
+en-word-073	word	quiz
+en-word_capital-001	word_capital	Alice
+en-word_capital-002	word_capital	Boston
+en-word_capital-003	word_capital	Cairo
+en-word_capital-004	word_capital	Dublin
+en-word_capital-005	word_capital	Europe
+en-word_capital-006	word_capital	Florence
+en-word_capital-007	word_capital	Geneva
+en-word_capital-008	word_capital	Hanoi
+en-word_capital-009	word_capital	India
+en-word_capital-010	word_capital	Jakarta
+en-word_capital-011	word_capital	Kyoto
+en-word_capital-012	word_capital	London
+en-word_capital-013	word_capital	Madrid
+en-word_capital-014	word_capital	Nairobi
+en-word_capital-015	word_capital	Oslo
+en-word_capital-016	word_capital	Paris
+en-word_capital-017	word_capital	Quebec
+en-word_capital-018	word_capital	Rome
+en-word_capital-019	word_capital	Sydney
+en-word_capital-020	word_capital	Tokyo
+en-word_capital-021	word_capital	Utah
+en-word_capital-022	word_capital	Vienna
+en-word_capital-023	word_capital	Warsaw
+en-word_capital-024	word_capital	Xavier
+en-word_capital-025	word_capital	York
+en-word_capital-026	word_capital	Zurich
+en-word_caps-001	word_caps	IMPORTANT
+en-word_caps-002	word_caps	ENTROPY
+en-word_caps-003	word_caps	QUIZ
+en-pair_frequent-001	pair_frequent	th
+en-pair_frequent-002	pair_frequent	he
+en-pair_frequent-003	pair_frequent	in
+en-pair_frequent-004	pair_frequent	er
+en-pair_frequent-005	pair_frequent	an
+en-pair_frequent-006	pair_frequent	re
+en-pair_frequent-007	pair_frequent	on
+en-pair_frequent-008	pair_frequent	at
+en-pair_frequent-009	pair_frequent	en
+en-pair_frequent-010	pair_frequent	nd
+en-pair_frequent-011	pair_frequent	ti
+en-pair_frequent-012	pair_frequent	es
+en-pair_frequent-013	pair_frequent	or
+en-pair_frequent-014	pair_frequent	te
+en-pair_frequent-015	pair_frequent	of
+en-pair_frequent-016	pair_frequent	ed
+en-pair_frequent-017	pair_frequent	is
+en-pair_frequent-018	pair_frequent	it
+en-pair_frequent-019	pair_frequent	al
+en-pair_frequent-020	pair_frequent	ar
+en-pair_frequent-021	pair_frequent	st
+en-pair_frequent-022	pair_frequent	to
+en-pair_frequent-023	pair_frequent	nt
+en-pair_frequent-024	pair_frequent	ng
+en-join_high-001	join_high	ba
+en-join_high-002	join_high	be
+en-join_high-003	join_high	bi
+en-join_high-004	join_high	bo
+en-join_high-005	join_high	bu
+en-join_high-006	join_high	br
+en-join_high-007	join_high	bl
+en-join_high-008	join_high	oa
+en-join_high-009	join_high	oc
+en-join_high-010	join_high	od
+en-join_high-011	join_high	oe
+en-join_high-012	join_high	og
+en-join_high-013	join_high	oi
+en-join_high-014	join_high	ok
+en-join_high-015	join_high	ol
+en-join_high-016	join_high	om
+en-join_high-017	join_high	on
+en-join_high-018	join_high	oo
+en-join_high-019	join_high	op
+en-join_high-020	join_high	or
+en-join_high-021	join_high	os
+en-join_high-022	join_high	ot
+en-join_high-023	join_high	ou
+en-join_high-024	join_high	ov
+en-join_high-025	join_high	ow
+en-join_high-026	join_high	va
+en-join_high-027	join_high	ve
+en-join_high-028	join_high	vi
+en-join_high-029	join_high	vo
+en-join_high-030	join_high	wa
+en-join_high-031	join_high	we
+en-join_high-032	join_high	wi
+en-join_high-033	join_high	wo
+en-join_high-034	join_high	wr
+en-pangram-001	pangram	Quickly pack the zinc jugs with five dozen extra brown wax gems.
+en-pangram-002	pangram	Jovial wizards quickly box the frumpy gnomes.
+en-sentence-001	sentence	Entropy measures uncertainty.
+en-sentence-002	sentence	The channel has a capacity of two bits.
+en-sentence-003	sentence	Let X be a random variable with a finite set of values.
+en-sentence-004	sentence	If two events are independent, the probability of both is the product of their probabilities.
+en-sentence-005	sentence	Every prefix code satisfies the Kraft inequality, and conversely, any lengths that satisfy it can be realised by some prefix code.
+en-sentence-006	sentence	Shannon showed that a message can be sent over a noisy channel with an arbitrarily small probability of error, provided that the rate stays below the capacity of the channel.
+en-sentence-007	sentence	To compute the mutual information of two variables we first find their joint distribution, then both marginals, and finally add up the contribution of every pair of values, leaving out the terms with probability zero, because by convention zero times the logarithm of zero is zero.
+en-number_date_unit-001	number_date_unit	2026-11-21
+en-number_date_unit-002	number_date_unit	21 Nov 2026
+en-number_date_unit-003	number_date_unit	3.14
+en-number_date_unit-004	number_date_unit	1,000,000
+en-number_date_unit-005	number_date_unit	−5
+en-number_date_unit-006	number_date_unit	12:45
+en-number_date_unit-007	number_date_unit	5 km/h
+en-number_date_unit-008	number_date_unit	9.81 m/s²
+en-number_date_unit-009	number_date_unit	20 °C
+en-number_date_unit-010	number_date_unit	50 %
+en-number_date_unit-011	number_date_unit	e.g.
+en-number_date_unit-012	number_date_unit	i.e.
+en-number_date_unit-013	number_date_unit	etc.
+en-number_date_unit-014	number_date_unit	p. 48
+en-number_date_unit-015	number_date_unit	No. 7
+en-number_date_unit-016	number_date_unit	Dr.
+en-number_date_unit-017	number_date_unit	Fig. 3
+en-number_date_unit-018	number_date_unit	Eq. (2)
+en-number_date_unit-019	number_date_unit	2.5 GHz
+en-number_date_unit-020	number_date_unit	1 GB
+en-number_date_unit-021	number_date_unit	$12.50
+en-number_date_unit-022	number_date_unit	±0.5 mm
+en-number_date_unit-023	number_date_unit	10⁻⁶
+en-number_date_unit-024	number_date_unit	1st
+en-number_date_unit-025	number_date_unit	2nd
+en-number_date_unit-026	number_date_unit	3rd
+en-number_date_unit-027	number_date_unit	4th
+en-markdown_inline_math-001	markdown_inline_math	Let $f(x) = x^2$ for every $x \in \mathbb{R}$.
+en-markdown_inline_math-002	markdown_inline_math	The entropy $H(X) \le \log_2 |\mathcal{X}|$ is maximal for the uniform distribution.
+en-markdown_inline_math-003	markdown_inline_math	We have $\lim_{n \to \infty} (1 + 1/n)^n = e$, which we use in exercise 3.
+en-markdown_inline_math-004	markdown_inline_math	The roots are $x_{1,2} = \frac{-b \pm \sqrt{b^2 - 4ac}}{2a}$ when $D \ge 0$.
+en-markdown_structure-001	markdown_structure	# Information Theory
+en-markdown_structure-002	markdown_structure	## 2. Entropy and Mutual Information
+en-markdown_structure-003	markdown_structure	- first step: find the distribution
+en-markdown_structure-004	markdown_structure	  - sub-item: check that the probabilities sum to one
+en-markdown_structure-005	markdown_structure	1. Definition
+en-markdown_structure-006	markdown_structure	**Note:** logarithms are base 2.
+en-markdown_structure-007	markdown_structure	*Proof.* Follows from Jensen's inequality.

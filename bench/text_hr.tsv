@@ -1,0 +1,457 @@
+# DeepCursive coverage benchmark: HR text items (cursive and print use the same items). UTF-8, tab-separated, one item per line.
+# items per kind: letter=71, digit=10, punct=59, word=107, word_capital=30, word_caps=9, pair_frequent=30, join_high=38, join_diacritic=28, pangram=3, sentence=8, sentence_caps=1, number_date_unit=36, markdown_inline_math=8, markdown_structure=12; total 450
+# alphabet (30 letters, digraphs dž lj nj counted as letters); counts below verified mechanically.
+# word position coverage (start/middle/end) in word items: every letter at all three positions
+# occurrences per letter in all items (lower/upper): a=321/18 b=61/5 c=32/4 č=30/3 ć=24/3 d=80/9 dž=10/5 đ=14/4 e=207/12 f=22/2 g=34/5 h=25/7 i=219/5 j=116/6 k=106/10 l=60/2 lj=22/4 m=83/4 n=136/9 nj=21/4 o=233/7 p=66/9 r=164/7 s=91/6 š=31/4 t=106/6 u=108/8 v=88/5 z=49/5 ž=18/5
+# pangrams: all letters; all letters; all letters
+id	kind	text
+hr-letter-001	letter	a
+hr-letter-002	letter	b
+hr-letter-003	letter	c
+hr-letter-004	letter	č
+hr-letter-005	letter	ć
+hr-letter-006	letter	d
+hr-letter-007	letter	dž
+hr-letter-008	letter	đ
+hr-letter-009	letter	e
+hr-letter-010	letter	f
+hr-letter-011	letter	g
+hr-letter-012	letter	h
+hr-letter-013	letter	i
+hr-letter-014	letter	j
+hr-letter-015	letter	k
+hr-letter-016	letter	l
+hr-letter-017	letter	lj
+hr-letter-018	letter	m
+hr-letter-019	letter	n
+hr-letter-020	letter	nj
+hr-letter-021	letter	o
+hr-letter-022	letter	p
+hr-letter-023	letter	r
+hr-letter-024	letter	s
+hr-letter-025	letter	š
+hr-letter-026	letter	t
+hr-letter-027	letter	u
+hr-letter-028	letter	v
+hr-letter-029	letter	z
+hr-letter-030	letter	ž
+hr-letter-031	letter	A
+hr-letter-032	letter	B
+hr-letter-033	letter	C
+hr-letter-034	letter	Č
+hr-letter-035	letter	Ć
+hr-letter-036	letter	D
+hr-letter-037	letter	Đ
+hr-letter-038	letter	E
+hr-letter-039	letter	F
+hr-letter-040	letter	G
+hr-letter-041	letter	H
+hr-letter-042	letter	I
+hr-letter-043	letter	J
+hr-letter-044	letter	K
+hr-letter-045	letter	L
+hr-letter-046	letter	M
+hr-letter-047	letter	N
+hr-letter-048	letter	O
+hr-letter-049	letter	P
+hr-letter-050	letter	R
+hr-letter-051	letter	S
+hr-letter-052	letter	Š
+hr-letter-053	letter	T
+hr-letter-054	letter	U
+hr-letter-055	letter	V
+hr-letter-056	letter	Z
+hr-letter-057	letter	Ž
+hr-letter-058	letter	Dž
+hr-letter-059	letter	DŽ
+hr-letter-060	letter	Lj
+hr-letter-061	letter	LJ
+hr-letter-062	letter	Nj
+hr-letter-063	letter	NJ
+hr-letter-064	letter	q
+hr-letter-065	letter	w
+hr-letter-066	letter	x
+hr-letter-067	letter	y
+hr-letter-068	letter	Q
+hr-letter-069	letter	W
+hr-letter-070	letter	X
+hr-letter-071	letter	Y
+hr-digit-001	digit	0
+hr-digit-002	digit	1
+hr-digit-003	digit	2
+hr-digit-004	digit	3
+hr-digit-005	digit	4
+hr-digit-006	digit	5
+hr-digit-007	digit	6
+hr-digit-008	digit	7
+hr-digit-009	digit	8
+hr-digit-010	digit	9
+hr-punct-001	punct	.
+hr-punct-002	punct	,
+hr-punct-003	punct	;
+hr-punct-004	punct	:
+hr-punct-005	punct	!
+hr-punct-006	punct	?
+hr-punct-007	punct	…
+hr-punct-008	punct	-
+hr-punct-009	punct	–
+hr-punct-010	punct	—
+hr-punct-011	punct	(
+hr-punct-012	punct	)
+hr-punct-013	punct	[
+hr-punct-014	punct	]
+hr-punct-015	punct	{
+hr-punct-016	punct	}
+hr-punct-017	punct	„
+hr-punct-018	punct	“
+hr-punct-019	punct	”
+hr-punct-020	punct	"
+hr-punct-021	punct	'
+hr-punct-022	punct	‘
+hr-punct-023	punct	’
+hr-punct-024	punct	«
+hr-punct-025	punct	»
+hr-punct-026	punct	/
+hr-punct-027	punct	\
+hr-punct-028	punct	*
+hr-punct-029	punct	&
+hr-punct-030	punct	%
+hr-punct-031	punct	#
+hr-punct-032	punct	@
+hr-punct-033	punct	§
+hr-punct-034	punct	°
+hr-punct-035	punct	+
+hr-punct-036	punct	=
+hr-punct-037	punct	<
+hr-punct-038	punct	>
+hr-punct-039	punct	~
+hr-punct-040	punct	_
+hr-punct-041	punct	|
+hr-punct-042	punct	→
+hr-punct-043	punct	←
+hr-punct-044	punct	↔
+hr-punct-045	punct	⇒
+hr-punct-046	punct	⇔
+hr-punct-047	punct	≈
+hr-punct-048	punct	≠
+hr-punct-049	punct	≤
+hr-punct-050	punct	≥
+hr-punct-051	punct	×
+hr-punct-052	punct	±
+hr-punct-053	punct	·
+hr-punct-054	punct	•
+hr-punct-055	punct	✓
+hr-punct-056	punct	²
+hr-punct-057	punct	³
+hr-punct-058	punct	½
+hr-punct-059	punct	€
+hr-word-001	word	auto
+hr-word-002	word	kamen
+hr-word-003	word	voda
+hr-word-004	word	brod
+hr-word-005	word	sabor
+hr-word-006	word	grob
+hr-word-007	word	cvijet
+hr-word-008	word	ocjena
+hr-word-009	word	zec
+hr-word-010	word	čaj
+hr-word-011	word	učenik
+hr-word-012	word	ključ
+hr-word-013	word	ćup
+hr-word-014	word	kuća
+hr-word-015	word	noć
+hr-word-016	word	dan
+hr-word-017	word	grad
+hr-word-018	word	džep
+hr-word-019	word	narudžba
+hr-word-020	word	bridž
+hr-word-021	word	đak
+hr-word-022	word	međa
+hr-word-023	word	smeđ
+hr-word-024	word	ekran
+hr-word-025	word	more
+hr-word-026	word	fizika
+hr-word-027	word	sofa
+hr-word-028	word	graf
+hr-word-029	word	gora
+hr-word-030	word	noga
+hr-word-031	word	bog
+hr-word-032	word	hrana
+hr-word-033	word	uho
+hr-word-034	word	duh
+hr-word-035	word	igra
+hr-word-036	word	lipa
+hr-word-037	word	dani
+hr-word-038	word	jabuka
+hr-word-039	word	majka
+hr-word-040	word	kraj
+hr-word-041	word	kino
+hr-word-042	word	oko
+hr-word-043	word	znak
+hr-word-044	word	list
+hr-word-045	word	polica
+hr-word-046	word	stol
+hr-word-047	word	ljubav
+hr-word-048	word	polje
+hr-word-049	word	kralj
+hr-word-050	word	mrav
+hr-word-051	word	zima
+hr-word-052	word	dom
+hr-word-053	word	nebo
+hr-word-054	word	san
+hr-word-055	word	njega
+hr-word-056	word	znanje
+hr-word-057	word	konj
+hr-word-058	word	otok
+hr-word-059	word	bor
+hr-word-060	word	selo
+hr-word-061	word	put
+hr-word-062	word	lopta
+hr-word-063	word	slap
+hr-word-064	word	riba
+hr-word-065	word	sat
+hr-word-066	word	sunce
+hr-word-067	word	osa
+hr-word-068	word	nos
+hr-word-069	word	škola
+hr-word-070	word	mišić
+hr-word-071	word	miš
+hr-word-072	word	tata
+hr-word-073	word	sito
+hr-word-074	word	ulica
+hr-word-075	word	ruka
+hr-word-076	word	kraju
+hr-word-077	word	vlak
+hr-word-078	word	ovca
+hr-word-079	word	lav
+hr-word-080	word	zvono
+hr-word-081	word	koza
+hr-word-082	word	mraz
+hr-word-083	word	žaba
+hr-word-084	word	ruža
+hr-word-085	word	muž
+hr-word-086	word	ćelav
+hr-word-087	word	vrećica
+hr-word-088	word	teći
+hr-word-089	word	naći
+hr-word-090	word	čovjek
+hr-word-091	word	ručak
+hr-word-092	word	dječak
+hr-word-093	word	đumbir
+hr-word-094	word	rođak
+hr-word-095	word	tuđ
+hr-word-096	word	svjedodžba
+hr-word-097	word	hodža
+hr-word-098	word	sretan
+hr-word-099	word	fenjer
+hr-word-100	word	sanjar
+hr-word-101	word	fijaker
+hr-word-102	word	šešir
+hr-word-103	word	više
+hr-word-104	word	vješt
+hr-word-105	word	hlače
+hr-word-106	word	mehanika
+hr-word-107	word	strah
+hr-word_capital-001	word_capital	Ana
+hr-word_capital-002	word_capital	Beč
+hr-word_capital-003	word_capital	Cres
+hr-word_capital-004	word_capital	Čakovec
+hr-word_capital-005	word_capital	Ćiro
+hr-word_capital-006	word_capital	Dubrovnik
+hr-word_capital-007	word_capital	Džakarta
+hr-word_capital-008	word_capital	Đakovo
+hr-word_capital-009	word_capital	Europa
+hr-word_capital-010	word_capital	Fužine
+hr-word_capital-011	word_capital	Gospić
+hr-word_capital-012	word_capital	Hvar
+hr-word_capital-013	word_capital	Istra
+hr-word_capital-014	word_capital	Jadran
+hr-word_capital-015	word_capital	Karlovac
+hr-word_capital-016	word_capital	Lika
+hr-word_capital-017	word_capital	Ljubljana
+hr-word_capital-018	word_capital	Mljet
+hr-word_capital-019	word_capital	Nin
+hr-word_capital-020	word_capital	Njemačka
+hr-word_capital-021	word_capital	Osijek
+hr-word_capital-022	word_capital	Pula
+hr-word_capital-023	word_capital	Rijeka
+hr-word_capital-024	word_capital	Split
+hr-word_capital-025	word_capital	Šibenik
+hr-word_capital-026	word_capital	Trogir
+hr-word_capital-027	word_capital	Umag
+hr-word_capital-028	word_capital	Varaždin
+hr-word_capital-029	word_capital	Zagreb
+hr-word_capital-030	word_capital	Žminj
+hr-word_caps-001	word_caps	DŽEP
+hr-word_caps-002	word_caps	LJUBAV
+hr-word_caps-003	word_caps	NJEGA
+hr-word_caps-004	word_caps	ČAŠA
+hr-word_caps-005	word_caps	ĆUK
+hr-word_caps-006	word_caps	ĐAK
+hr-word_caps-007	word_caps	ŠUMA
+hr-word_caps-008	word_caps	ŽABA
+hr-word_caps-009	word_caps	ENTROPIJA
+hr-pair_frequent-001	pair_frequent	je
+hr-pair_frequent-002	pair_frequent	ij
+hr-pair_frequent-003	pair_frequent	na
+hr-pair_frequent-004	pair_frequent	ni
+hr-pair_frequent-005	pair_frequent	ra
+hr-pair_frequent-006	pair_frequent	st
+hr-pair_frequent-007	pair_frequent	ko
+hr-pair_frequent-008	pair_frequent	ov
+hr-pair_frequent-009	pair_frequent	an
+hr-pair_frequent-010	pair_frequent	os
+hr-pair_frequent-011	pair_frequent	pr
+hr-pair_frequent-012	pair_frequent	no
+hr-pair_frequent-013	pair_frequent	ti
+hr-pair_frequent-014	pair_frequent	en
+hr-pair_frequent-015	pair_frequent	ja
+hr-pair_frequent-016	pair_frequent	iz
+hr-pair_frequent-017	pair_frequent	za
+hr-pair_frequent-018	pair_frequent	li
+hr-pair_frequent-019	pair_frequent	po
+hr-pair_frequent-020	pair_frequent	ne
+hr-pair_frequent-021	pair_frequent	ka
+hr-pair_frequent-022	pair_frequent	ri
+hr-pair_frequent-023	pair_frequent	ta
+hr-pair_frequent-024	pair_frequent	va
+hr-pair_frequent-025	pair_frequent	da
+hr-pair_frequent-026	pair_frequent	se
+hr-pair_frequent-027	pair_frequent	od
+hr-pair_frequent-028	pair_frequent	ro
+hr-pair_frequent-029	pair_frequent	al
+hr-pair_frequent-030	pair_frequent	vi
+hr-join_high-001	join_high	ba
+hr-join_high-002	join_high	be
+hr-join_high-003	join_high	bi
+hr-join_high-004	join_high	bo
+hr-join_high-005	join_high	bu
+hr-join_high-006	join_high	br
+hr-join_high-007	join_high	bl
+hr-join_high-008	join_high	bj
+hr-join_high-009	join_high	oa
+hr-join_high-010	join_high	oc
+hr-join_high-011	join_high	od
+hr-join_high-012	join_high	oe
+hr-join_high-013	join_high	og
+hr-join_high-014	join_high	oi
+hr-join_high-015	join_high	oj
+hr-join_high-016	join_high	ok
+hr-join_high-017	join_high	ol
+hr-join_high-018	join_high	om
+hr-join_high-019	join_high	on
+hr-join_high-020	join_high	oo
+hr-join_high-021	join_high	op
+hr-join_high-022	join_high	or
+hr-join_high-023	join_high	os
+hr-join_high-024	join_high	ot
+hr-join_high-025	join_high	ou
+hr-join_high-026	join_high	ov
+hr-join_high-027	join_high	oz
+hr-join_high-028	join_high	oč
+hr-join_high-029	join_high	oš
+hr-join_high-030	join_high	ož
+hr-join_high-031	join_high	va
+hr-join_high-032	join_high	ve
+hr-join_high-033	join_high	vi
+hr-join_high-034	join_high	vo
+hr-join_high-035	join_high	vu
+hr-join_high-036	join_high	vr
+hr-join_high-037	join_high	vl
+hr-join_high-038	join_high	vj
+hr-join_diacritic-001	join_diacritic	ča
+hr-join_diacritic-002	join_diacritic	če
+hr-join_diacritic-003	join_diacritic	či
+hr-join_diacritic-004	join_diacritic	ću
+hr-join_diacritic-005	join_diacritic	ća
+hr-join_diacritic-006	join_diacritic	će
+hr-join_diacritic-007	join_diacritic	ći
+hr-join_diacritic-008	join_diacritic	ša
+hr-join_diacritic-009	join_diacritic	še
+hr-join_diacritic-010	join_diacritic	ši
+hr-join_diacritic-011	join_diacritic	šć
+hr-join_diacritic-012	join_diacritic	žu
+hr-join_diacritic-013	join_diacritic	ža
+hr-join_diacritic-014	join_diacritic	že
+hr-join_diacritic-015	join_diacritic	ži
+hr-join_diacritic-016	join_diacritic	đa
+hr-join_diacritic-017	join_diacritic	đe
+hr-join_diacritic-018	join_diacritic	đi
+hr-join_diacritic-019	join_diacritic	đu
+hr-join_diacritic-020	join_diacritic	dža
+hr-join_diacritic-021	join_diacritic	dže
+hr-join_diacritic-022	join_diacritic	lja
+hr-join_diacritic-023	join_diacritic	lje
+hr-join_diacritic-024	join_diacritic	nja
+hr-join_diacritic-025	join_diacritic	nje
+hr-join_diacritic-026	join_diacritic	šlj
+hr-join_diacritic-027	join_diacritic	žnj
+hr-join_diacritic-028	join_diacritic	čvr
+hr-pangram-001	pangram	Đak Željko u džepu nosi ljubičasti fenjer, čašu vode, list i hrpu mirisnih cijelih kruhova bez gljiva; noć je, ćuti.
+hr-pangram-002	pangram	Hoćeš li džem od šljiva, bijeli kruh, figu i đumbir za čaj? Pazi, njuška psa grize med, a tužni cvrčak spava.
+hr-pangram-003	pangram	Džip s ćelavim đakom vozi ljubičastu krušku, žabu, hrpu meda i fino jaje u ognjištu, cvrc!
+hr-sentence-001	sentence	Entropija je mjera.
+hr-sentence-002	sentence	Kanal ima kapacitet od dva bita.
+hr-sentence-003	sentence	Neka je X slučajna varijabla s konačnim skupom vrijednosti.
+hr-sentence-004	sentence	Ako su događaji nezavisni, vjerojatnost njihova presjeka jednaka je umnošku vjerojatnosti.
+hr-sentence-005	sentence	Za svaki prefiksni kod duljine kodnih riječi zadovoljavaju Kraftovu nejednakost, a vrijedi i obrat te tvrdnje.
+hr-sentence-006	sentence	Shannon je pokazao da se poruka može prenijeti kanalom sa šumom uz proizvoljno malu vjerojatnost pogreške, ali samo ako je brzina prijenosa manja od kapaciteta kanala.
+hr-sentence-007	sentence	Kad računamo uzajamnu informaciju dviju varijabli, najprije odredimo njihovu zajedničku razdiobu, zatim marginalne razdiobe, a onda zbrojimo doprinose svih parova vrijednosti; pritom pazimo da članove s vjerojatnošću nula izostavimo, jer je dogovor da je nula puta logaritam nule jednako nuli.
+hr-sentence-008	sentence	Na kraju vježbe treba predati kratko izvješće od najviše dvije stranice u kojem se opisuje postupak, navode dobiveni rezultati s mjernim jedinicama i procjenom pogreške, komentira odstupanje od teorijske vrijednosti te predlaže barem jedan način na koji bi se mjerenje moglo poboljšati, uključujući i ono što se pokazalo kao najveći izvor nesigurnosti tijekom rada u laboratoriju.
+hr-sentence_caps-001	sentence_caps	VAŽNO: ROK ZA PREDAJU JE PETAK U PODNE.
+hr-number_date_unit-001	number_date_unit	21. 11. 2026.
+hr-number_date_unit-002	number_date_unit	21. studenoga 2026.
+hr-number_date_unit-003	number_date_unit	3,14
+hr-number_date_unit-004	number_date_unit	1 000 000
+hr-number_date_unit-005	number_date_unit	−5
+hr-number_date_unit-006	number_date_unit	0,001
+hr-number_date_unit-007	number_date_unit	12:45
+hr-number_date_unit-008	number_date_unit	5 km/h
+hr-number_date_unit-009	number_date_unit	9,81 m/s²
+hr-number_date_unit-010	number_date_unit	20 °C
+hr-number_date_unit-011	number_date_unit	50 %
+hr-number_date_unit-012	number_date_unit	2/3
+hr-number_date_unit-013	number_date_unit	1.
+hr-number_date_unit-014	number_date_unit	2. a)
+hr-number_date_unit-015	number_date_unit	npr.
+hr-number_date_unit-016	number_date_unit	tj.
+hr-number_date_unit-017	number_date_unit	itd.
+hr-number_date_unit-018	number_date_unit	god.
+hr-number_date_unit-019	number_date_unit	str. 48
+hr-number_date_unit-020	number_date_unit	br. 7
+hr-number_date_unit-021	number_date_unit	dr. sc.
+hr-number_date_unit-022	number_date_unit	prof.
+hr-number_date_unit-023	number_date_unit	v. pred.
+hr-number_date_unit-024	number_date_unit	8 h
+hr-number_date_unit-025	number_date_unit	100 kΩ
+hr-number_date_unit-026	number_date_unit	2,5 GHz
+hr-number_date_unit-027	number_date_unit	1 GB
+hr-number_date_unit-028	number_date_unit	12,50 €
+hr-number_date_unit-029	number_date_unit	±0,5 mm
+hr-number_date_unit-030	number_date_unit	x ≈ 0,707
+hr-number_date_unit-031	number_date_unit	1. kolokvij
+hr-number_date_unit-032	number_date_unit	3. poglavlje
+hr-number_date_unit-033	number_date_unit	10⁻⁶
+hr-number_date_unit-034	number_date_unit	ISO 8601
+hr-number_date_unit-035	number_date_unit	pon–pet 8–16 h
+hr-number_date_unit-036	number_date_unit	sv. 2, br. 3, str. 45–67
+hr-markdown_inline_math-001	markdown_inline_math	Neka je $f(x) = x^2$ za svaki $x \in \mathbb{R}$.
+hr-markdown_inline_math-002	markdown_inline_math	Entropija $H(X) \le \log_2 |\mathcal{X}|$ postiže maksimum za jednoliku razdiobu.
+hr-markdown_inline_math-003	markdown_inline_math	Vrijedi $\lim_{n \to \infty} (1 + 1/n)^n = e$, što ćemo koristiti u zadatku 3.
+hr-markdown_inline_math-004	markdown_inline_math	Za $p = 0{,}5$ dobivamo $H = 1$ bit.
+hr-markdown_inline_math-005	markdown_inline_math	Matrica $A$ je regularna ako i samo ako je $\det A \ne 0$.
+hr-markdown_inline_math-006	markdown_inline_math	Ubrzanje je $a = \frac{\Delta v}{\Delta t}$, a mjeri se u m/s².
+hr-markdown_inline_math-007	markdown_inline_math	Kod $\{0, 10, 110, 111\}$ je prefiksni; duljine su $1, 2, 3, 3$.
+hr-markdown_inline_math-008	markdown_inline_math	Rješenja su $x_{1,2} = \frac{-b \pm \sqrt{b^2 - 4ac}}{2a}$ (ako je $D \ge 0$).
+hr-markdown_structure-001	markdown_structure	# Teorija informacije
+hr-markdown_structure-002	markdown_structure	## 2. Entropija i uzajamna informacija
+hr-markdown_structure-003	markdown_structure	### Primjer 2.3
+hr-markdown_structure-004	markdown_structure	- prvi korak: odredi razdiobu
+hr-markdown_structure-005	markdown_structure	- drugi korak: izračunaj $H(X)$
+hr-markdown_structure-006	markdown_structure	  - podstavka: provjeri zbroj vjerojatnosti
+hr-markdown_structure-007	markdown_structure	1. Definicija
+hr-markdown_structure-008	markdown_structure	2. Teorem (Shannon, 1948.)
+hr-markdown_structure-009	markdown_structure	**Napomena:** logaritam je po bazi 2.
+hr-markdown_structure-010	markdown_structure	*Dokaz.* Slijedi iz Jensenove nejednakosti.
+hr-markdown_structure-011	markdown_structure	> Citat: „Informacija je razlučena nesigurnost.”
+hr-markdown_structure-012	markdown_structure	`kod: 0110`
