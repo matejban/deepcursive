@@ -300,7 +300,7 @@ class Geometry:
     code_top: float = 584.0
     label_size: float = 15.0  # em of the printed symbol label
     name_size: float = 5.0
-    hairline: float = 0.3  # cell borders and guides (the pen is 1.27 pt)
+    hairline: float = 0.25  # every printed line: cell borders and guides (the pen is 1.27 pt)
 
     @property
     def cells_right(self) -> float:
@@ -535,11 +535,11 @@ def _page_ops(tpl: Template, page: int) -> str:
     H = g.page_height
     out: list[str] = []
     # Hairlines: cell borders, baselines, x-height guides.
-    out.append(f"q {_n(g.hairline)} w 0 J 0.72 G")
+    out.append(f"q {_n(g.hairline)} w 0 J 0.65 G")
     for cell in tpl.cells_on(page):
         out.append(f"{_n(cell.x0)} {_n(H - cell.y1)} {_n(cell.x1 - cell.x0)} {_n(cell.y1 - cell.y0)} re S")
     out.append("Q")
-    out.append(f"q {_n(g.hairline + 0.1)} w 0 J 0.55 G")
+    out.append(f"q {_n(g.hairline)} w 0 J 0.5 G")
     rows = {(c.row): c for c in tpl.cells_on(page) if c.col == 0}
     for row, c in sorted(rows.items()):
         for col in range(g.cells_per_row):

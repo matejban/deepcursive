@@ -318,3 +318,32 @@ def test_curve_and_re_built_under_cm_then_restored():
     assert curve.points[:, 1].min() >= 100 - 10 * 0.75 - 1e-6  # bulges up to ~7.5 (x2 of 3.75)
     assert curve.width == pytest.approx(1.0)
     assert page.fills[0].bbox() == pytest.approx((30, 64, 36, 70))
+
+
+def test_white_and_translucent_strokes_are_not_ink():
+    content = b"""
+    1 J 1.27 w
+    0 0 0 RG 10 10 m 50 10 l S
+    1 G 10 20 m 50 20 l S
+    1 1 1 RG 10 30 m 50 30 l S
+    0 0 0 0 K 10 40 m 50 40 l S
+    q /HL gs 1 1 0 RG 12 w 10 50 m 50 50 l S Q
+    q /Half gs 0 G 10 60 m 50 60 l S Q
+    0.5 G 10 70 m 50 70 l S
+    0 0 1 RG 10 80 m 50 80 l S
+    """
+    pdf = make_pdf([{"contents": [(content, False)], "resources": "/ExtGState << /HL 9 0 R /Half 10 0 R >>"}],
+                   extra={9: b"<< /Type /ExtGState /CA 0.3 >>", 10: b"<< /CA 0.5 /LW 1.27 >>"})
+    (page,) = read_pdf(pdf)
+    assert len(page.strokes) == 8  # read_pdf keeps everything
+    assert [s.alpha for s in page.strokes] == [1, 1, 1, 1, 0.3, 0.5, 1, 1]
+    ys = [float(s.points[0, 1]) for s in page.pen_strokes()]
+    # black, gray and blue pens are ink; white, invisible and translucent (highlighter) are not.
+    assert ys == [90.0, 30.0, 20.0]
+
+
+def test_a_moveto_without_segments_paints_nothing():
+    content = b"1.27 w 1 J 10 10 m S 20 20 m 30 20 l S 40 40 m 50 50 m 60 50 l S 70 70 m 70 70 l S"
+    (page,) = read_pdf(make_pdf([{"contents": [(content, False)]}]))
+    got = [s.points.tolist() for s in page.strokes]
+    assert got == [[[20, 80], [30, 80]], [[50, 50], [60, 50]], [[70, 30], [70, 30]]]  # a dot is kept

@@ -31,7 +31,7 @@ import numpy as np
 from .glyphs import GlyphWriter, Jitter
 from .ink import Ink
 from .paths import data_dir
-from .remarkable import DEFAULT_MIN_WIDTH, FillShape, PdfPage, read_pdf
+from .remarkable import DEFAULT_MIN_WIDTH, FillShape, PdfPage, luminance, read_pdf
 from .symbols import (
     BANK_VERSION,
     Symbol,
@@ -97,18 +97,6 @@ class _Square:
     size: float
 
 
-def _luminance(color: Sequence[float]) -> float:
-    """0 (black) .. 1 (white) for a gray, RGB or CMYK colour (black if unknown)."""
-    c = [min(max(float(v), 0.0), 1.0) for v in color]
-    if len(c) == 1:
-        return c[0]
-    if len(c) == 3:
-        return 0.30 * c[0] + 0.59 * c[1] + 0.11 * c[2]
-    if len(c) == 4:
-        return 1.0 - min(1.0, 0.30 * c[0] + 0.59 * c[1] + 0.11 * c[2] + c[3])
-    return 0.0
-
-
 def _squares(fills: Sequence[FillShape], page_w: float, page_h: float) -> list[_Square]:
     """Dark filled squares small enough to be registration marks.
 
@@ -118,7 +106,7 @@ def _squares(fills: Sequence[FillShape], page_w: float, page_h: float) -> list[_
     limit = 0.05 * max(page_w, page_h)
     out = []
     for f in fills:
-        if not f.is_rectangle() or _luminance(f.color) > 0.5:
+        if not f.is_rectangle() or luminance(f.color) > 0.5:
             continue
         x0, y0, x1, y1 = f.bbox()
         w, h = x1 - x0, y1 - y0
@@ -515,7 +503,9 @@ def build_style(
     stray: list[dict] = []
     for tpage, reg in sorted(seen.items()):
         page = pages[reg.export_page]
-        pen = page.pen_strokes(min_width)
+        # Never the template's own lines, whatever --min-width says.
+        scale = 1.0 / float(np.sqrt(abs(np.linalg.det(reg.to_template[:, :2]))))
+        pen = page.pen_strokes(max(min_width, 1.25 * tpl.geometry.hairline * scale))
         strokes = [apply_affine(reg.to_template, s.points) for s in pen]
         cells = tpl.cells_on(tpage)
         per_cell, stray_idx = assign_strokes(strokes, cells)

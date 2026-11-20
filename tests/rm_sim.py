@@ -232,6 +232,7 @@ def export_pdf(
     rotate: int = 0,
     page_rotate: int = 0,
     drop_bits: tuple[int, ...] = (),
+    other_pens: bool = False,
 ) -> bytes:
     """reMarkable-like export of the filled template.
 
@@ -255,6 +256,10 @@ def export_pdf(
     clockwise in user space (the MediaBox becomes landscape for 90/270);
     ``page_rotate`` is the page's ``/Rotate`` (clockwise when displayed). The
     template looks upright when both are equal.
+
+    ``other_pens`` adds, on every page, a translucent yellow highlighter
+    stroke across the first row of cells and a white-pen stroke through the
+    middle of the second row (neither is handwriting).
     """
     rng = np.random.default_rng(seed + 1)
     W, H = 445.0, 594.0
@@ -354,6 +359,14 @@ def export_pdf(
             if k % 5 != 0:
                 ink.append("Q")
             ink.append("Q")
+        if other_pens:
+            rows = sorted({(c.row, c.baseline, c.y0, c.y1) for c in tpl.cells_on(page)})
+            c0, c1 = tpl.geometry.cells_left, tpl.geometry.cells_right
+            (_, b0, _, _), (_, _, t1, u1) = rows[0], rows[1]
+            for (x0, y0), (x1, y1), pen_ops in (((c0, b0 - 4), (c1, b0 - 4), "/HL gs 1 1 0 RG 12 w"),
+                                                ((c0 + 3, 0.5 * (t1 + u1)), (c1 - 3, 0.5 * (t1 + u1)), "1 G 1.27 w")):
+                (ax, ay), (bx, by) = to_export(np.array([[x0, y0], [x1, y1]]))
+                ink.append(f"q {pen_ops} {_f(ax)} {_f(H - ay)} m {_f(bx)} {_f(H - by)} l S Q")
         s2 = zlib.compress(("\n".join(ink) + "\n").encode("ascii"))
         len_id = new(b"%d" % len(s2))
         s2_id = new(b"<< /Length %d 0 R /Filter /FlateDecode >>\nstream\n" % len_id + s2 + b"\nendstream")
@@ -382,7 +395,8 @@ def export_pdf(
             extra = " /MediaBox [0 0 594 445]" if rotate in (90, 270) else ""
             extra += f" /Rotate {page_rotate}" if page_rotate else ""
             pid = new(f"<< /Type /Page /Parent {node_id} 0 R /Contents [{' '.join(f'{r} 0 R' for r in refs)}]"
-                      f"{extra} /Resources << /XObject << /Tpl {form_id} 0 R >> >> >>".encode("ascii"))
+                      f"{extra} /Resources << /XObject << /Tpl {form_id} 0 R >> "
+                      f"/ExtGState << /HL << /CA 0.35 >> >> >> >>".encode("ascii"))
             kids.append(pid)
         objects[node_id] = (f"<< /Type /Pages /Parent {root_id} 0 R /MediaBox [0 0 445 594] "
                             f"/Kids [{' '.join(f'{k} 0 R' for k in kids)}] /Count {len(kids)} >>").encode("ascii")

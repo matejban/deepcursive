@@ -452,3 +452,24 @@ def test_filled_template_of_an_older_version_is_refused(small, tmp_path):
     export = rm_sim.export_pdf(old, template_pdf(old), filled)
     with pytest.raises(TemplateError, match="older template version"):
         build_style(export, tpl, "x", out_dir=tmp_path / "x")
+
+
+def test_low_min_width_never_takes_the_template_lines(small, tmp_path):
+    tpl, pdf, person = small
+    filled = rm_sim.fill_template(tpl, person, seed=18, empty=0.0)
+    for scale in (1.0, 0.9):
+        export = rm_sim.export_pdf(tpl, pdf, filled, display=(scale, 4.0, 4.0))
+        bank, rep = build_style(export, tpl, "x", out_dir=tmp_path / f"x{scale}", min_width=0.25)
+        assert rep.stray_strokes == [] and rep.suspicious == [], rep.summary()
+        _assert_recovered(bank, filled)
+
+
+def test_highlighter_and_white_pen_are_not_handwriting(small, tmp_path):
+    tpl, pdf, person = small
+    filled = rm_sim.fill_template(tpl, person, seed=19, empty=0.0)
+    export = rm_sim.export_pdf(tpl, pdf, filled, other_pens=True)
+    wide = [s for p in read_pdf(export) for s in p.strokes if s.width >= 1.0]
+    assert len(wide) == sum(len(st) for st in filled.cells.values()) + 2 * tpl.num_pages
+    bank, rep = build_style(export, tpl, "x", out_dir=tmp_path / "x")
+    assert rep.stray_strokes == [] and rep.suspicious == []
+    _assert_recovered(bank, filled)

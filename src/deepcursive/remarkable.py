@@ -43,6 +43,9 @@ import numpy as np
 PEN_WIDTH = 1.27
 #: Strokes thinner than this are template lines (grid, guides), not ink.
 DEFAULT_MIN_WIDTH = 0.8
+# A stroke lighter than this (white pen) or more transparent (highlighter) is not ink.
+INK_MAX_LUMINANCE = 0.8
+INK_MIN_ALPHA = 0.9
 #: Maximum distance between a flattened curve and the true Bezier (points).
 DEFAULT_TOLERANCE = 0.05
 
@@ -748,6 +751,11 @@ class PenStroke:
     width: float  # line width on the page, in points
     color: tuple[float, ...] = ()
     closed: bool = False
+    alpha: float = 1.0  # stroking opacity (/CA)
+
+    def is_ink(self) -> bool:
+        """Drawn with a visible, opaque pen: not white, not a highlighter."""
+        return luminance(self.color) <= INK_MAX_LUMINANCE and self.alpha >= INK_MIN_ALPHA
 
     def length(self) -> float:
         if len(self.points) < 2:
@@ -798,8 +806,24 @@ class PdfPage:
     fills: list[FillShape] = field(default_factory=list)
 
     def pen_strokes(self, min_width: float = DEFAULT_MIN_WIDTH) -> list[PenStroke]:
-        """Strokes at least ``min_width`` wide (the handwriting), in order."""
-        return [s for s in self.strokes if s.width >= min_width - 1e-9]
+        """The handwriting, in order: opaque, not white, at least ``min_width`` wide.
+
+        White pens (and erasers drawn as white), and translucent strokes such
+        as the highlighter, are not ink.
+        """
+        return [s for s in self.strokes if s.width >= min_width - 1e-9 and s.is_ink()]
+
+
+def luminance(color: Sequence[float]) -> float:
+    """0 (black) .. 1 (white) for a gray, RGB or CMYK colour (black if unknown)."""
+    c = [min(max(float(v), 0.0), 1.0) for v in color]
+    if len(c) == 1:
+        return c[0]
+    if len(c) == 3:
+        return 0.30 * c[0] + 0.59 * c[1] + 0.11 * c[2]
+    if len(c) == 4:
+        return 1.0 - min(1.0, 0.30 * c[0] + 0.59 * c[1] + 0.11 * c[2] + c[3])
+    return 0.0
 
 
 @dataclass
@@ -808,9 +832,10 @@ class _GState:
     line_width: float = 1.0
     stroke_color: tuple[float, ...] = (0.0,)
     fill_color: tuple[float, ...] = (0.0,)
+    stroke_alpha: float = 1.0
 
     def copy(self) -> _GState:
-        return _GState(self.ctm, self.line_width, self.stroke_color, self.fill_color)
+        return _GState(self.ctm, self.line_width, self.stroke_color, self.fill_color, self.stroke_alpha)
 
 
 _PAINT = {
@@ -954,6 +979,10 @@ class _Interpreter:
                             lw = doc.resolve(ext["LW"])
                             if isinstance(lw, (int, float)):
                                 gs.line_width = float(lw)
+                        if isinstance(ext, dict) and "CA" in ext:
+                            ca = doc.resolve(ext["CA"])
+                            if isinstance(ca, (int, float)):
+                                gs.stroke_alpha = float(ca)
                 elif op in _COLOR_STROKE:
                     k = _COLOR_STROKE[op]
                     if len(operands) >= k:
@@ -1022,6 +1051,8 @@ class _Interpreter:
         scale = math.sqrt(abs(m[0] * m[3] - m[1] * m[2]))
         polys = []
         for closed, segs in subpaths:
+            if len(segs) == 1 and not closed:
+                continue  # a bare moveto paints nothing
             pts = self._flatten(segs)
             if closed and len(pts) > 1 and not np.allclose(pts[0], pts[-1]):
                 pts = np.concatenate([pts, pts[:1]], axis=0)
@@ -1030,7 +1061,7 @@ class _Interpreter:
             width = gs.line_width * scale
             for pts, closed in polys:
                 if len(pts):
-                    self.strokes.append(PenStroke(pts, float(width), gs.stroke_color, closed))
+                    self.strokes.append(PenStroke(pts, float(width), gs.stroke_color, closed, gs.stroke_alpha))
         if do_fill:
             shapes = [pts for pts, _ in polys if len(pts) >= 3]
             if shapes:
