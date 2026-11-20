@@ -528,7 +528,11 @@ class PageBuilder:
     def __init__(self, options: LayoutOptions, rng: np.random.Generator):
         self.opt = options
         self.rng = rng
+        if options.clearance != LayoutOptions.clearance:
+            self.CLEARANCE = options.clearance
         self.pages: list[Page] = [Page()]
+        #: Called with no arguments after a line was placed.
+        self.on_place: Callable[[], None] | None = None
         self.row = 0
         self.pending_rows = 0
         self._nbins = int(math.ceil(options.page_width / self.BIN)) + 2
@@ -681,6 +685,8 @@ class PageBuilder:
         self.pending_rows = 0
         self.add_strokes(strokes)
         self._notes.extend(notes)
+        if self.on_place is not None:
+            self.on_place()
         if block and strokes:
             low = max(float(s[:, 1].max()) for s in strokes)
             self._bottom = np.maximum(self._bottom, low)
@@ -733,8 +739,16 @@ class DocumentLayout:
         self.opt = options
         self.rng = rng
         self.pages = PageBuilder(options, rng)
+        self.pages.on_place = self._place_waiting
         #: Issues with the page they are on.
         self.issues: list[Issue] = []
+        #: Issues of the source (``Note`` blocks) that get the page of the
+        #: next line placed.
+        self._waiting: list[Issue] = []
+
+    def _place_waiting(self) -> None:
+        while self._waiting:
+            self.report(self._waiting.pop(0))
 
     def report(self, issue: Issue) -> None:
         """Record ``issue`` on the current page."""
@@ -994,7 +1008,8 @@ class DocumentLayout:
             self.pages.new_page()
 
     def note(self, block: Note) -> None:
-        self.report(block.issue)
+        # The content the note is about follows it; it may start a new page.
+        self._waiting.append(block.issue)
 
     def run(self, doc: Document) -> list[Page]:
         handlers = {
@@ -1017,6 +1032,7 @@ class DocumentLayout:
                 raise TypeError(f"unknown block {type(block).__name__}")
             handler(block)
         self._collect_setter_issues()
+        self._place_waiting()
         return self.pages.finish()
 
 
