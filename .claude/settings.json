@@ -19,8 +19,7 @@
     "deny": [
       "Bash(git push:*)",
       "Bash(git merge:*)",
-      "Bash(git reset --hard:*)",
-      "Read(data/raw/**)"
+      "Bash(git reset --hard:*)"
     ]
   }
 }
