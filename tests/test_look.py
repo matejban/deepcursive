@@ -676,3 +676,32 @@ def test_airy_deep_body_line_with_footnote_does_not_cross_footnote_rule(syntheti
             body_bot = max(float(s[:, 1].max()) for s in page.strokes[:ri])
             rule_top = float(page.strokes[ri][:, 1].min())
             assert rule_top - body_bot > STROKE_WIDTH + 2.0
+
+
+def test_airy_level1_heading_underline_clears_descenders(synthetic_bank):
+    """The underline of a mixed-case level-1 heading must sit strictly below descender ink."""
+    for opt in (replace(LAYOUT_PRESETS["airy"], **QUIET), LAYOUT_PRESETS["airy"]):
+        setter = _setter(synthetic_bank, opt)
+        pages = layout_document(Document([Heading(1, [Text("rješenja gpyqj")])]), setter)
+        assert len(pages) == 1
+        underline = pages[0].strokes[-1]
+        letters = pages[0].strokes[:-1]
+        letters_bot = max(float(s[:, 1].max()) for s in letters)
+        underline_top = float(underline[:, 1].min())
+        assert underline_top - letters_bot > STROKE_WIDTH + 0.5
+
+
+def test_airy_level1_heading_does_not_become_an_orphan(synthetic_bank):
+    """A level-1 heading near the bottom of an airy page moves to the next page with its body."""
+    opt = replace(LAYOUT_PRESETS["airy"], **QUIET)
+    blocks = (
+        [Paragraph([Text("redak")]) for _ in range(9)]
+        + [Heading(1, [Text("Dugački naslov prvog poglavlja")]), Paragraph([Text("sljedeći tekst")])]
+    )
+    setter = _setter(synthetic_bank, opt)
+    pages = layout_document(Document(blocks), setter)
+    assert len(pages) == 2
+    # The heading underline must be on page 2 together with the following paragraph, never stranded on page 1.
+    has_ul_p0 = any(np.ptp(s[:, 0]) > 50 and np.ptp(s[:, 1]) < 4 for s in pages[0].strokes)
+    has_ul_p1 = any(np.ptp(s[:, 0]) > 50 and np.ptp(s[:, 1]) < 4 for s in pages[1].strokes)
+    assert not has_ul_p0 and has_ul_p1

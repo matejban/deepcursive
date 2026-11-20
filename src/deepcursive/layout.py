@@ -1050,11 +1050,16 @@ class DocumentLayout:
         level = max(1, min(block.level, 3))
         size = o.font_size * o.heading_scale[level - 1]
         self.pages.skip(2 if level == 1 else 1)
-        self.pages.keep_rows(4)  # never leave a heading alone at the bottom
+        keep = max(4, 1 + max(2 + o.extra_skip, o.min_line_rows) + o.min_line_rows
+                   + (1 if level == 1 and size > 1.4 * o.pitch else 0))
+        self.pages.keep_rows(keep)  # never leave a heading alone at the bottom
         lines = self.paragraph(block.inlines, size, o.text_left, caps=o.heading_caps)
         if level == 1 and lines:
-            x, y, box, _ = lines[-1]
+            x, y, box, page = lines[-1]
             uy = y + box.descent * 0.6 + 2.0
+            if not o.heading_caps and box.strokes:
+                actual_low = max(float(s[:, 1].max()) for s in page.strokes[-len(box.strokes):])
+                uy = max(uy, actual_low + 3.5)
             self.pages.add_strokes([
                 handdrawn.wobbly_line((x - 2.0, uy + float(self.rng.normal(0, 0.6))),
                                       (x + box.width + 4.0, uy + float(self.rng.normal(0, 0.8))),
