@@ -3,10 +3,10 @@
 import pytest
 import torch
 
-from conftest import TINY_PRESET
+from .conftest import TINY_PRESET
 from deepcursive.model import memory, net
 from deepcursive.model.train import TrainConfig, resolve_max_memory_gb, train
-from test_train import tiny_config
+from .test_train import tiny_config
 
 
 def test_process_memory_is_measured():

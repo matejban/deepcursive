@@ -51,7 +51,7 @@ def metrics_without_timing(run_dir) -> list[dict]:
 @pytest.fixture(scope="module")
 def runs(prepared_dir, tmp_path_factory):
     """Run A: N steps in one go. Run B: STOP_AT steps, stop, resume to N, then resume again."""
-    from conftest import TINY_PRESET
+    from .conftest import TINY_PRESET
     from deepcursive.model import net
 
     net.PRESETS["tiny"] = TINY_PRESET

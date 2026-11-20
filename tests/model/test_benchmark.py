@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 import torch
 
-from conftest import TINY_PRESET
+from .conftest import TINY_PRESET
 from deepcursive.model import benchmark, net
 from deepcursive.model.data import HUMAN, SYNTHETIC, BatchSampler
 from deepcursive.model.inkcode import BOS, EOS, InkCodec

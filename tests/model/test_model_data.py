@@ -5,7 +5,7 @@ import json
 import numpy as np
 import pytest
 
-from conftest import FAKE_SPLITS, MAX_INK_TOKENS
+from .conftest import FAKE_SPLITS, MAX_INK_TOKENS
 from deepcursive.model.data import HUMAN, SYNTHETIC, Augment, BatchSampler, TokenSet, collate, load_meta, prepare_all
 from deepcursive.model.inkcode import BOS, EOS, InkCodec
 from deepcursive.model.latex_tokens import LatexVocab, tokenize
