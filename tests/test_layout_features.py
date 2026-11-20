@@ -122,15 +122,25 @@ def test_footnote_goes_to_the_bottom_of_the_same_page(synthetic_bank):
 def test_footnote_rows_are_reserved(synthetic_bank):
     long = [Paragraph([Text("riječ " * 40)]) for _ in range(12)]
     long[0] = Paragraph([Text("riječ " * 40), Footnote(1, (Text("bilješka " * 30),))])
-    pages, _, setter = _layout(synthetic_bank, long)
+    pages, layout, setter = _layout(synthetic_bank, long)
     o = setter.opt
     page = pages[0]
-    note_top = (o.last_row - 3) * o.pitch  # the note takes the last rows
-    text_strokes = [s for s in page.strokes if float(s[:, 1].max()) < note_top - 4]
-    assert text_strokes  # body text above
-    # No body line runs into the footnote area: every stroke is either body or note.
-    rows = sorted({round(float(s[:, 1].max()) / o.pitch) for s in page.strokes})
-    assert rows[-1] <= o.last_row
+    assert len(pages) > 1  # the body goes on on the next page
+    note_lines = layout._note_lines(long[0].inlines[1:], o.font_size)
+    assert len(note_lines) >= 2
+    # The short rule above the notes: a flat stroke starting at the left margin.
+    first = o.last_row - len(note_lines) + 1
+    rule_y = (first - 0.75) * o.pitch
+    rule = [s for s in page.strokes if abs(float(s[0, 0]) - o.text_left) < 1.0
+            and np.ptp(s[:, 0]) > 0.25 * o.text_width and abs(float(s[:, 1].mean()) - rule_y) < 2.0]
+    assert len(rule) == 1
+    above = [s for s in page.strokes if float(s[:, 1].max()) < rule_y - 1.0]
+    below = [s for s in page.strokes if float(s[:, 1].min()) > rule_y + 1.0]
+    # Every stroke is either body text above the rule or note text below it ...
+    assert len(above) + len(below) + 1 == len(page.strokes)
+    # ... and below the rule there is nothing but the note.
+    assert len(below) == sum(len(b.strokes) for b in note_lines)
+    assert above and max(float(s[:, 1].max()) for s in above) < rule_y - 0.25 * o.pitch
 
 
 def test_emphasis_is_underlined_and_bold_is_heavier(synthetic_bank):

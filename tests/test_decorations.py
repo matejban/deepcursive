@@ -77,7 +77,13 @@ def test_underbrace_sits_between_content_and_label(synthetic_bank):
     assert content_bottom < brace[:, 1].min() and brace[:, 1].max() < label_top
     assert np.ptp(brace[:, 0]) > 2.0  # as wide as a+b+c
     over = eng.render(r"\overbrace{a+b+c}^{k}", np.random.default_rng(0))
-    assert over.strokes[-1][:, 1].max() < 0  # above the baseline
+    brace = over.strokes[-1]
+    assert brace[:, 1].max() < 0  # above the baseline
+    # Strictly between the label "k" above it and the content below it.
+    content_top = min(float(s[:, 1].min()) for s in over.strokes[:-1] if s[:, 1].max() > -0.2)
+    label_bottom = max(float(s[:, 1].max()) for s in over.strokes[:-1] if s[:, 1].max() <= -0.2)
+    assert label_bottom < brace[:, 1].min() and brace[:, 1].max() < content_top
+    assert np.ptp(brace[:, 0]) > 2.0
 
 
 def test_matrix_rows_are_evenly_spaced():
