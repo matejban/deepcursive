@@ -3,8 +3,9 @@
 Supported: ``#``/``##``/``###`` headings, paragraphs, ``-``/``*``/``+`` and
 ``1.`` lists (nested by indentation), inline math ``$...$`` and ``\\(...\\)``,
 display math ``$$...$$`` and ``\\[...\\]``, fenced code blocks, ``---`` rules.
-Emphasis markers (``**bold**``, ``*italic*``, `` `code` ``) are stripped and
-links are reduced to their text: handwriting has no bold.
+Emphasis markers (``**bold**``, ``*italic*``) are stripped and links are
+reduced to their text: handwriting has no bold. Inline code (`` `code` ``)
+is written literally: no math or emphasis is looked for inside it.
 """
 
 from __future__ import annotations
@@ -38,14 +39,46 @@ _INLINE_MATH = re.compile(
     r"(?<!\\)\$\$(.+?)(?<!\\)\$\$"
     r"|(?<![\\$])\$(?!\s)((?:\\.|[^$\\])+?)(?<![\s\\])\$(?!\d)"
     r"|\\\((.+?)\\\)"
+    r"|\\\[(.+?)\\\]"
 )
+
+# Inline code: a run of backticks up to the same run (CommonMark).
+_CODE_SPAN = re.compile(r"(?<![`\\])(`+)(?!`)(.+?)(?<!`)\1(?!`)", re.DOTALL)
+_PLACEHOLDER_BASE = 0xE000  # code spans are replaced by private-use characters
+_PLACEHOLDER = re.compile("[-]")
+
+
+def _protect_code(text: str) -> tuple[str, list[tuple[str, str]]]:
+    """Replace code spans by placeholders; returns the text and ``(raw, content)`` per span."""
+    spans: list[tuple[str, str]] = []
+
+    def sub(match: re.Match) -> str:
+        content = match.group(2)
+        if len(content) > 2 and content[0] == content[-1] == " " and content.strip():
+            content = content[1:-1]
+        spans.append((match.group(0), content))
+        return chr(_PLACEHOLDER_BASE + len(spans) - 1)
+
+    return _CODE_SPAN.sub(sub, text), spans
+
+
+def _restore_code(text: str, spans: list[tuple[str, str]], *, raw: bool = False) -> str:
+    def sub(match: re.Match) -> str:
+        i = ord(match.group(0)) - _PLACEHOLDER_BASE
+        return spans[i][0 if raw else 1] if i < len(spans) else match.group(0)
+
+    return _PLACEHOLDER.sub(sub, text) if spans else text
 
 
 def strip_emphasis(text: str) -> str:
-    """Remove markdown inline markup from plain text."""
+    """Remove markdown inline markup from plain text (code spans stay literal)."""
+    text, spans = _protect_code(text)
+    return _restore_code(_strip_markup(text), spans)
+
+
+def _strip_markup(text: str) -> str:
     text = re.sub(r"!\[([^\]]*)\]\([^)]*\)", r"\1", text)  # images -> alt text
     text = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", text)  # links -> text
-    text = re.sub(r"`([^`]*)`", r"\1", text)
     text = re.sub(r"(\*\*|__)(?=\S)(.+?)(?<=\S)\1", r"\2", text)
     text = re.sub(r"(?<![\w*])\*(?=\S)([^*]+?)(?<=\S)\*(?![\w*])", r"\1", text)
     text = re.sub(r"(?<!\w)_(?=\S)([^_]+?)(?<=\S)_(?!\w)", r"\1", text)
@@ -56,17 +89,18 @@ def strip_emphasis(text: str) -> str:
 
 def parse_inline(text: str) -> list[Inline]:
     """Split a run of markdown text into plain text and inline math."""
+    text, spans = _protect_code(text)
     out: list[Inline] = []
     pos = 0
     for match in _INLINE_MATH.finditer(text):
         if match.start() > pos:
-            out.append(Text(strip_emphasis(text[pos : match.start()])))
+            out.append(Text(_restore_code(_strip_markup(text[pos : match.start()]), spans)))
         latex = next(g for g in match.groups() if g is not None).strip()
         if latex:
-            out.append(Math(latex))
+            out.append(Math(_restore_code(latex, spans, raw=True)))
         pos = match.end()
     if pos < len(text):
-        out.append(Text(strip_emphasis(text[pos:])))
+        out.append(Text(_restore_code(_strip_markup(text[pos:]), spans)))
     return merge_text(out)
 
 

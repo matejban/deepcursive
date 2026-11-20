@@ -47,3 +47,16 @@ def test_nested_list_levels():
 def test_aligned_display_splits_rows():
     doc = parse_markdown("$$\n\\begin{aligned} a &= b \\\\ &= c \\end{aligned}\n$$")
     assert [b.latex for b in doc.blocks] == ["a = b", "= c"]
+
+
+def test_dollars_inside_inline_code_are_not_math():
+    assert parse_inline("Run `$a` and `$b` now") == [Text("Run $a and $b now")]
+
+
+def test_underscores_inside_inline_code_are_kept():
+    assert parse_inline("metoda `__init__` i **jako**") == [Text("metoda __init__ i jako")]
+    assert strip_emphasis("`__init__`") == "__init__"
+
+
+def test_bracket_math_in_the_middle_of_a_line():
+    assert parse_inline(r"vrijedi \[a = b\] uvijek") == [Text("vrijedi "), Math("a = b"), Text(" uvijek")]
