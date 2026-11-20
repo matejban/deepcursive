@@ -21,6 +21,7 @@ def tiny_config(prepared_dir, run_dir, preset: str, **overrides) -> TrainConfig:
         run_name="test",
         preset=preset,
         dropout=0.2,  # high enough that a wrong RNG state would change the weights
+        input_noise=0.3,  # draws from the RNG too: resume must restore it
         synthetic_fraction=0.4,
         max_tokens=120,
         max_batch=4,
@@ -102,6 +103,8 @@ def test_resumed_metrics_are_consistent(runs):
     metrics_a, metrics_b = metrics_without_timing(runs["a_dir"]), metrics_without_timing(runs["b_dir"])
     assert [r["step"] for r in metrics_a] == [20, 40, N_STEPS]
     assert metrics_a[1]["train_loss"] is not None  # needs losses from before the stop
+    for r in metrics_a:
+        assert r["val_loss_step"] > 0 and r["val_loss_jump"] > 0
     assert len(metrics_a) == len(metrics_b)
     for ra, rb in zip(metrics_a, metrics_b):
         assert ra.keys() == rb.keys()
@@ -137,6 +140,7 @@ def test_permanent_snapshots(runs):
 
 def test_config_json_written_once(runs):
     config = json.loads((runs["b_dir"] / "config.json").read_text(encoding="utf-8"))
+    assert config["augment"] is True and config["input_noise"] == 0.3 and config["neighbor_smoothing"] == 0.1
     assert config["stop_after_steps"] == STOP_AT  # from the first invocation
     assert config["snapshot_every"] == 15
 
@@ -155,3 +159,35 @@ def test_lr_schedule():
     assert all(b <= a for a, b in zip(decay, decay[1:]))  # monotone cosine decay
     for step in (1000, 1001, 5000):
         assert lr_at(step, config) == pytest.approx(1e-3 * 0.05)  # floor
+
+
+# ---- validation loss ---------------------------------------------------------------
+def test_validation_loss_is_plain_cross_entropy_split_by_kind(prepared_dir):
+    import contextlib
+
+    import numpy as np
+
+    from deepcursive.model.data import TokenSet, collate, load_meta
+    from deepcursive.model.net import InkTransformer, ModelConfig
+    from deepcursive.model.train import validation_loss
+
+    codec, vocab, _ = load_meta(prepared_dir)
+    torch.manual_seed(0)
+    model = InkTransformer(
+        ModelConfig(ink_vocab=codec.vocab_size, latex_vocab=len(vocab), d_model=32, n_heads=2, enc_layers=1, dec_layers=1),
+        codec,
+    )
+    valid = TokenSet.load(prepared_dir, ("valid",))
+    indices = np.arange(len(valid))
+    got = validation_loss(model, valid, indices, "cpu", contextlib.nullcontext, max_tokens=50)  # several batches
+    assert model.training  # restored
+    model.eval()
+    batch = {k: torch.from_numpy(v) for k, v in collate([valid.get(i) for i in indices]).items()}
+    with torch.no_grad():
+        logits = model(batch["latex"], batch["source"], batch["ink"])
+    targets = batch["ink"][:, 1:]
+    nll = torch.nn.functional.cross_entropy(logits.transpose(1, 2), targets, ignore_index=0, reduction="none")
+    kinds = torch.from_numpy(codec.token_kinds())[targets]
+    assert got["all"] == pytest.approx(float(nll[targets != 0].mean()), abs=1e-5)
+    assert got["step"] == pytest.approx(float(nll[kinds == 1].mean()), abs=1e-5)
+    assert got["jump"] == pytest.approx(float(nll[kinds >= 2].mean()), abs=1e-5)

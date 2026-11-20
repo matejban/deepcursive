@@ -32,10 +32,13 @@ class TrainConfig:
     preset: str = "s"
     dropout: float = 0.1
     use_synthetic: bool = True
+    augment: bool = True  # use the stored augmented variants of human train inks (one version per epoch)
     synthetic_fraction: float | None = 0.4  # share of synthetic samples per epoch
     max_tokens: int = 16384  # padded ink tokens per batch
     max_batch: int = 256
     max_attention: int | None = None  # rows * longest**2 per batch (None = no limit)
+    neighbor_smoothing: float = 0.1  # training target mass on neighbouring bins (validation stays plain CE)
+    input_noise: float = 0.0  # probability of replacing an input step by an adjacent direction
     lr: float = 4e-4
     min_lr_ratio: float = 0.05
     warmup_steps: int = 1000
@@ -151,24 +154,34 @@ def sample_formulas(
 
 
 @torch.no_grad()
-def validation_loss(model: InkTransformer, data: TokenSet, indices: np.ndarray, device, autocast, max_tokens: int) -> float:
+def validation_loss(
+    model: InkTransformer, data: TokenSet, indices: np.ndarray, device, autocast, max_tokens: int
+) -> dict[str, float]:
+    """Plain teacher-forced cross-entropy (no smoothing, no input noise), so
+    numbers stay comparable across runs: ``all`` target tokens, and separately
+    ``step`` and ``jump`` (x and y) targets."""
     model.eval()
     order = indices[np.argsort(data.ink_lengths()[indices], kind="stable")]
-    total, count, start = 0.0, 0, 0
+    sums = {"all": 0.0, "step": 0.0, "jump": 0.0}
+    counts = {"all": 0, "step": 0, "jump": 0}
+    start = 0
     while start < len(order):
         end = start
         while end < len(order) and (end - start + 1) * data.ink_len(order[end]) <= max_tokens:
             end += 1
         end = max(end, start + 1)
         batch = _to_device(collate([data.get(i) for i in order[start:end]]), device)
-        n = int((batch["ink"][:, 1:] != 0).sum())
+        targets = batch["ink"][:, 1:]
         with autocast():
-            loss = model.loss(batch["latex"], batch["source"], batch["ink"])
-        total += float(loss) * n
-        count += n
+            logits = model(batch["latex"], batch["source"], batch["ink"])
+        nll = torch.nn.functional.cross_entropy(logits.float().transpose(1, 2), targets, ignore_index=0, reduction="none")
+        kinds = model.token_kinds[targets]
+        for name, select in (("all", targets != 0), ("step", kinds == 1), ("jump", kinds >= 2)):
+            sums[name] += float(nll[select].sum())
+            counts[name] += int(select.sum())
         start = end
     model.train()
-    return total / max(count, 1)
+    return {name: sums[name] / max(counts[name], 1) for name in sums}
 
 
 def train(config: TrainConfig, log=print) -> dict:
@@ -180,7 +193,7 @@ def train(config: TrainConfig, log=print) -> dict:
     device = pick_device(config.device)
 
     splits = ("train", "symbols", "synthetic") if config.use_synthetic else ("train", "symbols")
-    data = TokenSet.load(prepared, splits)
+    data = TokenSet.load(prepared, splits, augmented=config.augment)
     valid = TokenSet.load(prepared, ("valid",))
     rng = np.random.default_rng(config.seed)
     val_indices = rng.choice(len(valid), size=min(config.val_samples, len(valid)), replace=False)
@@ -191,6 +204,7 @@ def train(config: TrainConfig, log=print) -> dict:
         seed=config.seed,
         synthetic_fraction=config.synthetic_fraction if config.use_synthetic else None,
         max_attention=config.max_attention,
+        augmented=config.augment,
     )
     guard = memory.MemoryGuard(device, resolve_max_memory_gb(config.max_memory_gb, device))
     memory.limit_device_memory(device, guard.max_gb)
@@ -235,7 +249,9 @@ def train(config: TrainConfig, log=print) -> dict:
         (run_dir / "config.json").write_text(json.dumps(asdict(config), indent=2), encoding="utf-8")
         log(
             f"new run: preset {config.preset}, {model.num_parameters() / 1e6:.1f}M parameters, device {device}, "
-            f"amp {use_amp}, {len(data)} training inks"
+            f"amp {use_amp}, {len(data)} training inks ({data.n_variants if config.augment else 0} variants each "
+            f"for human train inks), neighbour smoothing {config.neighbor_smoothing}, "
+            f"input noise {config.input_noise}"
         )
 
     def checkpoint_payload() -> dict:
@@ -280,7 +296,8 @@ def train(config: TrainConfig, log=print) -> dict:
             torch.mps.empty_cache()
 
     def evaluate(train_loss: float | None, tokens_per_s: float | None) -> None:
-        val = validation_loss(model, valid, val_indices, device, autocast, config.max_tokens)
+        val_losses = validation_loss(model, valid, val_indices, device, autocast, config.max_tokens)
+        val = val_losses["all"]
         release_cache()
         improved = state["best_val_loss"] is None or val < state["best_val_loss"]
         if improved:
@@ -302,6 +319,8 @@ def train(config: TrainConfig, log=print) -> dict:
                 "hours": round(state["hours"], 4),
                 "train_loss": train_loss,
                 "val_loss": val,
+                "val_loss_step": val_losses["step"],
+                "val_loss_jump": val_losses["jump"],
                 "best_val_loss": state["best_val_loss"],
                 "tokens_per_s": tokens_per_s,
                 "lr": lr_at(state["step"], config),
@@ -335,7 +354,13 @@ def train(config: TrainConfig, log=print) -> dict:
                     group["lr"] = lr_at(state["step"], config)
                 optimizer.zero_grad(set_to_none=True)
                 with autocast():
-                    loss = model.loss(batch["latex"], batch["source"], batch["ink"])
+                    loss = model.loss(
+                        batch["latex"],
+                        batch["source"],
+                        batch["ink"],
+                        smoothing=config.neighbor_smoothing,
+                        input_noise=config.input_noise,
+                    )
                 scaler.scale(loss).backward()
                 scaler.unscale_(optimizer)
                 torch.nn.utils.clip_grad_norm_(model.parameters(), config.grad_clip)

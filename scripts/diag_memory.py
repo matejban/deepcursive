@@ -96,7 +96,7 @@ def main() -> None:
                 group["lr"] = lr_at(step, config)
             optimizer.zero_grad(set_to_none=True)
             with torch.autocast(device_type=device.type, dtype=torch.float16, enabled=use_amp):
-                loss = model.loss(batch["latex"], batch["source"], batch["ink"])
+                loss = model.loss(batch["latex"], batch["source"], batch["ink"], smoothing=config.neighbor_smoothing)
             loss.backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
             optimizer.step()
