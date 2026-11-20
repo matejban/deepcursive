@@ -2,8 +2,8 @@
 """Measure training speed of the formula model on this machine.
 
 Usage:
-    .venv/bin/python scripts/benchmark.py --presets s m --prepared data/prepared/v1 --json benchmarks/m4.json
-    .venv/bin/python scripts/benchmark.py --presets s m        # no data: lengths from the embedded table
+    .venv/bin/python scripts/benchmark.py --presets s m --json benchmarks/m4.json   # data/prepared/v2 if present
+    .venv/bin/python scripts/benchmark.py --presets s m --table   # no data: lengths from the embedded table
 
 Batches are cut by the trainer's BatchSampler (same max_tokens, max_batch and
 synthetic share), so tokens/s and hours for N optimizer steps match training.
@@ -28,6 +28,7 @@ from deepcursive.model.benchmark import (  # noqa: E402
 )
 from deepcursive.model.data import BatchSampler  # noqa: E402
 from deepcursive.model.train import TrainConfig, pick_device, resolve_max_memory_gb  # noqa: E402
+from deepcursive.paths import data_dir  # noqa: E402
 
 
 def main() -> None:
@@ -36,7 +37,10 @@ def main() -> None:
     parser.add_argument("--presets", nargs="+", default=["s", "m"])
     parser.add_argument("--device", default="auto")
     parser.add_argument("--amp", nargs="+", default=None, choices=["on", "off"], help="default: both where it makes sense")
-    parser.add_argument("--prepared", type=Path, default=None, help="prepared data dir: real batches and token counts")
+    parser.add_argument(
+        "--prepared", type=Path, default=None, help="prepared data dir (default: <data>/prepared/v2 if it exists)"
+    )
+    parser.add_argument("--table", action="store_true", help="ignore prepared data; use the embedded length table")
     parser.add_argument("--synthetic-fraction", type=float, default=d.synthetic_fraction)
     parser.add_argument("--no-synthetic", action="store_true", help="human inks only")
     parser.add_argument("--max-tokens", type=int, default=d.max_tokens)
@@ -52,6 +56,10 @@ def main() -> None:
     parser.add_argument("--json", type=Path, default=None, help="also write results to this file")
     args = parser.parse_args()
 
+    if args.table:
+        args.prepared = None
+    elif args.prepared is None and (data_dir() / "prepared" / "v2" / "meta.json").exists():
+        args.prepared = data_dir() / "prepared" / "v2"
     device = pick_device(args.device)
     amp_modes = args.amp or (["on", "off"] if device.type in ("cuda", "mps") else ["off"])
     fraction = None if args.no_synthetic else args.synthetic_fraction

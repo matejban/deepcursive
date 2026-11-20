@@ -29,34 +29,36 @@ from .inkcode import BOS, EOS, InkCodec
 from .memory import MemoryGuard, limit_device_memory
 from .net import InkTransformer, preset
 
-# Measured on data/prepared/v1 (InkCodec defaults, max_ink_tokens=1024,
-# max_latex_tokens=192; 2026-11-20) with
-#   TokenSet.load(p, ("train", "symbols")).ink_lengths()  and  ("synthetic",)
+# Measured on data/prepared/v2 (InkCodec defaults, K=3 augmented variants of
+# train inks, max_ink_tokens=1024, max_latex_tokens=192; 2026-11-20) with
+#   human: BatchSampler(TokenSet.load(p, ("train", "symbols")), synthetic_fraction=None).epoch_rows(0)
+#          -> ink_lengths()[rows]  (one version of each sample, as one epoch trains it)
+#   synthetic: TokenSet.load(p, ("synthetic",)).ink_lengths()
 #   -> mean and np.quantile(lengths, QUANTILE_LEVELS)
 # Lengths count every token of a sample including BOS and EOS.
 HUMAN_INKS = 229_863 + 6_423  # train + symbols, kept after length filtering
-SYNTHETIC_INKS = 394_795  # 1,219 over-long synthetic inks dropped
-HUMAN_MEAN_TOKENS = 122.92
-SYNTHETIC_MEAN_TOKENS = 200.19
+SYNTHETIC_INKS = 394_342  # 1,672 over-long synthetic inks dropped
+HUMAN_MEAN_TOKENS = 124.93
+SYNTHETIC_MEAN_TOKENS = 210.32
 LATEX_VOCAB = 257
 # Ink length quantiles at 0 %, 1 %, ..., 99 %, 99.9 %, 100 % (np.quantile,
 # rounded); sampling through them reproduces the means above within 0.3 %.
 QUANTILE_LEVELS = np.concatenate([np.linspace(0.0, 0.99, 100), [0.999, 1.0]])
 HUMAN_LENGTH_QUANTILES = (
-    4, 14, 17, 20, 23, 26, 29, 33, 35, 37, 39, 41, 43, 45, 47, 49, 51, 53, 55, 58,
-    60, 62, 64, 66, 68, 71, 72, 74, 76, 78, 80, 82, 84, 86, 88, 90, 91, 93, 95, 97,
-    98, 100, 102, 104, 106, 107, 109, 111, 113, 114, 116, 118, 120, 121, 123, 125, 127, 129, 131, 133,
-    135, 136, 138, 140, 142, 144, 146, 148, 150, 152, 155, 157, 159, 161, 164, 166, 169, 171, 174, 176,
-    179, 182, 185, 188, 191, 194, 198, 202, 205, 210, 214, 219, 224, 230, 236, 244, 253, 264, 280, 306,
-    406, 835,
+    4, 14, 18, 21, 25, 27, 30, 33, 35, 37, 40, 41, 43, 45, 47, 49, 51, 53, 55, 57,
+    59, 61, 63, 65, 68, 70, 72, 74, 76, 78, 80, 82, 84, 86, 88, 90, 92, 94, 96, 97,
+    99, 101, 103, 105, 107, 109, 110, 112, 114, 116, 118, 120, 122, 123, 125, 127, 129, 131, 133, 135,
+    137, 139, 140, 143, 145, 147, 149, 151, 153, 155, 157, 159, 162, 164, 167, 169, 172, 174, 177, 180,
+    182, 185, 188, 192, 195, 198, 202, 206, 210, 214, 219, 224, 230, 236, 243, 251, 261, 273, 289, 317,
+    418, 819,
 )  # fmt: skip
 SYNTHETIC_LENGTH_QUANTILES = (
-    10, 28, 32, 36, 39, 41, 43, 45, 47, 49, 51, 53, 55, 57, 59, 60, 62, 64, 66, 68,
-    70, 71, 73, 75, 77, 79, 81, 84, 86, 88, 90, 93, 95, 97, 100, 103, 105, 108, 111, 113,
-    116, 119, 123, 126, 129, 132, 136, 139, 143, 147, 151, 154, 158, 162, 166, 170, 174, 178, 183, 187,
-    192, 196, 201, 206, 211, 216, 221, 227, 232, 238, 244, 250, 256, 263, 270, 276, 284, 291, 299, 306,
-    314, 323, 332, 341, 350, 360, 370, 381, 393, 406, 420, 434, 451, 470, 491, 516, 547, 587, 650, 761,
-    978, 1024,
+    9, 30, 34, 37, 40, 43, 45, 48, 50, 52, 54, 56, 58, 60, 61, 63, 65, 67, 69, 71,
+    73, 75, 77, 79, 81, 83, 85, 87, 89, 92, 94, 96, 99, 101, 104, 107, 109, 112, 115, 118,
+    121, 124, 127, 131, 134, 138, 141, 145, 149, 153, 157, 161, 165, 169, 173, 178, 182, 186, 191, 195,
+    200, 205, 210, 215, 221, 226, 232, 237, 243, 249, 256, 262, 269, 276, 283, 291, 298, 306, 315, 323,
+    332, 342, 351, 361, 371, 382, 393, 405, 419, 432, 447, 463, 481, 500, 523, 549, 581, 621, 682, 786,
+    988, 1024,
 )  # fmt: skip
 
 
