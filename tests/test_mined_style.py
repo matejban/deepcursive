@@ -119,6 +119,28 @@ def test_a_dash_read_as_cdot_is_dropped(synthetic_bank):
     assert not rank_variants([rec], [dash])[0]["excluded"]
 
 
+def test_transcription_check_drops_contradicted_symbols():
+    from deepcursive.mined_style import check_with_transcription, label_in_text
+
+    assert label_in_text(r"\rightarrow", "a \u2192 b") and label_in_text(r"\alpha", "$\\alpha$")
+    assert label_in_text(r"\mu", "\u03bc = 0") and not label_in_text(r"\in", "$\\infty$")
+    # Letters: only inside the formulas of a line that has any, not in command names.
+    assert not label_in_text("n", "dimenzije $x_m$") and label_in_text("y", "zbroj $xy$")
+    assert not label_in_text("n", "$\\infty$") and label_in_text("n", "neka dimenzija")
+    lines = [{"id": "L1", "page": 1, "bbox": [0, 0, 100, 10]}, {"id": "L2", "page": 1, "bbox": [0, 20, 100, 30]},
+             {"id": "L3", "page": 1, "bbox": [0, 40, 100, 50]}, {"id": "L4", "page": 1, "bbox": [0, 60, 100, 70]}]
+    texts = {"L1": "$x_1 = 0$", "L2": "zbroj $x$"}
+
+    def rec(label, y):
+        return {"id": f"{label}{y}", "page": 1, "label": label, "strokes": [[[10, y], [12, y + 5]]]}
+
+    recs = [rec("x", 2), rec("X", 2), rec("1", 22), rec("x", 42), rec("y", 62), rec("z", 90)]
+    kept, stats = check_with_transcription(recs, lines, texts, skipped=["L4"])
+    assert [r["id"] for r in kept] == ["x2", "x42", "z90"]  # L3 not transcribed, z90 in no line
+    assert kept[0]["transcribed"] == "L1"
+    assert stats == {"confirmed": 1, "contradicted": 2, "not transcribed": 1, "line skipped": 1, "no line": 1}
+
+
 def test_review_sheets_and_prune(mined, data_dir, tmp_path, capsys):
     build_mined_pack(mined, "mine")
     review = tmp_path / "review"
@@ -130,6 +152,9 @@ def test_review_sheets_and_prune(mined, data_dir, tmp_path, capsys):
     assert "style-prune mine" in html and "x" in html
     reject = review / "reject.txt"
     assert reject.read_text().startswith("#")
+    (review / "cap-Q.png").write_bytes(b"")  # sheet of a label a rebuilt pack no longer has
+    write_review("mine", review)
+    assert not (review / "cap-Q.png").exists() and (review / f"{label_slug('x')}.png").is_file()
     n_x = len(bank.variants("x"))
     reject.write_text(reject.read_text() + "x:1\nx:2\n=:1\n# comment\n")
     assert main(["style-prune", "mine", "--reject", str(reject)]) == 0

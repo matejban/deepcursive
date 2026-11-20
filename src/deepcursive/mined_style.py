@@ -114,6 +114,96 @@ def mine_alignments(formulas: Sequence[dict], out_dir: Path, *, reference=None, 
 
 
 # ==========================================================================
+# Cross-check with a human transcription
+# ==========================================================================
+
+# Unicode a transcriber may type instead of the LaTeX command.
+_UNICODE_OF = {
+    "\\rightarrow": "\u2192", "\\to": "\u2192", "\\leftarrow": "\u2190", "\\Rightarrow": "\u21d2",
+    "\\neq": "\u2260", "\\leq": "\u2264", "\\geq": "\u2265", "\\infty": "\u221e",
+    "\\cdot": "\u00b7", "\\times": "\u00d7", "\\in": "\u2208", "\\sum": "\u2211",
+    "\\int": "\u222b", "\\emptyset": "\u2205", "-": "\u2212\u2013",
+}
+
+
+def label_in_text(label: str, text: str) -> bool:
+    """Whether a transcription ``text`` (plain text with ``$...$`` LaTeX) contains ``label``.
+
+    A Latin letter must occur inside ``$...$`` (outside command names) when the
+    line has formulas at all.
+    """
+    import re
+
+    if any(ch in text for ch in _UNICODE_OF.get(label, "")):
+        return True
+    if label.startswith("\\") and label[1:].isalpha():
+        if re.search(re.escape(label) + r"(?![a-zA-Z])", text):
+            return True
+        # Greek letters may be typed as Unicode.
+        name = label[1:]
+        try:
+            ch = unicodedata.lookup(("GREEK CAPITAL LETTER " if name[0].isupper() else "GREEK SMALL LETTER ")
+                                    + name.upper())
+        except KeyError:
+            return False
+        return ch in text
+    if label in ("\\{", "\\}"):
+        return label in text or label[1] in text
+    if label.isascii() and label.isalpha() and "$" in text:
+        # A letter occurs in almost any line of prose: only the formulas count.
+        math = re.findall(r"\$([^$]*)\$", text)
+        return any(label in re.sub(r"\\[a-zA-Z]+", " ", m) for m in math)
+    return label in text
+
+
+def _overlap(a: Sequence[float], b: Sequence[float]) -> float:
+    """Intersection over the smaller box."""
+    w = min(a[2], b[2]) - max(a[0], b[0])
+    h = min(a[3], b[3]) - max(a[1], b[1])
+    if w <= 0 or h <= 0:
+        return 0.0
+    smaller = min((a[2] - a[0]) * (a[3] - a[1]), (b[2] - b[0]) * (b[3] - b[1]))
+    return w * h / max(smaller, 1e-9)
+
+
+def check_with_transcription(records: Sequence[dict], lines: Sequence[dict], texts: dict[str, str],
+                             skipped: Sequence[str] = (), *, min_overlap: float = 0.5) -> tuple[list[dict], dict]:
+    """Drop mined symbols that a human transcription of their line contradicts.
+
+    ``lines`` are written lines (``id``, ``page``, ``bbox`` in page points),
+    ``texts`` their transcriptions by line id and ``skipped`` the ids the
+    transcriber left out (crossed out, diagram). A symbol is dropped when the
+    line it lies in was skipped, or when its label does not occur in the
+    line's transcription; symbols in lines that were not transcribed are
+    kept. Returns the kept records and counts.
+    """
+    by_page: dict[int, list[dict]] = defaultdict(list)
+    for ln in lines:
+        by_page[int(ln["page"])].append(ln)
+    skipped = set(skipped)
+    kept, stats = [], Counter()
+    for r in records:
+        pts = np.concatenate([np.asarray(st, dtype=float) for st in r["strokes"]])
+        box = [float(pts[:, 0].min()), float(pts[:, 1].min()), float(pts[:, 0].max()), float(pts[:, 1].max())]
+        cands = [(_overlap(box, ln["bbox"]), ln["id"]) for ln in by_page.get(int(r["page"]), [])]
+        best = max(cands, default=(0.0, ""))
+        if best[0] < min_overlap:
+            stats["no line"] += 1
+            kept.append(r)
+        elif best[1] in skipped:
+            stats["line skipped"] += 1
+        elif best[1] not in texts:
+            stats["not transcribed"] += 1
+            kept.append(r)
+        elif label_in_text(r["label"], texts[best[1]]):
+            stats["confirmed"] += 1
+            kept.append({**r, "transcribed": best[1]})
+        else:
+            stats["contradicted"] += 1
+    return kept, dict(stats)
+
+
+# ==========================================================================
 # Pack
 # ==========================================================================
 
@@ -366,6 +456,7 @@ def write_review(name: str, out_dir: Path, *, cell: int = 96) -> Path:
         if v["source"] in by_source:
             groups[v["label"]].append(v)
     entries = []
+    previous = (out_dir / "index.html").exists()  # a review written here before: its sheets are ours
     for label in sorted(groups, key=lambda lab: (-len(groups[lab]), lab)):
         vs = sorted(groups[label], key=lambda v: v["number"])
         slug = label_slug(label)
@@ -374,6 +465,11 @@ def write_review(name: str, out_dir: Path, *, cell: int = 96) -> Path:
                               cell=cell)
         sheet.save(out_dir / f"{slug}.png")
         entries.append((label, slug, vs))
+    if previous:  # sheets of labels the pack no longer has
+        current = {slug for _, slug, _ in entries}
+        for old in out_dir.glob("*.png"):
+            if old.stem not in current:
+                old.unlink()
     reject = out_dir / "reject.txt"
     if not reject.exists():
         reject.write_text(_REJECT_HELP.format(name=name, path=reject), encoding="utf-8")

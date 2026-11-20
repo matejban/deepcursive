@@ -11,7 +11,9 @@ rerun only reads new chunks):
    formula chunk;
 3. ``mined.jsonl``: aligned symbols (:mod:`deepcursive.symbol_mining`) and
    ``alignment.json`` (per formula: status and reason);
-4. the style pack ``<data>/styles/NAME`` and the review sheets
+4. (optional) symbols a human transcription of their line contradicts are
+   dropped (``--transcription``, ``--lines``);
+   the style pack ``<data>/styles/NAME`` and the review sheets
    ``review/`` (:mod:`deepcursive.mined_style`);
 5. only with ``--stages ...,lines``: ``lines/lines.jsonl`` and a PNG per text
    line (:mod:`deepcursive.notes`).
@@ -94,6 +96,12 @@ def main(argv=None) -> int:
     ap.add_argument("--eval-python", default=None, help="python of .venv-eval (default: DEEPCURSIVE_EVAL_PYTHON)")
     ap.add_argument("--max-tokens", type=int, default=200)
     ap.add_argument("--no-judge", action="store_true", help="only use cached readings")
+    ap.add_argument("--lines", type=Path, default=None,
+                    help="written lines (JSON list of id/page/bbox) for the transcription check "
+                         "(default: OUT/retci.json if it exists)")
+    ap.add_argument("--transcription", type=Path, default=None,
+                    help="human transcription {lines: {id: text}, skip: [id]}: symbols it contradicts are "
+                         "dropped (default: OUT/transkripcija.json if it exists)")
     ap.add_argument("--stages", default="segment,judge,align,pack,review",
                     help="comma list; add 'lines' to also cut text lines (off by default)")
     args = ap.parse_args(argv)
@@ -164,7 +172,22 @@ def main(argv=None) -> int:
         from deepcursive.mined_style import build_mined_pack, write_review
 
         if "pack" in stages:
-            build_mined_pack(out / "mined.jsonl", args.name, report_dir=out)
+            from deepcursive.mined_style import check_with_transcription, read_mined
+
+            records = read_mined(out / "mined.jsonl")
+            lines_path = args.lines or out / "retci.json"
+            tr_path = args.transcription or out / "transkripcija.json"
+            checked = None
+            if lines_path.is_file() and tr_path.is_file():
+                tr = json.loads(tr_path.read_text(encoding="utf-8"))
+                lines = json.loads(lines_path.read_text(encoding="utf-8"))
+                records, checked = check_with_transcription(records, lines, tr.get("lines", {}), tr.get("skip", []))
+                print(f"transcription check ({tr_path.name}): {checked}", file=sys.stderr)
+            report = build_mined_pack(records, args.name, report_dir=out)
+            if checked is not None:
+                report["transcription_check"] = checked
+                (out / "pack_report.json").write_text(json.dumps(report, indent=1, ensure_ascii=False) + "\n",
+                                                      encoding="utf-8")
         if "review" in stages:
             write_review(args.name, out / "review")
 
