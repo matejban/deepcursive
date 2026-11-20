@@ -127,9 +127,16 @@ def _row_meta(row: str) -> tuple[str, list[str], str | None, bool]:
     return row, labels, tag, nonumber
 
 
+def _tag_value(tag: str | None) -> str:
+    """What ``\\ref`` writes for an equation tag: without its outer parentheses only."""
+    if not tag:
+        return "?"
+    return tag[1:-1] if tag.startswith("(") and tag.endswith(")") else tag
+
+
 def _inner_rows_env(body: str) -> tuple[str, str, str, str] | None:
     """``(before, kind, content, after)`` when the formula holds one inner row environment."""
-    m = re.search(r"\\begin\{(%s)\}(\{[^{}]*\})?" % "|".join(INNER_ROW_ENVS), body)
+    m = re.search(r"\\begin\{(%s)\}(\s*\[[^\]]*\])?(\{[^{}]*\})?" % "|".join(INNER_ROW_ENVS), body)
     if m is None:
         return None
     name = m.group(1)
@@ -160,17 +167,17 @@ def parse_display(body: str, env: str | None, numbering: Numbering) -> list[Bloc
         tags: list[str | None] = []
         for k, raw in enumerate(raw_rows):
             row, labels, tag, nonumber = _row_meta(raw)
+            cells = [_clean(c) for c in split_cells(row)]
+            if kind in ("gather", "multline"):
+                cells = [" ".join(c for c in cells if c)]
             if kind == "multline":
                 last = k == len(raw_rows) - 1
                 if tag is None and numbered and not nonumber and last:
                     tag = f"({numbering.next()})"
-            elif tag is None and numbered and not nonumber and row.strip():
+            elif tag is None and numbered and not nonumber and any(cells):
                 tag = f"({numbering.next()})"
             for label in labels:
-                numbering.labels[label] = (tag or "").strip("()") or "?"
-            cells = [_clean(c) for c in split_cells(row)]
-            if kind in ("gather", "multline"):
-                cells = [" ".join(c for c in cells if c)]
+                numbering.labels[label] = _tag_value(tag)
             if any(cells):
                 rows.append(cells)
                 tags.append(tag)
@@ -186,7 +193,7 @@ def parse_display(body: str, env: str | None, numbering: Numbering) -> list[Bloc
     if block_tag is None and numbered and not nonumber:
         block_tag = f"({numbering.next()})"
     for label in labels:
-        numbering.labels[label] = (block_tag or "").strip("()") or "?"
+        numbering.labels[label] = _tag_value(block_tag)
     inner = _inner_rows_env(row)
     if inner is not None:
         before, kind, content, after = inner
@@ -194,7 +201,7 @@ def parse_display(body: str, env: str | None, numbering: Numbering) -> list[Bloc
         for raw in split_rows(content):
             r, more_labels, _, _ = _row_meta(raw)
             for label in more_labels:
-                numbering.labels[label] = (block_tag or "").strip("()") or "?"
+                numbering.labels[label] = _tag_value(block_tag)
             cells = [_clean(c) for c in split_cells(r)]
             if kind == "gather":
                 cells = [" ".join(c for c in cells if c)]
@@ -615,8 +622,17 @@ def layout_display(dl, block: DisplayMath) -> None:
     size = o.font_size * o.display_scale
     tag_box = _tag_box(dl, block.tag, o.font_size) if block.tag else None
     tag_room = (tag_box.width + 1.2 * size) if tag_box is not None else 0.0
+    if tag_room > 0.4 * o.text_width:
+        # A tag too wide to share the line goes on its own line at the right
+        # margin, under the formula (as LaTeX does when they do not fit).
+        layout_display(dl, DisplayMath(block.latex, None))
+        if tag_box.width > o.text_width:
+            tag_box = _fit(dl, tag_box, o.text_width, block.tag)
+        dl.pages.place(tag_box, o.text_right - tag_box.width, wobble=False, block=True)
+        return
     avail = o.text_width - 2.0 * tag_room if tag_box is not None else o.text_width
-    avail = max(avail, 0.6 * o.text_width)
+    if avail < 0.6 * o.text_width:
+        avail = o.text_width - tag_room
     box = dl.setter.formula(block.latex, size, inline=False)
     dl.pages.skip(1)
     if box.width <= avail:

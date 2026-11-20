@@ -307,3 +307,56 @@ def test_fraction_bar_of_a_brace_label_moves_with_the_label():
         assert len(moved) == 1, latex
         bar_y = 0.5 * (moved[0][1] + moved[0][3])
         assert one[3] < bar_y < two[1], latex  # between numerator and denominator
+
+
+# -- 7. orphaned heading, wide tags, align numbering ------------------------------------
+
+
+def test_heading_after_a_tall_table_is_not_left_alone_at_the_page_bottom(synthetic_bank):
+    rows = "\n".join(f"{k} & a \\\\ \\hline" for k in range(30))
+    table = "\\begin{tabular}{|l|l|}\\hline " + rows + "\\end{tabular}\n"
+    alone, _, _ = _layout(synthetic_bank, _body(table))
+    pages, _, setter = _layout(synthetic_bank, _body(table + "\\section{Siroče} Tekst."))
+    assert len(alone) == 1 and len(pages) == 2
+    # Nothing but the table on the first page: the heading went on with its text.
+    assert len(pages[0].strokes) == len(alone[0].strokes)
+
+
+def test_block_moves_the_current_row_to_its_bottom(synthetic_bank):
+    from deepcursive.layout import InkBox
+
+    pages, layout, setter = _layout(synthetic_bank, [])
+    o = setter.opt
+    tall = InkBox([np.array([[0.0, -5.0], [10.0, 10.5 * o.pitch]], dtype=np.float32)], 10.0, 5.0, 10.5 * o.pitch)
+    layout.pages.place(tall, o.text_left, wobble=False, block=True)
+    top_row = round(float(layout.pages.pages[-1].strokes[0][0, 1] + 5.0) / o.pitch)
+    assert layout.pages.row >= top_row + 10
+
+
+def test_wide_equation_tag_stays_on_the_page(synthetic_bank):
+    src = (r"\begin{equation} a+b+c+d+e+f+g+h+i+j+k+l+m+n = 0 \tag{Vrlo duga oznaka jednadžbe koja je duga}"
+           r"\end{equation}")
+    pages, layout, setter = _layout(synthetic_bank, _body(src))
+    o = setter.opt
+    pts = np.concatenate(pages[0].strokes)
+    assert pts[:, 0].max() <= o.text_right + 2.0
+    assert pts[:, 0].min() >= o.text_left - 2.0
+
+
+def test_empty_align_row_takes_no_number_and_tag_parentheses_are_kept():
+    from deepcursive.document import MathRows
+
+    blocks = _body(r"\begin{align} a &= 1 \\ & \\ b &= 2 \label{eq:b} \end{align} \eqref{eq:b}"
+                   r"\begin{equation} c = 3 \tag{1(a)} \label{eq:c} \end{equation} \eqref{eq:c}")
+    rows = [b for b in _content(blocks) if isinstance(b, MathRows)][0]
+    assert rows.tags == ["(1)", "(2)"]
+    text = " ".join(plain_text(b.inlines) for b in _content(blocks) if hasattr(b, "inlines"))
+    assert text == "(2) (1(a))"
+
+
+def test_aligned_position_option_is_not_written():
+    from deepcursive.document import MathRows
+
+    block = _content(_body(r"\[ x = \begin{aligned}[t] a &= 1 \\ b &= 2 \end{aligned} \]"))[0]
+    assert isinstance(block, MathRows)
+    assert "[t]" not in " ".join(c for row in block.rows for c in row)

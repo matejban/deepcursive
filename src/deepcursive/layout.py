@@ -670,6 +670,9 @@ class PageBuilder:
         if block and strokes:
             low = max(float(s[:, 1].max()) for s in strokes)
             self._bottom = np.maximum(self._bottom, low)
+            # The block ends at its lowest ink: what follows (and keep_rows,
+            # which keeps a heading with its text) counts from there.
+            self.row = max(self.row, min(int(low // self.opt.pitch), self.opt.last_row))
         return x, y
 
     def _imperfect(self, strokes: list[Stroke], x0: float) -> list[Stroke]:
