@@ -367,6 +367,8 @@ class InkSetter:
 
     def monospace(self, line: str, size: float, advance: float) -> InkBox:
         """A line of code: every character centered in a fixed-width cell."""
+        k = self.opt.shear
+        pad_l = max(0.0, -k * 0.9 * size, k * 0.4 * size) if k else 0.0
         strokes: list[Stroke] = []
         for i, ch in enumerate(line):
             if ch.isspace():
@@ -374,9 +376,24 @@ class InkSetter:
             cp = ord(ch)
             metrics = glyph_metrics(TEXT_FONT, cp)
             mid = 0.5 * (metrics.xmin + metrics.xmax) if metrics is not None else 0.3
-            ox = (i + 0.5) * advance - mid * size
+            ox = pad_l + (i + 0.5) * advance - mid * size
             strokes.extend(self.writer.write(cp, TEXT_FONT, size, ox, 0.0, self.rng).strokes)
-        return InkBox(shear(strokes, self.opt.shear), len(line.rstrip()) * advance, 0.76 * size, 0.24 * size)
+        if not k:
+            return InkBox(strokes, len(line.rstrip()) * advance, 0.76 * size, 0.24 * size)
+        sheared = shear(strokes, k)
+        width = pad_l + len(line.rstrip()) * advance
+        ascent, descent = 0.76 * size, 0.24 * size
+        if sheared:
+            pts = np.concatenate(sheared, axis=0)
+            min_x = float(pts[:, 0].min())
+            if min_x < 0.0:
+                off = np.array([-min_x, 0.0], dtype=np.float32)
+                sheared = [s + off for s in sheared]
+                width -= min_x
+            width = max(width, float(pts[:, 0].max()) - min(0.0, min_x))
+            ascent = max(ascent, float(-pts[:, 1].min()))
+            descent = max(descent, float(pts[:, 1].max()))
+        return InkBox(sheared, width, ascent, descent)
 
     # -- formulas ----------------------------------------------------------
 
@@ -1152,14 +1169,25 @@ class DocumentLayout:
         left = o.text_left + o.pitch
         longest = max((len(line.rstrip()) for line in block.lines), default=0)
         advance = 0.62 * size
-        if longest * advance > o.text_right - left:
-            advance = (o.text_right - left) / longest
+        k = o.shear
+        avail = o.text_right - left
+        if k:
+            pad_l = max(0.0, -k * 0.9 * size, k * 0.4 * size)
+            pad_r = max(0.0, k * 0.9 * size, -k * 0.4 * size)
+            fit_width = max(1.0, avail - pad_l - pad_r)
+        else:
+            fit_width = avail
+        if longest * advance > fit_width:
+            advance = fit_width / longest
         self.pages.skip(1)
         for line in block.lines:
             if not line.strip():
                 self.pages.skip(1)
                 continue
-            self.pages.place(self.setter.monospace(line, size, advance), left + self._jitter_x())
+            box = self.setter.monospace(line, size, advance)
+            if k and box.width > avail > 0.0:
+                box = _scaled(box, avail / box.width)
+            self.pages.place(box, left + self._jitter_x())
 
     def rule(self, block: Rule) -> None:
         o = self.opt

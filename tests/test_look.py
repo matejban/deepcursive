@@ -12,6 +12,7 @@ import pytest
 
 from deepcursive import cli
 from deepcursive.document import (
+    CodeBlock,
     Document,
     Figure,
     Footnote,
@@ -705,3 +706,26 @@ def test_airy_level1_heading_does_not_become_an_orphan(synthetic_bank):
     has_ul_p0 = any(np.ptp(s[:, 0]) > 50 and np.ptp(s[:, 1]) < 4 for s in pages[0].strokes)
     has_ul_p1 = any(np.ptp(s[:, 0]) > 50 and np.ptp(s[:, 1]) < 4 for s in pages[1].strokes)
     assert not has_ul_p0 and has_ul_p1
+
+
+@pytest.mark.parametrize("slant", [30.0, -30.0])
+def test_slanted_code_block_stays_inside_margins(synthetic_bank, slant):
+    """A full-width code block at extreme positive or negative slant stays inside [code_left, text_right]."""
+    opt = replace(LAYOUT_PRESETS["airy"], slant=slant, **QUIET)
+    code_left = opt.text_left + opt.pitch
+    setter = _setter(synthetic_bank, opt)
+    pages = layout_document(Document([CodeBlock(["Lg" * 26, "  " + "Lg" * 24])]), setter)
+    assert len(pages) == 1
+    pts = _pts(pages[0].strokes)
+    assert pts[:, 0].min() >= code_left - 0.5
+    assert pts[:, 0].max() <= opt.text_right + 0.5
+
+
+@pytest.mark.parametrize("slant", [30.0, -30.0])
+def test_monospace_box_width_and_left_edge_reflect_shear(synthetic_bank, slant):
+    """InkSetter.monospace accounts for horizontal shear overhang in both box bounds and ink."""
+    opt = replace(LAYOUT_PRESETS["airy"], slant=slant, **QUIET)
+    box = _setter(synthetic_bank, opt).monospace("LgLg", 15.0, 9.0)
+    pts = _pts(box.strokes)
+    assert pts[:, 0].min() >= -1e-2
+    assert pts[:, 0].max() <= box.width + 1e-2
