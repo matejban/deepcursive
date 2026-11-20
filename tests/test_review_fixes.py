@@ -52,6 +52,46 @@ def test_footnote_in_a_table_cell_is_written_at_the_page_bottom(synthetic_bank):
     assert len(note_strokes) > 10
 
 
+def test_tall_table_with_footnotes_does_not_overlap_footnote_rule(synthetic_bank):
+    def make_rows(n: int) -> list[list[TableCell]]:
+        rows = []
+        for r in range(n):
+            if r == 0:
+                c0 = TableCell([Text(f"r{r}"), Footnote(1, (Text("Prva bilješka."),))])
+            elif r == 1:
+                c0 = TableCell([Text(f"r{r}"), Footnote(2, (Text("Druga bilješka."),))])
+            else:
+                c0 = TableCell([Text(f"r{r}")])
+            rows.append([c0, TableCell([Text("val")])])
+        return rows
+
+    # 31-row table with 2 footnotes (no internal rules, header/bottom rules, and every-row rules).
+    for hrules in ([0] * 32, [1, 1] + [0] * 29 + [1], [1] * 32):
+        table = Table(make_rows(31), ["l", "l"], [None, None], [1, 1, 1], hrules)
+        pages, layout, setter = _layout(synthetic_bank, [table])
+        o = setter.opt
+        assert len(pages) >= 2
+        first_note_row = o.last_row - 2 + 1
+        y_rule = (first_note_row - 0.75) * o.pitch
+        # Table vertical rules on page 0 must end strictly above the footnote rule.
+        vert = [s for s in pages[0].strokes if np.ptp(s[:, 1]) > 40 and np.ptp(s[:, 0]) < 5]
+        assert vert
+        table_bottom = max(float(s[:, 1].max()) for s in vert)
+        assert table_bottom < y_rule - 1.0, (table_bottom, y_rule)
+
+    # A table with footnotes after paragraphs on page 0 must move to page 1 rather than
+    # drawing over its own footnote rule on page 0 (PageBuilder._choose_row extra_rows).
+    filler = [Paragraph([Text("riječ " * 25)]) for _ in range(4)]
+    mid_table = Table(make_rows(22), ["l", "l"], [None, None], [1, 1, 1], [1, 1] + [0] * 20 + [1])
+    pages, layout, setter = _layout(synthetic_bank, filler + [mid_table])
+    o = setter.opt
+    assert len(pages) == 2
+    first_note_row = o.last_row - 2 + 1
+    y_rule = (first_note_row - 0.75) * o.pitch
+    vert = [s for s in pages[1].strokes if np.ptp(s[:, 1]) > 40 and np.ptp(s[:, 0]) < 5]
+    assert vert and max(float(s[:, 1].max()) for s in vert) < y_rule - 1.0
+
+
 # -- 2. square brackets after \\ ------------------------------------------------
 
 

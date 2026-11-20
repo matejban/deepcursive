@@ -617,7 +617,8 @@ class PageBuilder:
     def _choose_row(self, strokes: list[Stroke], ascent: float, descent: float, extra_rows: int = 0) -> int | None:
         """Baseline row for a line whose strokes are relative to its baseline."""
         p = self.opt.pitch
-        last = self.opt.last_row - self._note_rows(self._notes) - extra_rows
+        note_rows = self._note_rows(self._notes) + extra_rows
+        last = self.opt.last_row - note_rows
         if self.at_page_top:
             row = self.opt.first_row
             # Tall content at the top of a page: move the baseline down.
@@ -643,7 +644,12 @@ class PageBuilder:
                     row = touch if tight <= self.CONTACT_COLUMNS else full
                 else:
                     row = full
-        if row > last or row * p + descent > self.opt.page_height - 0.5 * p - self._note_rows(self._notes) * p:
+        bottom_limit = (
+            min(self.opt.page_height - 0.5 * p, (last + 1.0) * p)
+            if note_rows
+            else self.opt.page_height - 0.5 * p
+        )
+        if row > last or row * p + descent > bottom_limit:
             return None
         return row
 

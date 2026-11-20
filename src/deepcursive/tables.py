@@ -468,6 +468,12 @@ def layout_table(dl: DocumentLayout, table: Table) -> None:
     if table.hrules[-1] or len(rows_out) in table.clines:
         rule_y[len(rows_out)] = bottom + clearance
 
+    # Pre-lay out per-row footnote lines so chunking accounts for the rows they take.
+    row_notes = []
+    for row_items in grid:
+        notes = [n for _, _, _, words in row_items for w in words for n in w.footnotes]
+        row_notes.append(dl._note_lines(tuple(notes), o.font_size) if notes else [])
+
     # Split into chunks that fit on a page (only for tables taller than a page).
     page_rows = (o.last_row - o.first_row) * o.pitch / scale
     chunks = []
@@ -475,10 +481,22 @@ def layout_table(dl: DocumentLayout, table: Table) -> None:
     while start < len(rows_out):
         end = start + 1
         top = baselines[start] - rows_out[start][2] - 2 * clearance
+        n_note_lines = len(row_notes[start])
+        chunk_asc = (rows_out[start][2] + clearance) * scale
+        start_row = o.first_row
+        while start_row * o.pitch - chunk_asc < (o.first_row - 1.2) * o.pitch:
+            start_row += 1
         while end < len(rows_out):
+            cand_notes = n_note_lines + len(row_notes[end])
+            note_rows = cand_notes + 1 if cand_notes else 0
             r_bottom = baselines[end] + (rows_out[end][1] - 1) * pitch + rows_out[end][3]
-            if r_bottom - top > page_rows:
+            if r_bottom - top > page_rows - note_rows * o.pitch / scale:
                 break
+            if note_rows:
+                limit_y = min(o.page_height - 0.5 * o.pitch, (o.last_row - note_rows + 1.0) * o.pitch)
+                if start_row * o.pitch + (r_bottom - baselines[start] + clearance + 1.5) * scale > limit_y:
+                    break
+            n_note_lines = cand_notes
             end += 1
         chunks.append((start, end))
         start = end
@@ -566,9 +584,7 @@ def layout_table(dl: DocumentLayout, table: Table) -> None:
         x0 = o.text_left + 0.5 * (o.text_width - box.width)
         x0 = max(o.text_left - 0.5 * o.pitch, x0)
         # Footnotes of the cells go to the bottom of the page this part is on.
-        notes = [n for r in range(start, end) for _, _, _, words in grid[r] for w in words
-                 for n in w.footnotes]
-        note_lines = dl._note_lines(tuple(notes), o.font_size) if notes else None
+        note_lines = [line for r in range(start, end) for line in row_notes[r]] or None
         dl.pages.place(box, x0, wobble=False, block=True, notes=note_lines)
     if table.caption and not table.caption_above:
         dl.caption(table.caption)
