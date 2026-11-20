@@ -168,10 +168,12 @@ def main(argv: list[str] | None = None, *, judge: Judge | None = None) -> int:
     if gate is not None:
         u_str = "n/a" if gate.human_short_cer is None else f"{gate.human_short_cer:.4f}"
         m_str = "n/a" if gate.model_short_cer is None else f"{gate.model_short_cer:.4f}"
-        f_str = "n/a" if gate.finished_rate is None else f"{100 * gate.finished_rate:.1f}%"
+        f_str = "n/a" if gate.short_finished_rate is None else f"{100 * gate.short_finished_rate:.1f}%"
+        r_str = "n/a" if gate.shuffled_ratio is None else f"{gate.shuffled_ratio:.4f}"
         print(
             f"PILOT GATE: {gate.outcome_hr} ({gate.outcome}) | "
-            f"U={u_str}, model_short={m_str}, finished={f_str} — {gate.reason}"
+            f"U={u_str}, model_short={m_str}, finished_short={f_str}, "
+            f"shuffled_ratio={r_str} — {gate.reason}"
         )
     elif args.gate:
         print(

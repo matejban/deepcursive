@@ -13,6 +13,7 @@ from typing import Any
 from .. import mathwriting
 from ..paths import REPO_ROOT
 from ..raster import rasterize
+from .controls import evaluate_pilot_gate_from_systems
 from .judges import FakeJudge, Judge, Pix2TextJudge, TexTellerJudge
 from .metrics import (
     ALL_SUBSETS,
@@ -20,7 +21,6 @@ from .metrics import (
     SampleScore,
     compare_systems_on_intersection,
     compute_subset_metrics,
-    evaluate_pilot_gate,
     score_formula,
 )
 from .sets import EvalSet, load_eval_set
@@ -512,6 +512,9 @@ def format_summary_markdown(results: dict[str, Any]) -> str:
     if gate is not None:
         gate_delta = gate["delta_cer"]
         gate_delta_str = "—" if gate_delta is None else f"{gate_delta:+.4f}"
+        short_fin = gate.get("short_finished_rate", gate.get("finished_rate"))
+        shuf_cer = gate.get("model_short_shuffled_cer")
+        shuf_ratio = gate.get("shuffled_ratio")
         lines.extend(
             [
                 "",
@@ -521,7 +524,8 @@ def format_summary_markdown(results: dict[str, Any]) -> str:
                 f"- **Human short CER (U):** {_fmt_float(gate['human_short_cer'])}",
                 f"- **Model short CER (N=1):** {_fmt_float(gate['model_short_cer'])}",
                 f"- **Model − Human (ΔCER):** {gate_delta_str}",
-                f"- **EOS Finished Rate:** {_fmt_pct(gate['finished_rate'])}",
+                f"- **EOS Finished Rate (short):** {_fmt_pct(short_fin)}",
+                f"- **Shuffled-Label Control CER (short):** {_fmt_float(shuf_cer)} (ratio {_fmt_float(shuf_ratio)})",
                 f"- **Reason:** {gate['reason']}",
             ]
         )
@@ -594,7 +598,7 @@ def run_evaluation(
             a, b = avail_keys[i], avail_keys[j]
             pairwise.append(compare_systems_on_intersection(all_scores[a], all_scores[b], a, b))
 
-    # Pilot continuation gate whenever both human and model (N=1) are available
+    # Unified A7 pilot continuation gate whenever both human and model (N=1) are available
     gate_decision: PilotGateDecision | None = None
     if (
         "human" in all_reports
@@ -602,10 +606,11 @@ def run_evaluation(
         and all_reports["human"]["available"]
         and all_reports["model"]["available"]
     ):
-        u_short = all_reports["human"]["subsets"]["short"]["cer"]
-        model_short = all_reports["model"]["subsets"]["short"]["cer"]
-        finished_rate = all_reports["model"]["finished_rate"]
-        gate_decision = evaluate_pilot_gate(u_short, model_short, finished_rate)
+        gate_decision, _ = evaluate_pilot_gate_from_systems(
+            all_reports["human"],
+            all_reports["model"],
+            seed=0,
+        )
 
     elapsed = round(time.monotonic() - t_start, 3)
     results: dict[str, Any] = {

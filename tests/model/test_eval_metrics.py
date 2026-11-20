@@ -131,33 +131,41 @@ def test_pairwise_intersection_comparison():
 
 
 @pytest.mark.parametrize(
-    "u,model_cer,finished,expected_outcome,expected_hr,expected_pass",
+    "u,model_cer,short_finished,shuffled_cer,expected_outcome,expected_hr,expected_pass",
     [
-        # 1. Judge unusable (U > 0.30) takes precedence even if model is bad/unfinished
-        (0.31, 0.10, 1.00, "judge_unusable", "sudac neupotrebljiv", False),
-        (0.35, 0.90, 0.50, "judge_unusable", "sudac neupotrebljiv", False),
-        (None, 0.10, 1.00, "judge_unusable", "sudac neupotrebljiv", False),
-        # 2. Pass (U <= 0.30, model <= U + 0.25, finished >= 0.95), including exact boundaries
-        (0.05, 0.20, 0.98, "pass", "prolaz", True),
-        (0.30, 0.55, 0.95, "pass", "prolaz", True),
-        (0.10, 0.35, 0.95, "pass", "prolaz", True),
-        # 3. Partial fail (U + 0.25 < model <= U + 0.45 and finished >= 0.95)
-        (0.10, 0.36, 0.99, "partial_fail", "djelomičan pad", False),
-        (0.10, 0.55, 0.95, "partial_fail", "djelomičan pad", False),
-        # 4. Full fail (model > U + 0.45 OR finished < 0.95 OR model_cer is None)
-        (0.10, 0.56, 1.00, "full_fail", "potpun pad", False),
-        (0.10, 0.15, 0.94, "full_fail", "potpun pad", False),
-        (0.10, 0.40, 0.90, "full_fail", "potpun pad", False),
-        (0.10, None, 1.00, "full_fail", "potpun pad", False),
+        # 1. Judge unusable (U > 0.30 or missing) takes precedence even if model is bad/unfinished
+        (0.31, 0.10, 1.00, 1.00, "judge_unusable", "sudac neupotrebljiv", False),
+        (0.35, 0.90, 0.50, 1.00, "judge_unusable", "sudac neupotrebljiv", False),
+        (None, 0.10, 1.00, 1.00, "judge_unusable", "sudac neupotrebljiv", False),
+        # 2. Pass (U <= 0.30, M <= U + 0.25, short_finished >= 0.95, M <= 0.5 * S), exact boundaries
+        (0.05, 0.20, 0.98, 0.90, "pass", "prolaz", True),
+        (0.30, 0.55, 0.95, 1.10, "pass", "prolaz", True),
+        (0.10, 0.35, 0.95, 0.70, "pass", "prolaz", True),
+        # 3. Partial fail (M <= U + 0.45, with >= 1 pass condition unmet: CER, finished, or control)
+        (0.10, 0.36, 0.99, 1.00, "partial_fail", "djelomičan pad", False),
+        (0.10, 0.55, 0.95, 1.20, "partial_fail", "djelomičan pad", False),
+        (0.10, 0.15, 0.94, 1.00, "partial_fail", "djelomičan pad", False),
+        (0.10, 0.40, 0.90, 1.00, "partial_fail", "djelomičan pad", False),
+        (0.10, 0.20, 1.00, 0.35, "partial_fail", "djelomičan pad", False),
+        # 4. Full fail (ONLY when M > U + 0.45 or M is missing)
+        (0.10, 0.56, 1.00, 1.20, "full_fail", "potpun pad", False),
+        (0.10, None, 1.00, 1.00, "full_fail", "potpun pad", False),
     ],
 )
 def test_evaluate_pilot_gate_all_four_outcomes(
-    u, model_cer, finished, expected_outcome, expected_hr, expected_pass
+    u, model_cer, short_finished, shuffled_cer, expected_outcome, expected_hr, expected_pass
 ):
-    decision = evaluate_pilot_gate(u, model_cer, finished)
+    from deepcursive.eval.controls import ExtendedPilotGateDecision, evaluate_extended_pilot_gate
+    from deepcursive.eval.metrics import PilotGateDecision
+
+    assert evaluate_pilot_gate is evaluate_extended_pilot_gate
+    assert PilotGateDecision is ExtendedPilotGateDecision
+
+    decision = evaluate_pilot_gate(u, model_cer, short_finished, shuffled_cer)
     assert decision.outcome == expected_outcome
     assert decision.outcome_hr == expected_hr
     assert decision.passed is expected_pass
+    assert decision.finished_rate == decision.short_finished_rate
 
 
 def test_aggregate_empty():

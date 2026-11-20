@@ -25,7 +25,12 @@ from .. import mathwriting
 from ..latexnorm import canonicalize
 from ..model.latex_tokens import tokenize
 from ..paths import data_dir, mathwriting_dir
-from .metrics import OUTCOME_LABELS_HR, token_edit_ops
+from .metrics import (
+    OUTCOME_LABELS_HR,
+    PilotGateDecision,
+    evaluate_pilot_gate,
+    token_edit_ops,
+)
 from .sets import QUARTILES, SHORT_QUARTILES
 
 CACHE_VERSION = 1
@@ -1068,250 +1073,45 @@ def summarize_step(
 
 
 # ---------------------------------------------------------------------------
-# (f) Extended pilot continuation gate (A7)
+# (f) Unified pilot continuation gate (A7) — single source of truth in metrics.py
 # ---------------------------------------------------------------------------
 
-
-@dataclass(frozen=True)
-class ExtendedPilotGateDecision:
-    """Exhaustive, mutually exclusive extended pilot gate decision (A7)."""
-
-    outcome: str  # judge_unusable | pass | partial_fail | full_fail
-    outcome_hr: str
-    passed: bool
-    human_short_cer: float | None
-    model_short_cer: float | None
-    delta_cer: float | None
-    short_finished_rate: float | None
-    model_short_shuffled_cer: float | None
-    shuffled_ratio: float | None
-    checks: dict[str, bool]
-    failed_conditions: tuple[str, ...]
-    failed_details_hr: tuple[str, ...]
-    reason: str
-    reason_hr: str
-
-    def to_dict(self) -> dict[str, Any]:
-        data = asdict(self)
-        data["failed_conditions"] = list(self.failed_conditions)
-        data["failed_details_hr"] = list(self.failed_details_hr)
-        return data
+ExtendedPilotGateDecision = PilotGateDecision
+evaluate_extended_pilot_gate = evaluate_pilot_gate
 
 
-def _clean_float(val: float | None) -> float | None:
-    if val is None:
-        return None
-    f = float(val)
-    return f if math.isfinite(f) else None
-
-
-def evaluate_extended_pilot_gate(
-    human_short_cer: float | None,
-    model_short_cer: float | None,
-    short_finished_rate: float | None,
-    model_short_shuffled_cer: float | None,
+def evaluate_pilot_gate_from_records(
+    human_records: Sequence[SampleRecord],
+    model_records: Sequence[SampleRecord],
     *,
-    max_judge_cer: float = 0.30,
-    pass_margin: float = 0.25,
-    full_fail_margin: float = 0.45,
-    min_finished_rate: float = 0.95,
-    max_shuffled_ratio: float = 0.50,
-) -> ExtendedPilotGateDecision:
-    """Evaluate the extended A7 pilot continuation gate.
-
-    Outcomes partition the entire input space into 4 mutually exclusive cases:
-
-    1. ``judge_unusable`` ("sudac neupotrebljiv"): ``U`` missing or ``U > 0.30``.
-    2. ``full_fail`` ("potpun pad"): ``U <= 0.30`` and (``M`` missing or ``M > U + 0.45``).
-    3. ``pass`` ("prolaz"): ``U <= 0.30`` and ``M <= U + 0.25`` and
-       ``finished >= 0.95`` and ``M <= 0.5 * S`` (with ``S > 0``).
-    4. ``partial_fail`` ("djelomičan pad"): everything else (``U <= 0.30`` and
-       ``M <= U + 0.45``, with at least one pass condition unmet).
-    """
-    eps = 1e-12
-    u = _clean_float(human_short_cer)
-    m = _clean_float(model_short_cer)
-    fin = _clean_float(short_finished_rate)
-    shuf = _clean_float(model_short_shuffled_cer)
-
-    delta = None if (u is None or m is None) else (m - u)
-    ratio = None if (m is None or shuf is None or shuf <= 0.0) else (m / shuf)
-
-    judge_usable = (u is not None) and (u <= max_judge_cer + eps)
-    cer_not_full_fail = (u is not None and m is not None) and (m <= u + full_fail_margin + eps)
-    cer_pass = (u is not None and m is not None) and (m <= u + pass_margin + eps)
-    finished_ok = (fin is not None) and (fin >= min_finished_rate - eps)
-    control_ok = (
-        m is not None
-        and shuf is not None
-        and shuf > 0.0
-        and m <= max_shuffled_ratio * shuf + eps
+    seed: int = 0,
+    shuffled_model: ShuffledControlResult | None = None,
+) -> tuple[PilotGateDecision, ShuffledControlResult]:
+    """Compute U, M, short EOS completion, shuffled control, and unified gate decision."""
+    human_short = filter_short([r for r in human_records if r.supported])
+    model_short = filter_short([r for r in model_records if r.supported])
+    u_short = compute_basic_metrics(human_short).cer
+    m_short = compute_basic_metrics(model_short).cer
+    _, _, short_fin = compute_finished_stats(model_short)
+    shuf = (
+        shuffled_model
+        if shuffled_model is not None
+        else evaluate_shuffled_control(model_records, seed=seed)
     )
+    decision = evaluate_pilot_gate(u_short, m_short, short_fin, shuf.short.shuffled_cer)
+    return decision, shuf
 
-    checks = {
-        "judge_usable": judge_usable,
-        "cer_pass": cer_pass,
-        "cer_not_full_fail": cer_not_full_fail,
-        "finished_rate": finished_ok,
-        "shuffled_control": control_ok,
-    }
 
-    # Branch 1: judge_unusable
-    if not judge_usable:
-        if u is None:
-            detail_hr = "nema podržanih kratkih ljudskih formula za mjerenje U"
-            reason = "No supported human short formulas to measure U."
-        else:
-            detail_hr = f"U = {u:.4f} > {max_judge_cer:.2f} (granica upotrebljivosti suca)"
-            reason = f"Human short CER U={u:.4f} exceeds usability limit {max_judge_cer:.2f}."
-        return ExtendedPilotGateDecision(
-            outcome="judge_unusable",
-            outcome_hr=OUTCOME_LABELS_HR["judge_unusable"],
-            passed=False,
-            human_short_cer=u,
-            model_short_cer=m,
-            delta_cer=delta,
-            short_finished_rate=fin,
-            model_short_shuffled_cer=shuf,
-            shuffled_ratio=ratio,
-            checks=checks,
-            failed_conditions=("judge_cer",),
-            failed_details_hr=(detail_hr,),
-            reason=reason,
-            reason_hr=detail_hr,
-        )
-
-    assert u is not None  # guaranteed by judge_usable
-
-    def _collect_secondary_failures(
-        codes: list[str], details_hr: list[str], details_en: list[str]
-    ) -> None:
-        if not finished_ok:
-            codes.append("finished_rate")
-            if fin is None:
-                details_hr.append("udio završenih kratkih formula nije dostupan")
-                details_en.append("short EOS completion rate is missing")
-            else:
-                details_hr.append(
-                    f"završenost na kratkima {100.0 * fin:.1f} % < {100.0 * min_finished_rate:.1f} %"
-                )
-                details_en.append(
-                    f"short finished rate {fin:.4f} < {min_finished_rate:.2f}"
-                )
-        if not control_ok:
-            codes.append("shuffled_control")
-            if shuf is None or shuf <= 0.0:
-                details_hr.append("kontrola s izmiješanim oznakama nije dostupna")
-                details_en.append("shuffled-label control CER is unavailable")
-            elif m is None:
-                details_hr.append("CER modela nije dostupan za kontrolu s izmiješanim oznakama")
-                details_en.append("model CER missing for shuffled control")
-            else:
-                limit = max_shuffled_ratio * shuf
-                details_hr.append(
-                    f"kontrola s izmiješanim oznakama: CER {m:.4f} > "
-                    f"{max_shuffled_ratio:.2f} × {shuf:.4f} ({limit:.4f}, omjer {m / shuf:.3f})"
-                )
-                details_en.append(
-                    f"shuffled control failed: {m:.4f} > {max_shuffled_ratio:.2f} * {shuf:.4f} ({limit:.4f})"
-                )
-
-    # Branch 2: full_fail (model CER missing or > U + 0.45)
-    if m is None or not cer_not_full_fail:
-        codes: list[str] = []
-        details_hr: list[str] = []
-        details_en: list[str] = []
-        if m is None:
-            codes.append("model_cer")
-            details_hr.append("model nema podržanih kratkih formula")
-            details_en.append("model supported zero short formulas")
-        else:
-            codes.append("model_cer_full_fail")
-            limit_ff = u + full_fail_margin
-            details_hr.append(
-                f"CER modela na kratkima {m:.4f} > U + {full_fail_margin:.2f} ({limit_ff:.4f})"
-            )
-            details_en.append(
-                f"model short CER {m:.4f} exceeds U+{full_fail_margin:.2f} ({limit_ff:.4f})"
-            )
-        _collect_secondary_failures(codes, details_hr, details_en)
-        return ExtendedPilotGateDecision(
-            outcome="full_fail",
-            outcome_hr=OUTCOME_LABELS_HR["full_fail"],
-            passed=False,
-            human_short_cer=u,
-            model_short_cer=m,
-            delta_cer=delta,
-            short_finished_rate=fin,
-            model_short_shuffled_cer=shuf,
-            shuffled_ratio=ratio,
-            checks=checks,
-            failed_conditions=tuple(codes),
-            failed_details_hr=tuple(details_hr),
-            reason="; ".join(details_en),
-            reason_hr="; ".join(details_hr),
-        )
-
-    # Branch 3: pass
-    if cer_pass and finished_ok and control_ok:
-        assert fin is not None and shuf is not None
-        reason_en = (
-            f"model short CER {m:.4f} <= U+{pass_margin:.2f} ({u + pass_margin:.4f}), "
-            f"short finished {100.0 * fin:.1f}% >= {100.0 * min_finished_rate:.1f}%, "
-            f"shuffled control {m:.4f} <= {max_shuffled_ratio:.2f}*{shuf:.4f} ({max_shuffled_ratio * shuf:.4f})"
-        )
-        reason_hr = (
-            f"CER modela na kratkima {m:.4f} ≤ U + {pass_margin:.2f} ({u + pass_margin:.4f}), "
-            f"završenost {100.0 * fin:.1f} % ≥ {100.0 * min_finished_rate:.1f} %, "
-            f"kontrola {m:.4f} ≤ {max_shuffled_ratio:.2f} × {shuf:.4f} ({max_shuffled_ratio * shuf:.4f})"
-        )
-        return ExtendedPilotGateDecision(
-            outcome="pass",
-            outcome_hr=OUTCOME_LABELS_HR["pass"],
-            passed=True,
-            human_short_cer=u,
-            model_short_cer=m,
-            delta_cer=delta,
-            short_finished_rate=fin,
-            model_short_shuffled_cer=shuf,
-            shuffled_ratio=ratio,
-            checks=checks,
-            failed_conditions=(),
-            failed_details_hr=(),
-            reason=reason_en,
-            reason_hr=reason_hr,
-        )
-
-    # Branch 4: partial_fail (everything else: U <= 0.30, M <= U + 0.45, >=1 pass condition unmet)
-    codes = []
-    details_hr = []
-    details_en = []
-    if not cer_pass:
-        codes.append("model_cer")
-        limit_pass = u + pass_margin
-        details_hr.append(
-            f"CER modela na kratkima {m:.4f} > U + {pass_margin:.2f} ({limit_pass:.4f})"
-        )
-        details_en.append(
-            f"model short CER {m:.4f} > U+{pass_margin:.2f} ({limit_pass:.4f})"
-        )
-    _collect_secondary_failures(codes, details_hr, details_en)
-    return ExtendedPilotGateDecision(
-        outcome="partial_fail",
-        outcome_hr=OUTCOME_LABELS_HR["partial_fail"],
-        passed=False,
-        human_short_cer=u,
-        model_short_cer=m,
-        delta_cer=delta,
-        short_finished_rate=fin,
-        model_short_shuffled_cer=shuf,
-        shuffled_ratio=ratio,
-        checks=checks,
-        failed_conditions=tuple(codes),
-        failed_details_hr=tuple(details_hr),
-        reason="; ".join(details_en),
-        reason_hr="; ".join(details_hr),
-    )
+def evaluate_pilot_gate_from_systems(
+    human_system: dict[str, Any],
+    model_system: dict[str, Any],
+    *,
+    seed: int = 0,
+) -> tuple[PilotGateDecision, ShuffledControlResult]:
+    """Evaluate the unified pilot gate directly from ``results['systems']`` dicts."""
+    human_records = extract_system_samples(human_system, system_name="human")
+    model_records = extract_system_samples(model_system, system_name="model")
+    return evaluate_pilot_gate_from_records(human_records, model_records, seed=seed)
 
 
 # ---------------------------------------------------------------------------
@@ -1485,14 +1285,13 @@ def build_pilot_report(
             "reason": "; ".join(reasons) or "MathWriting train/synthetic dataset not available",
         }
 
-    # (f) Extended pilot continuation gate (always uses primary N=1 'model' vs 'human')
-    if "human" in per_system and "model" in per_system:
-        u_short = per_system["human"]["metrics"]["short"]["cer"]
-        m_short = per_system["model"]["metrics"]["short"]["cer"]
-        short_fin = per_system["model"]["finished"]["short"]["rate"]
-        m_shuf_short = shuffled_by_sys["model"].short.shuffled_cer
-        gate_decision = evaluate_extended_pilot_gate(
-            u_short, m_short, short_fin, m_shuf_short
+    # (f) Unified pilot continuation gate (always uses primary N=1 'model' vs 'human')
+    if "human" in all_records_by_sys and "model" in all_records_by_sys:
+        gate_decision, _ = evaluate_pilot_gate_from_records(
+            all_records_by_sys["human"],
+            all_records_by_sys["model"],
+            seed=seed,
+            shuffled_model=shuffled_by_sys["model"],
         )
 
     final_cfg = final_results.get("config") or {}

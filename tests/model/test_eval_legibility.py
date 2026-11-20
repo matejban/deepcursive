@@ -275,8 +275,8 @@ def test_eval_legibility_limit_flag(tmp_path: Path):
         ("partial_fail", "EXACT", "PARTIAL", True, "partial_fail", 1),
         # Case 3: human exact (U=0.0), model empty "" everywhere (CER=1.0 > 0.45) -> full_fail (rc=1)
         ("full_fail_cer", "EXACT", "", True, "full_fail", 1),
-        # Case 4: human exact (U=0.0), model exact, but never finishes EOS (max_ink_len too short / no EOS bias) -> full_fail (rc=1)
-        ("full_fail_eos", "EXACT", "EXACT", False, "full_fail", 1),
+        # Case 4: human exact (U=0.0), model exact (M=0.0 <= U+0.45), but never finishes EOS -> partial_fail (rc=1)
+        ("partial_fail_eos", "EXACT", "EXACT", False, "partial_fail", 1),
         # Case 5: human empty "" (U=1.0 > 0.30) -> judge_unusable (rc=1)
         ("judge_unusable", "", "EXACT", True, "judge_unusable", 1),
     ],
@@ -338,3 +338,130 @@ def test_eval_legibility_gate_exit_codes_all_outcomes(
     data = json.loads((out_dir / "results.json").read_text(encoding="utf-8"))
     assert data["gate"]["outcome"] == expected_outcome
     assert data["gate"]["passed"] is (expected_rc == 0)
+
+
+def _load_pilot_script():
+    path = REPO_ROOT / "scripts" / "pilot_report.py"
+    spec = importlib.util.spec_from_file_location("pilot_report_cli_agree", path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_eval_legibility_and_pilot_report_gates_agree_on_shuffled_control_and_short_eos(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Both CLIs must invoke the single unified gate and never disagree."""
+    from .conftest import fake_strokes, inkml
+    from deepcursive.eval.sets import load_eval_set
+    from deepcursive.eval.systems import ModelSystem, SampleOutput
+
+    eval_cli = _load_eval_script()
+    pilot_cli = _load_pilot_script()
+
+    rng = np.random.default_rng(123)
+    root = tmp_path / "mw"
+    valid_dir = root / "valid"
+    valid_dir.mkdir(parents=True)
+    # 2 formulas per quartile: q1 and q2 differ only in last digit so constant-per-quartile
+    # model predictions get M = 2/12 = 0.1667 <= U+0.25 yet shuffled_cer = 2/12 -> ratio = 1.0!
+    entries = [
+        ("a0", "x+1"),  # q1 (3 tok)
+        ("a1", "x+2"),  # q1 (3 tok)
+        ("b0", "y+1+0"),  # q2 (5 tok)
+        ("b1", "y+2+0"),  # q2 (5 tok)
+        ("c0", "a+b+c+1"),  # q3 (7 tok)
+        ("c1", "a+b+c+2"),  # q3 (7 tok)
+        ("d0", "p+q+r+s+1"),  # q4 (9 tok)
+        ("d1", "p+q+r+s+2"),  # q4 (9 tok)
+    ]
+    for sid, lbl in entries:
+        (valid_dir / f"{sid}.inkml").write_text(
+            inkml(lbl, fake_strokes("short", rng)), encoding="utf-8"
+        )
+    eval_set = build_eval_set("valid", per_quartile=2, seed=0, root=root)
+    set_path = write_eval_set(eval_set, tmp_path / "devset.txt")
+    ordered_items = load_eval_set(set_path).items
+    id_to_label = dict(entries)
+    ckpt = _make_checkpoint(tmp_path / "last.pt", [lbl for _, lbl in entries], force_eos=True)
+
+    # Scenario A: M = 2/16 = 0.125 <= U+0.25, finished=100%, but shuffled_ratio = 1.0 > 0.5 -> partial_fail (rc=1)
+    human_preds = [id_to_label[it.sample_id] for it in ordered_items]
+    const_preds = [
+        {"q1": "x+1", "q2": "y+1+0", "q3": "a+b+c+1", "q4": "p+q+r+s+1"}[it.quartile]
+        for it in ordered_items
+    ]
+    out_shuf = tmp_path / "eval_shuf"
+    rc_eval_shuf = eval_cli.main(
+        [
+            "--set", str(set_path), "--systems", "human", "model",
+            "--checkpoint", str(ckpt), "--out", str(out_shuf),
+            "--data-root", str(root), "--device", "cpu", "--max-ink-len", "16", "--gate",
+        ],
+        judge=FakeJudge(human_preds + const_preds, name="fake-shuf"),
+    )
+    out_pilot_shuf = tmp_path / "pilot_shuf"
+    rc_pilot_shuf = pilot_cli.main(
+        [
+            "--final", str(out_shuf / "results.json"),
+            "--out", str(out_pilot_shuf),
+            "--data-root", str(tmp_path / "no_mw"),
+            "--bootstrap", "100", "--gate",
+        ]
+    )
+    eval_gate_a = json.loads((out_shuf / "results.json").read_text(encoding="utf-8"))["gate"]
+    pilot_gate_a = json.loads((out_pilot_shuf / "pilot_report.json").read_text(encoding="utf-8"))["gate"]
+    assert rc_eval_shuf == rc_pilot_shuf == 1
+    assert eval_gate_a == pilot_gate_a
+    assert eval_gate_a["outcome"] == "partial_fail"
+    assert eval_gate_a["checks"]["cer_pass"] is True
+    assert eval_gate_a["checks"]["finished_rate"] is True
+    assert eval_gate_a["checks"]["shuffled_control"] is False
+
+    # Scenario B (Review 2 counterexample): short 100% finished, long 0% finished, exact preds -> BOTH pass (rc=0)
+    real_generate = ModelSystem.generate
+
+    def _short_only_finished(self, formulas, *, num_samples=1, seed=0):
+        res = real_generate(self, formulas, num_samples=num_samples, seed=seed)
+        patched = []
+        for item, samps in zip(formulas, res):
+            is_short = item.quartile in ("q1", "q2")
+            patched.append(
+                [
+                    SampleOutput(
+                        strokes=s.strokes,
+                        unsupported_reason=s.unsupported_reason,
+                        finished=is_short,
+                        n_tokens=s.n_tokens,
+                    )
+                    for s in samps
+                ]
+            )
+        return patched
+
+    monkeypatch.setattr(ModelSystem, "generate", _short_only_finished)
+    out_eos = tmp_path / "eval_short_eos"
+    rc_eval_eos = eval_cli.main(
+        [
+            "--set", str(set_path), "--systems", "human", "model",
+            "--checkpoint", str(ckpt), "--out", str(out_eos),
+            "--data-root", str(root), "--device", "cpu", "--max-ink-len", "16", "--gate",
+        ],
+        judge=FakeJudge(human_preds + human_preds, name="fake-eos"),
+    )
+    out_pilot_eos = tmp_path / "pilot_short_eos"
+    rc_pilot_eos = pilot_cli.main(
+        [
+            "--final", str(out_eos / "results.json"),
+            "--out", str(out_pilot_eos),
+            "--data-root", str(tmp_path / "no_mw"),
+            "--bootstrap", "100", "--gate",
+        ]
+    )
+    eval_gate_b = json.loads((out_eos / "results.json").read_text(encoding="utf-8"))["gate"]
+    pilot_gate_b = json.loads((out_pilot_eos / "pilot_report.json").read_text(encoding="utf-8"))["gate"]
+    assert rc_eval_eos == rc_pilot_eos == 0
+    assert eval_gate_b == pilot_gate_b
+    assert eval_gate_b["outcome"] == "pass"
+    assert eval_gate_b["short_finished_rate"] == pytest.approx(1.0)
