@@ -13,7 +13,7 @@ from .engines.mathtext import MathtextEngine
 from .engines.registry import get_engine
 from .glyphs import Coverage, GlyphWriter, Jitter
 from .latex import parse_latex
-from .layout import InkSetter, LayoutOptions, layout_document
+from .layout import InkSetter, LayoutOptions, layout_document, layout_preset
 from .markdown import parse_markdown
 from .pdf import GRID_PITCH, Page, render_pdf
 from .symbols import SymbolBank, default_bank
@@ -72,6 +72,9 @@ def render_document(
     seed picks the "hand" (which variants of each symbol are used) and drives
     every random imperfection. ``writer`` replaces the default glyph writer
     (e.g. a personal style, see :func:`deepcursive.styles.load_style`).
+    ``options`` default to the ``airy`` layout preset
+    (:func:`deepcursive.layout.layout_preset`; ``compact`` is the original
+    dense, upright look).
     """
     if writer is None:
         bank = bank if bank is not None else default_bank()
@@ -84,7 +87,9 @@ def render_document(
         # that a refused formula is not tried twice.
         fallback = formula_engine
     rng = np.random.default_rng([int(seed), 0xD0C])
-    options = options or LayoutOptions()
+    options = options or layout_preset()
+    # Prefer symbol variants that lean with the text.
+    writer.prefer_slant(options.shear or None)
     setter = InkSetter(writer, formula_engine, fallback, options, rng, warn=warn)
     pages = layout_document(doc, setter)
     pdf = render_pdf(pages, width=options.page_width, height=options.page_height,

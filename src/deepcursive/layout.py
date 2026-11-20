@@ -15,6 +15,7 @@ Units are points, origin at the top-left corner of the page, ``y`` down.
 
 from __future__ import annotations
 
+import dataclasses
 import math
 import re
 import sys
@@ -74,6 +75,25 @@ class LayoutOptions:
     margin_jitter: float = 0.8  # std of the line start (pt)
     letter_gap: float = 0.13  # em, closest approach of neighbouring letters
     word_gap: float = 0.68  # em, between the ink boxes of words
+    #: Lean of the handwriting (degrees, + = right; 0 = upright). Text is
+    #: sheared around its baseline letter by letter, inline formulas lean
+    #: ``inline_slant`` times as much, display formulas stay upright, and
+    #: the symbol variants that lean this way are preferred.
+    slant: float = 0.0
+    inline_slant: float = 0.5
+    #: Vertical clearance between the ink of consecutive lines (pt).
+    clearance: float = 2.6
+    #: Blank rows added to every gap between blocks.
+    extra_skip: int = 0
+    #: Headings in capitals (``False``: as written).
+    heading_caps: bool = True
+    #: A blank row before every list item.
+    blank_before_item: bool = False
+
+    @property
+    def shear(self) -> float:
+        """The slant as a shear factor (tan of the angle)."""
+        return math.tan(math.radians(self.slant)) if self.slant else 0.0
 
     @property
     def text_left(self) -> float:
@@ -92,9 +112,51 @@ class LayoutOptions:
         return int(math.floor(self.page_height / self.pitch - self.bottom_margin))
 
 
+#: The look of the notes. ``compact`` is the original dense, upright print;
+#: ``airy`` is closer to real lecture notes: bigger letters, more space
+#: between lines and blocks, headings in mixed case, a blank row before
+#: every list item and text leaning right.
+LAYOUT_PRESETS: dict[str, LayoutOptions] = {
+    "airy": LayoutOptions(
+        font_size=16.0,
+        heading_scale=(1.7, 1.4, 1.2),
+        display_scale=1.05,
+        word_gap=0.75,
+        slant=8.5,
+        clearance=6.0,
+        extra_skip=1,
+        heading_caps=False,
+        blank_before_item=True,
+    ),
+    "compact": LayoutOptions(),
+}
+DEFAULT_LAYOUT = "airy"
+
+
+def layout_preset(name: str = DEFAULT_LAYOUT, *, slant: float | None = None) -> LayoutOptions:
+    """The options of preset ``name``; ``slant`` (degrees) overrides its slant."""
+    try:
+        options = LAYOUT_PRESETS[name]
+    except KeyError:
+        raise ValueError(f"unknown layout {name!r}; expected one of {sorted(LAYOUT_PRESETS)}") from None
+    return options if slant is None else dataclasses.replace(options, slant=float(slant))
+
+
 # --------------------------------------------------------------------------
 # Ink boxes
 # --------------------------------------------------------------------------
+
+
+def shear(strokes: list[Stroke], k: float) -> list[Stroke]:
+    """Lean strokes right by ``k`` (tan of the angle) around the baseline ``y = 0``.
+
+    ``y`` grows downward, so a point ``h`` above the baseline moves ``k * h``
+    to the right and points on the baseline stay where they are.
+    """
+    if not k:
+        return strokes
+    kk = np.float32(k)
+    return [np.stack([s[:, 0] - kk * s[:, 1], s[:, 1]], axis=1).astype(np.float32) for s in strokes]
 
 
 @dataclass
@@ -266,14 +328,15 @@ class InkSetter:
             if placed.bbox is None:
                 right += (metrics.advance if metrics is not None else 0.5) * size
                 continue
-            pts = _densify(placed.strokes, 0.04 * size)
+            letter = shear(placed.strokes, self.opt.shear)
+            pts = _densify(letter, 0.04 * size)
             gap = self.opt.letter_gap * size * float(np.exp(rng.normal(0.0, 0.15)))
             if prev is None:
                 shift = right - float(pts[:, 0].min())
             else:
                 shift = _kern(prev, pts, gap, size)
             off = np.array([shift, 0.0], dtype=np.float32)
-            strokes.extend(s + off for s in placed.strokes)
+            strokes.extend(s + off for s in letter)
             prev = pts + off
             right = max(right, float(prev[:, 0].max()))
         if not strokes:
@@ -291,14 +354,19 @@ class InkSetter:
             mid = 0.5 * (metrics.xmin + metrics.xmax) if metrics is not None else 0.3
             ox = (i + 0.5) * advance - mid * size
             strokes.extend(self.writer.write(cp, TEXT_FONT, size, ox, 0.0, self.rng).strokes)
-        return InkBox(strokes, len(line.rstrip()) * advance, 0.76 * size, 0.24 * size)
+        return InkBox(shear(strokes, self.opt.shear), len(line.rstrip()) * advance, 0.76 * size, 0.24 * size)
 
     # -- formulas ----------------------------------------------------------
 
     def _render(self, engine: FormulaEngine, latex: str, inline: bool) -> FormulaInk:
         if getattr(engine, "supports_inline", False):
-            return engine.render(latex, self.rng, inline=inline)  # type: ignore[call-arg]
-        return engine.render(latex, self.rng)
+            ink = engine.render(latex, self.rng, inline=inline)  # type: ignore[call-arg]
+        else:
+            ink = engine.render(latex, self.rng)
+        k = self.opt.shear * self.opt.inline_slant if inline else 0.0
+        if k and ink.strokes:
+            ink = dataclasses.replace(ink, strokes=shear(ink.strokes, k))
+        return ink
 
     def formula(self, latex: str, size: float, *, inline: bool) -> InkBox:
         """A formula as ink; source text when no engine can lay it out."""
@@ -554,10 +622,14 @@ class PageBuilder:
     def _note_rows(notes: list[InkBox]) -> int:
         return len(notes) + 1 if notes else 0
 
-    def skip(self, rows: int) -> None:
-        """Leave ``rows`` blank rows before the next line (not at a page top)."""
+    def skip(self, rows: int, *, extra: bool = True) -> None:
+        """Leave ``rows`` blank rows before the next line (not at a page top).
+
+        ``extra``: add the layout's :attr:`LayoutOptions.extra_skip` (the
+        gap between blocks); ``False`` for an exact number of rows.
+        """
         if not self.at_page_top:
-            self.pending_rows = max(self.pending_rows, rows)
+            self.pending_rows = max(self.pending_rows, rows + (self.opt.extra_skip if extra else 0))
 
     @property
     def ink_row(self) -> int:
@@ -889,7 +961,7 @@ class DocumentLayout:
         size = o.font_size * o.heading_scale[level - 1]
         self.pages.skip(2 if level == 1 else 1)
         self.pages.keep_rows(4)  # never leave a heading alone at the bottom
-        lines = self.paragraph(block.inlines, size, o.text_left, caps=True)
+        lines = self.paragraph(block.inlines, size, o.text_left, caps=o.heading_caps)
         if level == 1 and lines:
             x, y, box, _ = lines[-1]
             uy = y + box.descent * 0.6 + 2.0
@@ -911,6 +983,8 @@ class DocumentLayout:
         size = o.font_size
         self.pages.skip(1)
         for item in block.items:
+            if o.blank_before_item:
+                self.pages.skip(1, extra=False)
             marker_x = o.text_left + item.level * o.pitch
             inlines = item.inlines
             first_left = None

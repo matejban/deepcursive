@@ -16,6 +16,7 @@ from deepcursive import styles
 from deepcursive.glyphs import Jitter
 from deepcursive.ink import Ink
 from deepcursive.remarkable import read_pdf
+from deepcursive.layout import layout_preset
 from deepcursive.render import parse, render_document
 from deepcursive.styles import (
     StyleError,
@@ -316,7 +317,9 @@ def test_render_with_style_uses_the_persons_symbols(full, data_tmp, synthetic_ba
     personal = SymbolBank.load(data_tmp / "styles" / "me" / "bank.npz")
     for text, label in (("a", "a"), ("g", "g"), ("č", "č"), ("$\\Sigma$", r"\Sigma"), ("$\\sum x$", r"\sum")):
         doc = parse(text, "markdown")
-        result = render_document(doc, writer=StyleWriter(writer.bank, writer.origin, "me", jitter=Jitter.none()))
+        # Upright, so that the ink can be compared with the person's symbols.
+        result = render_document(doc, writer=StyleWriter(writer.bank, writer.origin, "me", jitter=Jitter.none()),
+                                 options=layout_preset(slant=0))
         (page,) = read_pdf(result.pdf)
         strokes = [s.points for s in page.strokes]
         if label == r"\sum":  # keep the big operator, drop the x after it

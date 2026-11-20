@@ -1,0 +1,279 @@
+"""The look of the notes: slant, variant preference and layout presets."""
+
+from __future__ import annotations
+
+import math
+from dataclasses import replace
+
+import numpy as np
+import pytest
+
+from deepcursive import cli
+from deepcursive.document import Document, Heading, ListBlock, ListItem, Paragraph, Text
+from deepcursive.engines.mathtext import MathtextEngine
+from deepcursive.glyphs import TEXT_FONT, GlyphWriter, Jitter, glyph_outline
+from deepcursive.ink import Ink
+from deepcursive.layout import (
+    DEFAULT_LAYOUT,
+    LAYOUT_PRESETS,
+    DocumentLayout,
+    InkSetter,
+    LayoutOptions,
+    layout_document,
+    layout_preset,
+    shear,
+)
+from deepcursive.render import parse, render_document
+from deepcursive.symbols import SymbolBank
+
+QUIET = dict(line_slant=0.0, baseline_wobble=0.0, margin_jitter=0.0)
+
+
+def _setter(bank, options: LayoutOptions, seed: int = 0) -> InkSetter:
+    writer = GlyphWriter(bank, jitter=Jitter.none())
+    mathtext = MathtextEngine(bank, writer=writer)
+    return InkSetter(writer, mathtext, mathtext, options, np.random.default_rng(seed), warn=lambda m: None)
+
+
+def _pts(strokes) -> np.ndarray:
+    return np.concatenate(strokes, axis=0).astype(np.float64)
+
+
+# -- shear geometry ----------------------------------------------------------
+
+
+def test_shear_keeps_the_baseline_and_moves_points_by_their_height():
+    s = np.array([[0.0, 0.0], [1.0, -10.0], [2.0, 4.0]], dtype=np.float32)
+    (out,) = shear([s], 0.2)
+    assert out.dtype == np.float32
+    assert out[0].tolist() == [0.0, 0.0]  # on the baseline: does not move
+    assert out[1, 0] == pytest.approx(1.0 + 2.0)  # 10 above: 2 to the right
+    assert out[2, 0] == pytest.approx(2.0 - 0.8)  # below: to the left
+    assert out[:, 1].tolist() == s[:, 1].tolist()
+    assert shear([s], 0.0)[0] is s
+
+
+def _shift_vs_height(slanted: np.ndarray, upright: np.ndarray, k: float) -> np.ndarray:
+    """``x_slanted - x_upright - k * height``: constant when the shear is ``k``."""
+    assert np.allclose(slanted[:, 1], upright[:, 1], atol=1e-3)  # nothing moves vertically
+    return slanted[:, 0] - upright[:, 0] - k * (-upright[:, 1])
+
+
+def test_text_is_sheared_around_its_baseline(synthetic_bank):
+    upright = _setter(synthetic_bank, LayoutOptions(**QUIET)).word("l", 12.0)
+    slanted = _setter(synthetic_bank, LayoutOptions(slant=10.0, **QUIET)).word("l", 12.0)
+    k = math.tan(math.radians(10.0))
+    rest = _shift_vs_height(_pts(slanted.strokes), _pts(upright.strokes), k)
+    assert np.ptp(rest) < 1e-3  # the x shift is proportional to the height above the baseline
+    assert slanted.width > upright.width  # the box sees the final geometry
+
+
+def test_slanted_words_are_measured_after_the_shear(synthetic_bank):
+    """Line breaking and kerning see the leaning letters: nothing overlaps."""
+    box = _setter(synthetic_bank, LayoutOptions(slant=20.0, **QUIET)).word("lfl", 12.0)
+    pts = _pts(box.strokes)
+    assert pts[:, 0].min() == pytest.approx(0.0, abs=1e-3)
+    assert pts[:, 0].max() == pytest.approx(box.width, abs=1e-3)
+
+
+def test_display_formulas_stay_upright(synthetic_bank):
+    a = _setter(synthetic_bank, LayoutOptions(**QUIET)).formula(r"\frac{x}{y} + l", 12.0, inline=False)
+    b = _setter(synthetic_bank, LayoutOptions(slant=10.0, **QUIET)).formula(r"\frac{x}{y} + l", 12.0,
+                                                                              inline=False)
+    assert np.array_equal(_pts(a.strokes), _pts(b.strokes))
+    assert a.width == b.width
+
+
+def test_inline_formulas_lean_half_as_much_as_text(synthetic_bank):
+    a = _setter(synthetic_bank, LayoutOptions(**QUIET)).formula("l^2", 12.0, inline=True)
+    b = _setter(synthetic_bank, LayoutOptions(slant=10.0, **QUIET)).formula("l^2", 12.0, inline=True)
+    k = 0.5 * math.tan(math.radians(10.0))
+    rest = _shift_vs_height(_pts(b.strokes), _pts(a.strokes), k)
+    assert np.ptp(rest) < 1e-3
+
+
+def test_slanted_paragraph_stays_inside_the_text_width(synthetic_bank):
+    opt = LayoutOptions(slant=15.0, **QUIET)
+    setter = _setter(synthetic_bank, opt)
+    pages = layout_document(Document([Paragraph([Text("Llama fill " * 60)])]), setter)
+    pts = np.concatenate([s for p in pages for s in p.strokes])
+    assert pts[:, 0].min() >= opt.text_left - 2.0
+    assert pts[:, 0].max() <= opt.text_right + 2.0
+
+
+# -- variant preference --------------------------------------------------------
+
+
+def _leaning_bank(leans: list[float]) -> SymbolBank:
+    """Label ``h`` drawn with the given right leans (tan), plus ``o``."""
+
+    def ink(ch: str, k: float) -> Ink:
+        strokes = []
+        for c in glyph_outline(TEXT_FONT, ord(ch)):
+            pts = np.asarray(c, dtype=np.float32) * 100.0
+            pts[:, 1] *= -1.0
+            strokes.append(pts)
+        return Ink(strokes=shear(strokes, k))
+
+    return SymbolBank.from_inks({"h": [ink("h", k) for k in leans], "o": [ink("o", 0.0)]}, name="leaning")
+
+
+def test_right_leaning_variants_are_preferred():
+    bank = _leaning_bank([-0.05, 0.0, 0.03, 0.30, 0.32, 0.35])
+    slants = sorted(v.slant for v in bank.variants("h"))
+    assert slants[-1] > 0.2 > slants[2]  # the bank sees the leans
+    writer = GlyphWriter(bank, style_seed=0, pool_size=2)
+    writer.target_slant = 0.0
+    assert all(v.slant < 0.15 for v in writer.pool("h"))
+    writer.prefer_slant(0.3)
+    assert writer.effective_slant == pytest.approx(0.3)
+    assert all(v.slant > 0.2 for v in writer.pool("h"))  # pools are chosen again
+    writer.prefer_slant(None)
+    assert all(v.slant < 0.15 for v in writer.pool("h"))
+
+
+def test_preference_never_straightens_a_hand_that_leans_more():
+    writer = GlyphWriter(_leaning_bank([0.0, 0.3]), style_seed=0)
+    writer.target_slant = 0.4
+    writer.prefer_slant(0.15)
+    assert writer.effective_slant == pytest.approx(0.4)
+
+
+def test_render_prefers_variants_that_lean_with_the_text(synthetic_bank):
+    writer = GlyphWriter(synthetic_bank, style_seed=1)
+    render_document(parse("ab", "markdown"), writer=writer, options=layout_preset("airy"))
+    assert writer.min_slant == pytest.approx(math.tan(math.radians(8.5)))
+    render_document(parse("ab", "markdown"), writer=writer, options=layout_preset("compact"))
+    assert writer.min_slant is None
+
+
+# -- presets -----------------------------------------------------------------
+
+
+def test_presets_have_the_numbers_of_the_two_looks():
+    assert DEFAULT_LAYOUT == "airy"
+    assert LAYOUT_PRESETS["compact"] == LayoutOptions()  # the original look
+    compact = LAYOUT_PRESETS["compact"]
+    assert (compact.font_size, compact.slant, compact.clearance, compact.extra_skip) == (12.5, 0.0, 2.6, 0)
+    assert compact.heading_caps and not compact.blank_before_item
+    airy = LAYOUT_PRESETS["airy"]
+    assert airy.font_size == 16.0
+    assert airy.heading_scale == (1.7, 1.4, 1.2)
+    assert airy.display_scale == 1.05
+    assert airy.word_gap == 0.75
+    assert airy.slant == 8.5 and airy.inline_slant == 0.5
+    assert airy.shear == pytest.approx(0.1495, abs=1e-3)
+    assert airy.clearance == 6.0 and airy.extra_skip == 1
+    assert not airy.heading_caps and airy.blank_before_item
+
+
+def test_layout_preset_overrides_the_slant_and_rejects_unknown_names():
+    assert layout_preset("compact", slant=8.5) == replace(LayoutOptions(), slant=8.5)
+    assert layout_preset("airy", slant=0).slant == 0.0
+    assert layout_preset("airy", slant=0).shear == 0.0
+    assert layout_preset() is LAYOUT_PRESETS["airy"]
+    with pytest.raises(ValueError, match="unknown layout"):
+        layout_preset("cramped")
+
+
+def test_default_render_uses_the_airy_preset(synthetic_bank):
+    doc = parse("Riječ $x$ i tekst.", "markdown")
+    default = render_document(doc, seed=4, bank=synthetic_bank).pdf
+    assert default == render_document(doc, seed=4, bank=synthetic_bank, options=layout_preset("airy")).pdf
+    assert default != render_document(doc, seed=4, bank=synthetic_bank, options=layout_preset("compact")).pdf
+
+
+def test_clearance_comes_from_the_options(synthetic_bank):
+    setter = _setter(synthetic_bank, LayoutOptions(clearance=6.0))
+    assert DocumentLayout(setter, setter.opt, setter.rng).pages.CLEARANCE == 6.0
+    setter = _setter(synthetic_bank, LayoutOptions())
+    assert DocumentLayout(setter, setter.opt, setter.rng).pages.CLEARANCE == 2.6
+
+
+def test_extra_skip_adds_rows_between_blocks(synthetic_bank):
+    def second_baseline(opt):
+        setter = _setter(synthetic_bank, opt)
+        pages = layout_document(Document([Paragraph([Text("a")]), Paragraph([Text("o")])]), setter)
+        return max(float(s[:, 1].max()) for s in pages[0].strokes)
+
+    base = LayoutOptions(**QUIET)
+    assert second_baseline(replace(base, extra_skip=1)) - second_baseline(base) == pytest.approx(base.pitch,
+                                                                                                abs=1e-3)
+
+
+def _caps_of_heading(bank, opt) -> bool:
+    setter = _setter(bank, opt)
+    dl = DocumentLayout(setter, opt, setter.rng)
+    seen = []
+    orig = dl.paragraph
+
+    def spy(inlines, size, left, **kw):
+        seen.append(kw.get("caps"))
+        return orig(inlines, size, left, **kw)
+
+    dl.paragraph = spy
+    dl.heading(Heading(1, [Text("Prvi zadatak")]))
+    return seen[0]
+
+
+def test_headings_keep_their_case_in_the_airy_layout(synthetic_bank):
+    assert _caps_of_heading(synthetic_bank, LAYOUT_PRESETS["compact"]) is True
+    assert _caps_of_heading(synthetic_bank, LAYOUT_PRESETS["airy"]) is False
+
+
+def _item_baselines(bank, opt) -> list[float]:
+    setter = _setter(bank, opt)
+    dl = DocumentLayout(setter, opt, setter.rng)
+    ys = []
+    orig = dl.paragraph
+
+    def spy(*a, **kw):
+        lines = orig(*a, **kw)
+        ys.append(lines[0][1])
+        return lines
+
+    dl.paragraph = spy
+    dl.para(Paragraph([Text("uvod")]))
+    dl.list_block(ListBlock([ListItem([Text(w)], "-", 0) for w in ("a", "o", "e")]))
+    return ys[1:]
+
+
+def test_blank_row_before_every_list_item(synthetic_bank):
+    base = LayoutOptions(**QUIET)
+    tight = np.diff(_item_baselines(synthetic_bank, base))
+    airy = np.diff(_item_baselines(synthetic_bank, replace(base, blank_before_item=True)))
+    assert np.allclose(airy - tight, base.pitch)
+    # With the extra gap between blocks, still exactly one blank row per item.
+    both = np.diff(_item_baselines(synthetic_bank, replace(base, blank_before_item=True, extra_skip=1)))
+    assert np.allclose(both, airy)
+
+
+# -- command line ------------------------------------------------------------
+
+
+def test_cli_passes_layout_and_slant(monkeypatch, tmp_path):
+    seen = {}
+
+    def fake_render_file(inp, out, **kw):
+        seen.update(kw)
+        raise SystemExit(0)
+
+    monkeypatch.setattr("deepcursive.render.render_file", fake_render_file)
+    src = tmp_path / "a.md"
+    src.write_text("a")
+    with pytest.raises(SystemExit):
+        cli.render_main([str(src), "-o", str(tmp_path / "a.pdf")])
+    assert seen["options"] == LAYOUT_PRESETS["airy"]
+    with pytest.raises(SystemExit):
+        cli.render_main([str(src), "-o", str(tmp_path / "a.pdf"), "--layout", "compact"])
+    assert seen["options"] == LayoutOptions()
+    with pytest.raises(SystemExit):
+        cli.render_main([str(src), "--layout", "compact", "--slant", "8.5"])
+    assert seen["options"] == replace(LayoutOptions(), slant=8.5)
+
+
+@pytest.mark.parametrize("bad", ["abc", "45", "-31"])
+def test_cli_rejects_bad_slant(bad, capsys):
+    with pytest.raises(SystemExit) as exc:
+        cli.render_main(["a.md", "--slant", bad])
+    assert exc.value.code == 2

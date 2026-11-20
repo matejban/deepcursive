@@ -8,6 +8,7 @@ from pathlib import Path
 
 from . import cli_style
 from .engines.registry import ENGINE_NAMES
+from .layout import DEFAULT_LAYOUT, LAYOUT_PRESETS, layout_preset
 
 
 def _seed(value: str) -> int:
@@ -18,6 +19,16 @@ def _seed(value: str) -> int:
     if seed < 0:
         raise argparse.ArgumentTypeError(f"seed must be 0 or greater, got {seed}")
     return seed
+
+
+def _slant(value: str) -> float:
+    try:
+        slant = float(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"slant must be a number of degrees, got {value!r}") from None
+    if not -30.0 <= slant <= 30.0:
+        raise argparse.ArgumentTypeError(f"slant must be between -30 and 30 degrees, got {slant:g}")
+    return slant
 
 
 def _add_render_args(parser: argparse.ArgumentParser) -> None:
@@ -31,6 +42,12 @@ def _add_render_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--seed", type=_seed, default=0,
                         help="seed of the hand and of all imperfections (same seed = same PDF)")
     parser.add_argument("--grid", action="store_true", help="draw the squared-paper grid faintly")
+    parser.add_argument("--layout", choices=sorted(LAYOUT_PRESETS), default=DEFAULT_LAYOUT,
+                        help="look of the page (default: %(default)s; 'compact' is the original "
+                             "dense, upright print)")
+    parser.add_argument("--slant", type=_slant, default=None, metavar="DEGREES",
+                        help="lean of the handwriting to the right in degrees, 0 = upright "
+                             "(default: the layout's, airy 8.5, compact 0)")
     parser.add_argument("--style", default="generic",
                         help="style pack (default: generic; see 'deepcursive styles'); symbols "
                              "the pack lacks come from the generic hand")
@@ -72,8 +89,9 @@ def _run_render(args: argparse.Namespace) -> int:
     try:
         if rmdoc is not None:
             require_rmscene()
+        options = layout_preset(getattr(args, "layout", DEFAULT_LAYOUT), slant=getattr(args, "slant", None))
         result = render_file(args.input, output, engine=args.engine, seed=args.seed, grid=args.grid,
-                             writer=writer)
+                             writer=writer, options=options)
         extra_rmdoc = write_cli_rmdoc(result, output, rmdoc, grid=args.grid)
     except (SymbolBankUnavailable, RmSceneUnavailable) as exc:
         print(f"error: {exc}", file=sys.stderr)
