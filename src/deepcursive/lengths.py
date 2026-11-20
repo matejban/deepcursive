@@ -21,16 +21,19 @@ _REGISTERS = {"baselineskip": 1.2, "normalbaselineskip": 1.2, "jot": 0.3, "parsk
               "lineskip": 0.1, "itemsep": 0.4, "parindent": 1.5, "fill": 0.0, "stretch": 0.0}
 
 
+_NUMBER = r"[+-]?(?:\d+\.?\d*|\.\d+)"
+
+
 def length_em(spec: str) -> float | None:
     """A LaTeX length in ems, or ``None`` when ``spec`` is not a length."""
     spec = spec.strip()
-    m = re.fullmatch(r"(-?[\d.]*)\s*\\(textwidth|linewidth|columnwidth|hsize)", spec)
+    m = re.fullmatch(rf"({_NUMBER})?\s*\\(textwidth|linewidth|columnwidth|hsize)", spec)
     if m:
-        return float(m.group(1) or 1.0) * TEXTWIDTH_EM if m.group(1) not in ("-", ".") else None
-    m = re.fullmatch(r"(-?[\d.]*)\s*\\([A-Za-z]+)", spec)
-    if m and m.group(2) in _REGISTERS and m.group(1) not in ("-", "."):
+        return float(m.group(1) or 1.0) * TEXTWIDTH_EM
+    m = re.fullmatch(rf"({_NUMBER})?\s*\\([A-Za-z]+)", spec)
+    if m and m.group(2) in _REGISTERS:
         return float(m.group(1) or 1.0) * _REGISTERS[m.group(2)]
-    m = re.fullmatch(r"(-?\d*\.?\d+|-?\d+\.)\s*([a-z]{2})(\s*(plus|minus).*)?", spec)
+    m = re.fullmatch(rf"({_NUMBER})\s*([a-z]{{2}})(\s*(plus|minus).*)?", spec)
     if m and m.group(2) in _UNITS:
         return float(m.group(1)) * _UNITS[m.group(2)]
     return None

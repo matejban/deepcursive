@@ -121,6 +121,33 @@ def test_brackets_after_a_matrix_row_break_are_kept():
     assert "[2pt]" not in _matrix_body("pmatrix", r"a \\[2pt] b")
 
 
+def test_length_em_rejects_malformed_numbers_and_accepts_plus_sign():
+    from deepcursive.lengths import TEXTWIDTH_EM, length_em, skip_row_spacing
+
+    for bad in (
+        r"-.\textwidth",
+        r"..\textwidth",
+        r"1.2.3\textwidth",
+        r".\textwidth",
+        r"-.\baselineskip",
+        r"..\baselineskip",
+        r"1.2.3\baselineskip",
+        "1.2.3pt",
+        "-.pt",
+        "+.pt",
+        "..pt",
+    ):
+        assert length_em(bad) is None, bad
+    assert skip_row_spacing(r"[-.\textwidth]", 0) == 0
+    assert skip_row_spacing("[+2pt]", 0) == len("[+2pt]")
+    assert abs(length_em("+2pt") - 0.2) < 1e-9
+    assert abs(length_em("+.5em") - 0.5) < 1e-9
+    assert abs(length_em(r"+0.5\textwidth") - 0.5 * TEXTWIDTH_EM) < 1e-9
+    assert abs(length_em(r"+1.5\baselineskip") - 1.8) < 1e-9
+    assert abs(length_em(r"\textwidth") - TEXTWIDTH_EM) < 1e-9
+    assert abs(length_em(r"\baselineskip") - 1.2) < 1e-9
+
+
 # -- 3. macro expansion ---------------------------------------------------------
 
 
