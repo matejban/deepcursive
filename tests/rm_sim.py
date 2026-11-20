@@ -1,0 +1,363 @@
+"""Test helper: a person filling in the symbol template, exported like a reMarkable.
+
+``fill_template`` "writes" symbols from a bank into the template cells the
+way a person would (size from the x-height guide, jitter in size, position
+and slant, a random but plausible order). ``export_pdf`` writes the result as
+a PDF that imitates a reMarkable export:
+
+* the template page is embedded as a form XObject (placed with a slight
+  scale and offset, like the tablet fitting a PDF to the screen);
+* a squared grid every 16.49 pt drawn as thin lines;
+* the pen strokes in device pixels (1404 x 1872 px page) under a
+  ``q 0.316952 0 0 -0.316952 0 594 cm`` matrix, line width 4.007 px
+  (= 1.27 pt), some strokes as ``c`` curves (Catmull-Rom), nested ``q``/``Q``;
+* several content streams per page (one uncompressed), a two-level page tree
+  with inherited ``MediaBox``, an indirect ``/Length``.
+
+The writer is deliberately independent of ``deepcursive.remarkable`` and of
+``deepcursive.pdf`` so that the parser is not only tested against its own
+conventions.
+"""
+
+from __future__ import annotations
+
+import re
+import zlib
+from dataclasses import dataclass, field
+
+import numpy as np
+
+from deepcursive.glyphs import TEXT_FONT, glyph_metrics
+from deepcursive.symbols import SymbolBank
+from deepcursive.template import Cell, Template
+
+RM_SCALE = 445.0 / 1404.0  # points per device pixel
+PEN_PX = 1.27 / RM_SCALE
+
+
+@dataclass
+class Filled:
+    """Ground truth of a simulated fill (template coordinates, points)."""
+
+    cells: dict[str, list[np.ndarray]] = field(default_factory=dict)  # cell key -> strokes
+    labels: dict[str, str] = field(default_factory=dict)  # cell key -> label
+    # Writing order: (page, points, as_curve). Strokes written as curves go
+    # into the PDF as Catmull-Rom Bezier segments through ``points``; their
+    # ground truth in ``cells`` is the sampled curve.
+    order: list[tuple[int, np.ndarray, bool]] = field(default_factory=list)
+    stray: list[tuple[int, np.ndarray]] = field(default_factory=list)
+    crossing: set[str] = field(default_factory=set)  # cells whose ink crosses the border
+
+
+def _x_height_em() -> float:
+    return glyph_metrics(TEXT_FONT, ord("x")).ymax
+
+
+def symbol_strokes(cell: Cell, bank: SymbolBank, variant: int, rng: np.random.Generator,
+                   *, oversize: float = 1.0, slant: float = 0.12) -> list[np.ndarray] | None:
+    """Ink of one hand-written symbol placed in a cell, in template points."""
+    variants = bank.variants(cell.label)
+    if not variants:
+        return None
+    sym = variants[variant % len(variants)]
+    em = cell.x_height / _x_height_em()
+    m = glyph_metrics(TEXT_FONT, ord(cell.char)) or glyph_metrics(TEXT_FONT, ord("x"))
+    bw, bh = max(m.width, 0.05) * em, max(m.height, 0.05) * em
+    if sym.height >= 0.35:
+        s = bh / max(sym.height, 1e-3)
+    else:
+        s = bw / max(sym.width, 1e-3)
+    s *= float(np.exp(rng.normal(0.0, 0.07))) * oversize
+    w, h = sym.width * s, sym.height * s
+    if oversize <= 1.0:
+        lim = min((cell.x1 - cell.x0 - 8.0) / max(w, 1e-6), (cell.y1 - cell.y0 - 8.0) / max(h, 1e-6), 1.0)
+        s *= lim
+        w, h = sym.width * s, sym.height * s
+    cx = 0.5 * (cell.x0 + cell.x1) + rng.normal(0.0, 1.5)
+    bottom = cell.baseline - m.ymin * em + rng.normal(0.0, 0.8)  # bottom of the ink box
+    top = bottom - h
+    if oversize <= 1.0:
+        top = float(np.clip(top, cell.y0 + 3.0, cell.y1 - 3.0 - h))
+    lean = slant + rng.normal(0.0, 0.05)
+    out = []
+    for st in sym.strokes:
+        pts = np.asarray(st, dtype=np.float64) * s
+        x = cx - 0.5 * w + pts[:, 0]
+        y = top + pts[:, 1]
+        x = x + lean * ((top + 0.5 * h) - y)
+        out.append(np.stack([x, y], axis=1))
+    return out
+
+
+def fill_template(
+    tpl: Template,
+    bank: SymbolBank,
+    *,
+    seed: int = 0,
+    empty: float = 0.05,
+    skip_optional: bool = False,
+    crossing: int = 0,
+    stray: int = 0,
+    skip_labels: tuple[str, ...] = (),
+) -> Filled:
+    """Write symbols of ``bank`` into the cells of ``tpl``."""
+    rng = np.random.default_rng(seed)
+    filled = Filled()
+    keys_by_page: dict[int, list[Cell]] = {}
+    for c in tpl.cells:
+        if skip_optional and c.optional:
+            continue
+        if c.label not in bank or c.label in skip_labels:
+            continue
+        if rng.random() < empty:
+            continue
+        keys_by_page.setdefault(c.page, []).append(c)
+    candidates = [c for cells in keys_by_page.values() for c in cells if 0 < c.col < 7]
+    cross = set()
+    if crossing:
+        for i in rng.choice(len(candidates), size=min(crossing, len(candidates)), replace=False):
+            cross.add(candidates[int(i)].key)
+    for page, cells in sorted(keys_by_page.items()):
+        # Mostly row by row, left to right; on some rows the person goes
+        # back to finish cells later, sometimes a row is done right to left.
+        rows: dict[int, list[Cell]] = {}
+        for c in cells:
+            rows.setdefault(c.row, []).append(c)
+        order: list[Cell] = []
+        later: list[Cell] = []
+        for row in sorted(rows):
+            rc = sorted(rows[row], key=lambda c: c.col)
+            if rng.random() < 0.2:
+                rc.reverse()
+            if rng.random() < 0.2 and len(rc) > 3:
+                k = int(rng.integers(1, len(rc) - 1))
+                later.extend(rc[k:])
+                rc = rc[:k]
+            order.extend(rc)
+        order.extend(later)
+        for c in order:
+            if c.key in cross:
+                strokes = symbol_strokes(c, bank, c.col, rng, oversize=1.0)
+                # Push the symbol sideways so that a part of it is outside.
+                shift = np.array([0.42 * (c.x1 - c.x0) * (1 if rng.random() < 0.5 else -1), 0.0])
+                strokes = [s + shift for s in strokes]
+                filled.crossing.add(c.key)
+            else:
+                strokes = symbol_strokes(c, bank, c.col, rng)
+            if not strokes:
+                continue
+            truth = []
+            for st in strokes:
+                curve = len(st) > 2 and rng.random() < 0.35
+                filled.order.append((page, st, curve))
+                truth.append(catmull_rom(st) if curve else st)
+            filled.cells[c.key] = truth
+            filled.labels[c.key] = c.label
+        for _ in range(stray if page == min(keys_by_page) else 0):
+            # A scribble in the left margin, outside every cell.
+            x = 30.0 + rng.uniform(0, 10)
+            y = 60.0 + rng.uniform(0, 400)
+            t = np.linspace(0, 1, 12)
+            s = np.stack([x + 6 * t, y + 3 * np.sin(6 * t)], axis=1)
+            filled.stray.append((page, s))
+            filled.order.append((page, s, False))
+    return filled
+
+
+# ----------------------------------------------------------------------------
+# reMarkable-like PDF
+# ----------------------------------------------------------------------------
+
+
+def template_page_streams(template_pdf: bytes) -> list[bytes]:
+    """Content streams of the template PDF, one per page (decompressed)."""
+    out = []
+    for m in re.finditer(rb"stream\n(.*?)\nendstream", template_pdf, re.S):
+        out.append(zlib.decompress(m.group(1)))
+    return out
+
+
+def _f(v: float) -> str:
+    return f"{v:.3f}"
+
+
+def _cr_controls(px: np.ndarray):
+    n = len(px)
+    for i in range(n - 1):
+        p0 = px[max(i - 1, 0)]
+        p1, p2 = px[i], px[i + 1]
+        p3 = px[min(i + 2, n - 1)]
+        yield p1, p1 + (p2 - p0) / 6.0, p2 - (p3 - p1) / 6.0, p2
+
+
+def catmull_rom(points: np.ndarray, samples: int = 24) -> np.ndarray:
+    """The Catmull-Rom curve through ``points``, densely sampled."""
+    out = [points[:1]]
+    t = np.linspace(0.0, 1.0, samples + 1)[1:, None]
+    for p1, c1, c2, p2 in _cr_controls(np.asarray(points, dtype=np.float64)):
+        out.append((1 - t) ** 3 * p1 + 3 * (1 - t) ** 2 * t * c1 + 3 * (1 - t) * t**2 * c2 + t**3 * p2)
+    return np.concatenate(out)
+
+
+def _catmull_rom_ops(px: np.ndarray) -> list[str]:
+    ops = [f"{_f(px[0, 0])} {_f(px[0, 1])} m"]
+    n = len(px)
+    if n == 1:
+        ops.append(f"{_f(px[0, 0])} {_f(px[0, 1])} l")
+        return ops
+    for _, c1, c2, p2 in _cr_controls(px):
+        ops.append(f"{_f(c1[0])} {_f(c1[1])} {_f(c2[0])} {_f(c2[1])} {_f(p2[0])} {_f(p2[1])} c")
+    return ops
+
+
+def export_pdf(
+    tpl: Template,
+    template_pdf: bytes,
+    filled: Filled,
+    *,
+    display: tuple[float, float, float] = (0.97, 6.0, 8.0),
+    drop_pages: tuple[int, ...] = (),
+    seed: int = 0,
+    marks: bool = True,
+    reverse: bool = False,
+) -> bytes:
+    """reMarkable-like export of the filled template.
+
+    ``display = (scale, dx, dy)`` places the template page on the export
+    page (the person writes into the cells where they are displayed).
+    """
+    rng = np.random.default_rng(seed + 1)
+    W, H = 445.0, 594.0
+    scale, dx, dy = display
+    streams = template_page_streams(template_pdf)
+    if not marks:
+        # Background flattened: drop every filled path (labels and marks).
+        streams = [re.sub(rb"[^\n]* f\n", b"", s) for s in streams]
+
+    def to_export(pts: np.ndarray) -> np.ndarray:
+        return pts * scale + np.array([dx, dy])
+
+    objects: dict[int, bytes] = {}
+    next_id = [10]
+
+    def new(body: bytes) -> int:
+        i = next_id[0]
+        next_id[0] += 1
+        objects[i] = body
+        return i
+
+    page_ids = []
+    for page in range(tpl.num_pages):
+        if page in drop_pages:
+            continue
+        form = streams[page]
+        form_id = new(b"<< /Type /XObject /Subtype /Form /BBox [0 0 445 594] /Matrix [1 0 0 1 0 0] "
+                      b"/Resources << >> /Length %d >>\nstream\n" % len(form) + form + b"\nendstream")
+        # Stream 1 (uncompressed): grid + template, the template scaled into
+        # place: user space y-up, so the y offset is measured from the bottom.
+        e, f = dx, H - (scale * H + dy)
+        grid = ["q 0.25 w 0.8 0.8 0.8 RG"]
+        x = 16.49
+        while x < W:
+            grid.append(f"{_f(x)} 0 m {_f(x)} {_f(H)} l S")
+            x += 16.49
+        y = 16.49
+        while y < H:
+            grid.append(f"0 {_f(y)} m {_f(W)} {_f(y)} l S")
+            y += 16.49
+        grid.append("Q")
+        s1 = ("\n".join(grid) + f"\nq {scale:.5f} 0 0 {scale:.5f} {_f(e)} {_f(f)} cm /Tpl Do Q\n").encode("ascii")
+        s1_id = new(b"<< /Length %d >>\nstream\n" % len(s1) + s1 + b"\nendstream")
+        # Stream 2 (compressed): the pen, in device pixels, y down.
+        ink = [f"q {RM_SCALE:.6f} 0 0 {-RM_SCALE:.6f} 0 {H:.0f} cm", "1 J 1 j 0 0 0 RG", f"{PEN_PX:.3f} w"]
+        k = 0
+        for p, stroke, curve in filled.order:
+            if p != page:
+                continue
+            px = to_export(stroke) / RM_SCALE
+            if k % 5 == 0:
+                ink.append("q")
+            if curve:
+                ink.extend(_catmull_rom_ops(px))
+            else:
+                ink.append(f"{_f(px[0, 0])} {_f(px[0, 1])} m")
+                ink.extend(f"{_f(a)} {_f(b)} l" for a, b in px[1:])
+                if len(px) == 1:
+                    ink.append(f"{_f(px[0, 0])} {_f(px[0, 1])} l")
+            ink.append("S")
+            if k % 5 == 4:
+                ink.append("Q")
+            k += 1
+        if k % 5 != 0:
+            ink.append("Q")
+        ink.append("Q")
+        s2 = zlib.compress(("\n".join(ink) + "\n").encode("ascii"))
+        len_id = new(b"%d" % len(s2))
+        s2_id = new(b"<< /Length %d 0 R /Filter /FlateDecode >>\nstream\n" % len_id + s2 + b"\nendstream")
+        page_ids.append((page, s1_id, s2_id, form_id))
+    if reverse:
+        page_ids.reverse()
+    # Page tree: root -> two intermediate nodes -> pages; MediaBox inherited.
+    half = (len(page_ids) + 1) // 2
+    groups = [page_ids[:half], page_ids[half:]]
+    node_ids = []
+    root_id = 2
+    for grp in groups:
+        node_id = next_id[0]
+        next_id[0] += 1
+        kids = []
+        for page, s1_id, s2_id, form_id in grp:
+            pid = new(f"<< /Type /Page /Parent {node_id} 0 R /Contents [{s1_id} 0 R {s2_id} 0 R] "
+                      f"/Resources << /XObject << /Tpl {form_id} 0 R >> >> >>".encode("ascii"))
+            kids.append(pid)
+        objects[node_id] = (f"<< /Type /Pages /Parent {root_id} 0 R /MediaBox [0 0 445 594] "
+                            f"/Kids [{' '.join(f'{k} 0 R' for k in kids)}] /Count {len(kids)} >>").encode("ascii")
+        node_ids.append((node_id, len(kids)))
+    objects[root_id] = (f"<< /Type /Pages /Kids [{' '.join(f'{n} 0 R' for n, _ in node_ids)}] "
+                        f"/Count {sum(c for _, c in node_ids)} >>").encode("ascii")
+    objects[1] = f"<< /Type /Catalog /Pages {root_id} 0 R >>".encode("ascii")
+    # Objects in shuffled order, as an incremental writer might leave them.
+    ids = sorted(objects)
+    order = list(ids)
+    rng.shuffle(order)
+    out = bytearray(b"%PDF-1.7\r\n%\xb5\xed\xae\xfb\r\n")
+    offsets = {}
+    for i in order:
+        offsets[i] = len(out)
+        out += b"%d 0 obj\r\n" % i + objects[i] + b"\r\nendobj\r\n"
+    xref = len(out)
+    size = max(ids) + 1
+    out += b"xref\r\n0 %d\r\n" % size
+    for i in range(size):
+        if i in offsets:
+            out += b"%010d 00000 n\r\n" % offsets[i]
+        else:
+            out += b"0000000000 65535 f\r\n"
+    out += b"trailer\r\n<< /Size %d /Root 1 0 R >>\r\nstartxref\r\n%d\r\n%%%%EOF\r\n" % (size, xref)
+    return bytes(out)
+
+
+def outline_bank(symbols, font: str, *, name: str = "person", variants: int = 3) -> SymbolBank:
+    """A "person" whose handwriting is the outline of ``font``: one bank label
+    per template symbol, a few variants that lean differently."""
+    from deepcursive.glyphs import glyph_outline
+    from deepcursive.ink import Ink
+    from deepcursive.template import _font_for
+
+    inks: dict[str, list[Ink]] = {}
+    for sym in symbols:
+        if sym.optional:
+            continue  # habit rows share the label of the plain row
+        path = _font_for(sym.char, font)
+        contours = glyph_outline(path, ord(sym.char))
+        if not contours:
+            continue
+        for v in range(variants):
+            strokes = []
+            for c in contours:
+                pts = np.asarray(c, dtype=np.float32) * 100.0
+                pts[:, 1] *= -1.0
+                pts[:, 0] += (0.05 * v - 0.05) * pts[:, 1]
+                strokes.append(pts)
+            inks.setdefault(sym.label, []).append(Ink(strokes))
+    return SymbolBank.from_inks(inks, name=name)

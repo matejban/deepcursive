@@ -1,0 +1,677 @@
+"""Personal style packs: from a filled-in template to a symbol bank.
+
+``deepcursive build-style filled.pdf --template template.json --name NAME``:
+
+1. reads the pen strokes of the reMarkable export (:mod:`deepcursive.remarkable`);
+2. finds the registration marks of every page, which give the page number,
+   check the template id and map the export back onto template coordinates
+   (any scaling/offset of the tablet is undone);
+3. gives every stroke to the cell that contains most of its length (strokes
+   outside every cell are reported as stray);
+4. normalizes the ink of every cell exactly like the generic bank normalizes
+   MathWriting symbols (:func:`deepcursive.symbols.normalize_ink`);
+5. writes ``<data>/styles/NAME/`` (``bank.npz`` + ``meta.json``, the format
+   of the generic bank) with ``report.json`` and ``variants.json``.
+
+A pack is used with ``render --style NAME``; symbols the pack lacks come from
+the generic bank (:func:`load_style`).
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from collections import Counter
+from collections.abc import Sequence
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+
+import numpy as np
+
+from .glyphs import GlyphWriter, Jitter
+from .ink import Ink
+from .paths import data_dir
+from .remarkable import DEFAULT_MIN_WIDTH, FillShape, PdfPage, read_pdf
+from .symbols import (
+    BANK_VERSION,
+    Symbol,
+    SymbolBank,
+    SymbolBankUnavailable,
+    default_bank,
+    normalize_ink,
+    shape_descriptor,
+    style_dir,
+)
+from .template import Cell, Template, TemplateError, load_template
+
+GENERIC = "generic"
+RESERVED = frozenset({"generic", "generic-excerpt"})
+_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
+
+# A cell's ink is "touching the border" closer than this to an edge (pt).
+_BORDER_MARGIN = 0.8
+
+
+class StyleError(RuntimeError):
+    """A style pack cannot be built or loaded."""
+
+
+# ==========================================================================
+# Registration
+# ==========================================================================
+
+Affine = np.ndarray  # 2 x 3: [x', y'] = A @ [x, y, 1]
+
+
+def fit_affine(src: np.ndarray, dst: np.ndarray) -> Affine:
+    """Least-squares affine map ``src -> dst`` (both ``(N, 2)``, N >= 3)."""
+    src = np.asarray(src, dtype=np.float64)
+    dst = np.asarray(dst, dtype=np.float64)
+    X = np.concatenate([src, np.ones((len(src), 1))], axis=1)
+    sol, *_ = np.linalg.lstsq(X, dst, rcond=None)
+    return sol.T
+
+
+def apply_affine(A: Affine, pts: np.ndarray) -> np.ndarray:
+    pts = np.asarray(pts, dtype=np.float64)
+    return pts @ A[:, :2].T + A[:, 2]
+
+
+def invert_affine(A: Affine) -> Affine:
+    M = np.linalg.inv(A[:, :2])
+    return np.concatenate([M, -(M @ A[:, 2])[:, None]], axis=1)
+
+
+@dataclass
+class _Square:
+    cx: float
+    cy: float
+    size: float
+
+
+def _squares(fills: Sequence[FillShape]) -> list[_Square]:
+    out = []
+    for f in fills:
+        if not f.is_rectangle():
+            continue
+        x0, y0, x1, y1 = f.bbox()
+        w, h = x1 - x0, y1 - y0
+        if w <= 0 or h <= 0 or not (0.75 <= w / h <= 1.33):
+            continue
+        out.append(_Square(0.5 * (x0 + x1), 0.5 * (y0 + y1), float(np.sqrt(w * h))))
+    return out
+
+
+@dataclass
+class PageRegistration:
+    export_page: int
+    template_page: int
+    to_template: Affine  # export coordinates -> template coordinates
+    marks_found: int
+    registered: bool  # False: no marks, page order and identity assumed
+    residual: float = 0.0  # RMS error of the mark fit (pt)
+
+
+def register_page(page: PdfPage, tpl: Template) -> PageRegistration | None:
+    """Locate the template page in an export page from its marks.
+
+    Returns ``None`` if the page has no registration marks. Raises
+    :class:`TemplateError` if the marks say the page belongs to another
+    template.
+    """
+    g = tpl.geometry
+    squares = _squares(page.fills)
+    if len(squares) < 4:
+        return None
+    big = max(s.size for s in squares)
+    candidates = [s for s in squares if s.size >= 0.6 * big]
+    if len(candidates) < 4:
+        return None
+    W, H = page.width, page.height
+    corners_export = []
+    for tx, ty in ((0.0, 0.0), (W, 0.0), (0.0, H), (W, H)):
+        best = min(candidates, key=lambda s: (s.cx - tx) ** 2 + (s.cy - ty) ** 2)
+        corners_export.append((best.cx, best.cy))
+    if len({c for c in corners_export}) < 4:
+        return None
+    # Any page has the same corner positions.
+    template_corners = [m.center for m in sorted(tpl.marks_on(0, "corner"), key=lambda m: m.index)]
+    A = fit_affine(np.array(template_corners), np.array(corners_export))
+    scale = float(np.sqrt(abs(np.linalg.det(A[:, :2]))))
+    if not (0.2 < scale < 5.0):
+        return None
+    tol = 0.45 * g.code_pitch * scale
+
+    def present(center: tuple[float, float], size: float) -> _Square | None:
+        p = apply_affine(A, np.array([center]))[0]
+        best, best_d = None, tol
+        for s in squares:
+            d = float(np.hypot(s.cx - p[0], s.cy - p[1]))
+            if d < best_d and 0.5 * size * scale <= s.size <= 1.6 * size * scale:
+                best, best_d = s, d
+        return best
+
+    value = 0
+    matched_src, matched_dst = list(template_corners), list(corners_export)
+    for bit in range(g.code_bits):
+        x = g.code_left + bit * g.code_pitch + 0.5 * g.code_mark
+        y = g.code_top + 0.5 * g.code_mark
+        s = present((x, y), g.code_mark)
+        if s is not None:
+            value |= 1 << bit
+            matched_src.append((x, y))
+            matched_dst.append((s.cx, s.cy))
+    page_no = value & 0x3F
+    id_bits = value >> 6
+    if id_bits != tpl.id_bits:
+        raise TemplateError(
+            f"page {page.index + 1} of the filled PDF was printed from another template "
+            f"(its marks encode template bits {id_bits:#05x}, {tpl.id} has {tpl.id_bits:#05x}); "
+            "use the template.json that was generated together with the filled-in PDF"
+        )
+    if page_no >= tpl.num_pages:
+        raise TemplateError(f"page {page.index + 1} of the filled PDF claims to be template page "
+                            f"{page_no + 1}, but the template has {tpl.num_pages} pages")
+    for m in tpl.marks_on(page_no, "row"):
+        s = present(m.center, m.x1 - m.x0)
+        if s is not None:
+            matched_src.append(m.center)
+            matched_dst.append((s.cx, s.cy))
+    A = fit_affine(np.array(matched_src), np.array(matched_dst))
+    resid = apply_affine(A, np.array(matched_src)) - np.array(matched_dst)
+    rms = float(np.sqrt((resid**2).sum(axis=1).mean()))
+    return PageRegistration(page.index, page_no, invert_affine(A), len(matched_src), True, rms)
+
+
+# ==========================================================================
+# Assignment of strokes to cells
+# ==========================================================================
+
+
+def _samples(points: np.ndarray, step: float = 0.5) -> tuple[np.ndarray, np.ndarray]:
+    """Points along a polyline and the length each one stands for."""
+    if len(points) == 1:
+        return points.copy(), np.ones(1)
+    seg = np.diff(points, axis=0)
+    seglen = np.hypot(seg[:, 0], seg[:, 1])
+    if seglen.sum() < 1e-9:
+        return points[:1].copy(), np.ones(1)
+    out, w = [], []
+    for p, d, L in zip(points[:-1], seg, seglen):
+        if L < 1e-12:
+            continue
+        n = max(1, int(np.ceil(L / step)))
+        t = (np.arange(n) + 0.5) / n
+        out.append(p + t[:, None] * d)
+        w.append(np.full(n, L / n))
+    return np.concatenate(out), np.concatenate(w)
+
+
+@dataclass
+class CellInk:
+    cell: Cell
+    strokes: list[np.ndarray] = field(default_factory=list)  # template coordinates
+    flags: list[str] = field(default_factory=list)
+
+    @property
+    def empty(self) -> bool:
+        return not self.strokes
+
+
+@dataclass
+class StrayStroke:
+    export_page: int
+    bbox: tuple[float, float, float, float]  # template coordinates
+
+
+def assign_strokes(
+    strokes: Sequence[np.ndarray], cells: Sequence[Cell]
+) -> tuple[dict[int, list[int]], list[int]]:
+    """Stroke index lists per cell index (by most length inside), and stray strokes."""
+    boxes = np.array([c.box for c in cells], dtype=np.float64).reshape(-1, 4)
+    per_cell: dict[int, list[int]] = {}
+    stray: list[int] = []
+    for i, pts in enumerate(strokes):
+        if len(boxes) == 0:
+            stray.append(i)
+            continue
+        smp, w = _samples(np.asarray(pts, dtype=np.float64))
+        inside = (
+            (smp[:, None, 0] >= boxes[None, :, 0]) & (smp[:, None, 0] < boxes[None, :, 2])
+            & (smp[:, None, 1] >= boxes[None, :, 1]) & (smp[:, None, 1] < boxes[None, :, 3])
+        )
+        score = (inside * w[:, None]).sum(axis=0)
+        best = int(np.argmax(score))
+        if score[best] <= 0.0:
+            stray.append(i)
+        else:
+            per_cell.setdefault(best, []).append(i)
+    return per_cell, stray
+
+
+# ==========================================================================
+# Build
+# ==========================================================================
+
+
+@dataclass
+class BuildReport:
+    name: str
+    template_id: str
+    source: str
+    pages_in_pdf: int
+    template_pages: int
+    missing_pages: list[int]  # template pages (1-based) absent from the PDF
+    unregistered_pages: list[int]  # export pages (1-based) without marks
+    symbols_total: int
+    symbols_found: int
+    variants: dict[str, int]  # label -> variants in the bank
+    empty_cells: list[str]
+    suspicious: list[dict]  # {"cell", "label", "reasons", "excluded"}
+    stray_strokes: list[dict]
+    missing_symbols: list[str]
+    habits: dict[str, int]
+    cells_total: int
+    cells_filled: int
+    warnings: list[str] = field(default_factory=list)
+
+    def to_json(self) -> dict:
+        return asdict(self)
+
+    def summary(self) -> str:
+        lines = [
+            f"style '{self.name}' from {self.source} (template {self.template_id})",
+            f"  symbols: {self.symbols_found} of {self.symbols_total} found, "
+            f"{sum(self.variants.values())} variants "
+            f"(cells: {self.cells_filled} filled of {self.cells_total})",
+        ]
+        if self.missing_pages:
+            lines.append(f"  missing template pages: {', '.join(map(str, self.missing_pages))}")
+        if self.unregistered_pages:
+            lines.append("  pages without registration marks (assumed in order, unscaled): "
+                         + ", ".join(map(str, self.unregistered_pages)))
+        few = {k: v for k, v in self.variants.items() if v < 8}
+        if few:
+            lines.append("  symbols with fewer than 8 variants: "
+                         + " ".join(f"{k}:{v}" for k, v in sorted(few.items())))
+        if self.missing_symbols:
+            lines.append(f"  symbols without any ink (the generic hand is used): {' '.join(self.missing_symbols)}")
+        if self.habits:
+            lines.append("  habit variants added: " + ", ".join(f"{k} ({v})" for k, v in self.habits.items()))
+        lines.append(f"  empty cells: {len(self.empty_cells)}")
+        if self.suspicious:
+            lines.append(f"  suspicious cells: {len(self.suspicious)}")
+            for s in self.suspicious:
+                ex = " [left out]" if s["excluded"] else ""
+                lines.append(f"    {s['cell']} {s['label']!r}: {', '.join(s['reasons'])}{ex}")
+        if self.stray_strokes:
+            lines.append(f"  strokes outside every cell (ignored): {len(self.stray_strokes)}")
+        for w in self.warnings:
+            lines.append(f"  warning: {w}")
+        return "\n".join(lines)
+
+
+def check_style_name(name: str) -> None:
+    if not _NAME_RE.match(name or ""):
+        raise StyleError(f"invalid style name {name!r}: use letters, digits, '-', '_' or '.'")
+    if name in RESERVED:
+        raise StyleError(f"'{name}' is reserved for the generic style")
+
+
+def _flag_cells(inks: list[CellInk]) -> None:
+    """Mark suspicious cells: ink at the border, odd stroke counts."""
+    by_label: dict[tuple[str, str], list[CellInk]] = {}
+    for ci in inks:
+        if not ci.empty:
+            by_label.setdefault((ci.cell.label, ci.cell.habit), []).append(ci)
+    for ci in inks:
+        if ci.empty:
+            continue
+        x0, y0, x1, y1 = ci.cell.box
+        pts = np.concatenate(ci.strokes, axis=0)
+        (px0, py0), (px1, py1) = pts.min(axis=0), pts.max(axis=0)
+        out = max(x0 - px0, y0 - py0, px1 - x1, py1 - y1)
+        if out > 0.3:
+            ci.flags.append("ink crosses the cell border")
+        elif out > -_BORDER_MARGIN:
+            ci.flags.append("ink touches the cell border")
+    for group in by_label.values():
+        counts = [len(ci.strokes) for ci in group]
+        median = float(np.median(counts))
+        for ci in group:
+            n = len(ci.strokes)
+            if n >= 2 * median + 3:  # e.g. a crossed-out attempt: left out
+                ci.flags.append(f"far too many strokes ({n}, usual {median:g})")
+            elif n >= median + max(2.0, median):
+                ci.flags.append(f"too many strokes ({n}, usual {median:g})")
+            elif median >= 2 and n <= median / 2:
+                ci.flags.append(f"too few strokes ({n}, usual {median:g})")
+
+
+def build_style(
+    filled_pdf: str | Path | bytes,
+    template: Template | str | Path,
+    name: str,
+    *,
+    out_dir: str | Path | None = None,
+    min_width: float = DEFAULT_MIN_WIDTH,
+    overwrite: bool = False,
+    keep_suspicious: bool = False,
+) -> tuple[SymbolBank, BuildReport]:
+    """Build a personal style pack from a filled-in, exported template."""
+    check_style_name(name)
+    tpl = template if isinstance(template, Template) else load_template(template)
+    out = Path(out_dir) if out_dir is not None else style_dir(name)
+    if (out / "bank.npz").exists() and not overwrite:
+        raise StyleError(f"style '{name}' already exists in {out}; use --force to replace it")
+    pages = read_pdf(filled_pdf)
+    source_name = "<bytes>" if isinstance(filled_pdf, (bytes, bytearray)) else Path(filled_pdf).name
+    warnings: list[str] = []
+
+    # 1. Registration: which template page is each export page.
+    regs: list[PageRegistration] = []
+    unregistered: list[PdfPage] = []
+    for page in pages:
+        reg = register_page(page, tpl)
+        if reg is None:
+            unregistered.append(page)
+        else:
+            regs.append(reg)
+    if regs and unregistered:
+        warnings.append(f"{len(unregistered)} page(s) without registration marks were ignored")
+    elif unregistered:
+        # No marks anywhere (e.g. the background was flattened): assume the
+        # pages are the template pages in order and only scaled.
+        g = tpl.geometry
+        for page in unregistered[: tpl.num_pages]:
+            sx, sy = g.page_width / max(page.width, 1e-6), g.page_height / max(page.height, 1e-6)
+            if abs(sx / sy - 1.0) > 0.03:
+                raise StyleError(f"page {page.index + 1} has no registration marks and a different "
+                                 "shape than the template; cannot place its cells")
+            A = np.array([[sx, 0.0, 0.0], [0.0, sy, 0.0]])
+            regs.append(PageRegistration(page.index, page.index, A, 0, False))
+        if len(pages) > tpl.num_pages:
+            warnings.append(f"the PDF has {len(pages)} pages, the template {tpl.num_pages}; extra pages ignored")
+        warnings.append("no registration marks found: pages assumed to be the template pages in order")
+    seen: dict[int, PageRegistration] = {}
+    for reg in regs:
+        if reg.template_page in seen:
+            warnings.append(f"template page {reg.template_page + 1} appears twice in the PDF "
+                            f"(pages {seen[reg.template_page].export_page + 1} and {reg.export_page + 1}); "
+                            "the first one is used")
+            continue
+        seen[reg.template_page] = reg
+    missing_pages = [p + 1 for p in range(tpl.num_pages) if p not in seen]
+
+    # 2. Strokes -> cells.
+    inks: dict[tuple[int, int, int], CellInk] = {
+        (c.page, c.row, c.col): CellInk(c) for c in tpl.cells
+    }
+    stray: list[dict] = []
+    for tpage, reg in sorted(seen.items()):
+        page = pages[reg.export_page]
+        pen = page.pen_strokes(min_width)
+        strokes = [apply_affine(reg.to_template, s.points) for s in pen]
+        cells = tpl.cells_on(tpage)
+        per_cell, stray_idx = assign_strokes(strokes, cells)
+        for ci, idx in per_cell.items():
+            c = cells[ci]
+            inks[(c.page, c.row, c.col)].strokes.extend(strokes[i] for i in idx)
+        for i in stray_idx:
+            (x0, y0), (x1, y1) = strokes[i].min(axis=0), strokes[i].max(axis=0)
+            stray.append({"page": reg.export_page + 1,
+                          "bbox": [round(float(v), 2) for v in (x0, y0, x1, y1)]})
+
+    all_inks = list(inks.values())
+    _flag_cells(all_inks)
+
+    # 3. Normalize into a bank.
+    symbols: dict[str, list[Symbol]] = {}
+    variant_info: list[dict] = []
+    suspicious: list[dict] = []
+    empty_cells: list[str] = []
+    habits: Counter = Counter()
+    filled = 0
+    for ci in all_inks:
+        c = ci.cell
+        if c.page + 1 in missing_pages:
+            continue
+        if ci.empty:
+            empty_cells.append(c.key)
+            continue
+        filled += 1
+        exclude = any(f.startswith("far too many") for f in ci.flags) and not keep_suspicious
+        if ci.flags:
+            suspicious.append({"cell": c.key, "label": c.label, "reasons": list(ci.flags), "excluded": exclude})
+        if exclude:
+            continue
+        source = f"{c.key}" + (f":{c.habit}" if c.habit else "")
+        sym = normalize_ink(Ink([s.astype(np.float32) for s in ci.strokes]), c.label, source=source)
+        if sym is None:
+            continue
+        symbols.setdefault(c.label, []).append(sym)
+        if c.habit:
+            habits[c.habit] += 1
+        pts = np.concatenate(ci.strokes, axis=0)
+        (xmin, ymin), (xmax, ymax) = pts.min(axis=0), pts.max(axis=0)
+        size = max(float(xmax - xmin), float(ymax - ymin), 1e-6)
+        variant_info.append({
+            "label": c.label, "source": source, "cell": c.key, "strokes": len(ci.strokes),
+            "size_pt": round(size, 3),
+            # Where the guides are, in the normalized frame of the symbol.
+            "baseline": round((c.baseline - float(ymin)) / size, 4),
+            "x_height": round(c.x_height / size, 4),
+        })
+
+    bank = SymbolBank(symbols, name=name)
+    labels_in_template = list(dict.fromkeys(s.label for s in tpl.symbols if not s.optional))
+    report = BuildReport(
+        name=name,
+        template_id=tpl.id,
+        source=source_name,
+        pages_in_pdf=len(pages),
+        template_pages=tpl.num_pages,
+        missing_pages=missing_pages,
+        unregistered_pages=[p.index + 1 for p in unregistered],
+        symbols_total=len(labels_in_template),
+        symbols_found=sum(1 for lab in labels_in_template if lab in bank),
+        variants={lab: len(bank.variants(lab)) for lab in bank.labels()},
+        empty_cells=empty_cells,
+        suspicious=suspicious,
+        stray_strokes=stray,
+        missing_symbols=[lab for lab in labels_in_template if lab not in bank],
+        habits=dict(habits),
+        cells_total=len(tpl.cells),
+        cells_filled=filled,
+        warnings=warnings,
+    )
+    if len(bank) == 0:
+        raise StyleError("no handwriting found in any template cell; is this the filled-in export?\n"
+                         + report.summary())
+
+    # 4. Write the pack.
+    if out.exists() and overwrite:
+        for fname in ("bank.npz", "meta.json", "report.json", "variants.json"):
+            (out / fname).unlink(missing_ok=True)
+    out.mkdir(parents=True, exist_ok=True)
+    bank.save(out / "bank.npz")
+    meta = {
+        "version": BANK_VERSION,
+        "kind": "personal",
+        "name": name,
+        "template_id": tpl.id,
+        "source": source_name,
+        "symbols": len(bank.labels()),
+        "variants": len(bank),
+        "source_size_unit": "pt",
+        "license": "personal handwriting of the pack's author; not derived from MathWriting",
+    }
+    (out / "meta.json").write_text(json.dumps(meta, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    (out / "report.json").write_text(json.dumps(report.to_json(), indent=1, ensure_ascii=False) + "\n",
+                                     encoding="utf-8")
+    (out / "variants.json").write_text(json.dumps(variant_info, indent=1, ensure_ascii=False) + "\n",
+                                       encoding="utf-8")
+    return bank, report
+
+
+# ==========================================================================
+# Using a pack
+# ==========================================================================
+
+
+@dataclass
+class StyleInfo:
+    name: str
+    kind: str
+    symbols: int
+    variants: int
+    path: Path
+
+
+def list_styles() -> list[StyleInfo]:
+    """Installed style packs under ``<data>/styles``."""
+    root = data_dir() / "styles"
+    out = []
+    if root.is_dir():
+        for d in sorted(root.iterdir()):
+            bank = d / "bank.npz"
+            if not bank.is_file():
+                continue
+            try:
+                meta = json.loads((d / "meta.json").read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                meta = {}
+            kind = meta.get("kind") or ("generic" if d.name in RESERVED else "unknown")
+            symbols = meta.get("symbols")
+            variants = meta.get("variants")
+            if symbols is None or variants is None:
+                try:
+                    b = SymbolBank.load(bank)
+                    symbols, variants = len(b.labels()), len(b)
+                except (OSError, ValueError, KeyError):
+                    symbols = variants = 0
+            out.append(StyleInfo(d.name, kind, int(symbols), int(variants), d))
+    return out
+
+
+def load_pack(name: str) -> SymbolBank:
+    check_style_name(name)
+    path = style_dir(name) / "bank.npz"
+    if not path.is_file():
+        have = ", ".join(s.name for s in list_styles()) or "none"
+        raise StyleError(f"style '{name}' not found in {style_dir(name).parent} (installed: {have})")
+    try:
+        return SymbolBank.load(path, name=name)
+    except (OSError, ValueError, KeyError) as exc:
+        raise StyleError(f"style '{name}' cannot be read: {exc}") from None
+
+
+def merge_banks(personal: SymbolBank, generic: SymbolBank | None) -> tuple[SymbolBank, dict[str, str]]:
+    """Personal symbols, the generic ones for every label the pack lacks."""
+    symbols: dict[str, list[Symbol]] = {}
+    origin: dict[str, str] = {}
+    if generic is not None:
+        for label in generic.labels():
+            symbols[label] = generic.variants(label)
+            origin[label] = generic.name
+    for label in personal.labels():
+        symbols[label] = personal.variants(label)
+        origin[label] = personal.name
+    return SymbolBank(symbols, name=personal.name), origin
+
+
+class StyleWriter(GlyphWriter):
+    """A :class:`GlyphWriter` that knows which symbols are the user's own.
+
+    For the user's symbols the pool is every variant except clear outliers
+    (up to ``personal_pool``), most typical first: they are all one hand, so
+    there is no need to pick a consistent subset as for the generic bank.
+    """
+
+    def __init__(self, bank: SymbolBank, origin: dict[str, str], personal: str, *,
+                 style_seed: int = 0, jitter: Jitter | None = None, personal_pool: int = 6):
+        super().__init__(bank, style_seed=style_seed, jitter=jitter)
+        self.origin = origin
+        self.personal = personal
+        self.personal_pool = personal_pool
+
+    def pool(self, label: str) -> list[Symbol]:
+        if self.origin.get(label) != self.personal:
+            return super().pool(label)
+        cached = self._pools.get(label)
+        if cached is not None:
+            return cached
+        variants = self.bank.variants(label)
+        if len(variants) <= 2:
+            pool = list(variants)
+        else:
+            desc = np.stack([shape_descriptor(v) for v in variants])
+            dist = np.sqrt(np.maximum(2.0 - 2.0 * desc @ desc.T, 0.0))
+            np.fill_diagonal(dist, np.nan)
+            typical = np.nanmedian(dist, axis=1)
+            limit = 1.5 * float(np.median(typical)) + 1e-6
+            order = np.argsort(typical, kind="stable")
+            pool = [variants[int(i)] for i in order if typical[int(i)] <= limit][: self.personal_pool]
+            if not pool:
+                pool = [variants[int(order[0])]]
+        self._pools[label] = pool
+        return pool
+
+    def origin_of(self, label: str) -> str:
+        return self.origin.get(label, "")
+
+
+def load_style(name: str, *, seed: int = 0, jitter: Jitter | None = None,
+               warn=None) -> StyleWriter | None:
+    """Writer for style ``name`` (``None`` for the generic style).
+
+    Symbols missing from the pack come from the generic bank when the
+    MathWriting data is available; otherwise only the pack is used (with a
+    warning) and missing glyphs fall back to composition / procedural shapes /
+    font outlines.
+    """
+    if name in (None, "", GENERIC):
+        return None
+    personal = load_pack(name)
+    try:
+        generic = default_bank()
+    except SymbolBankUnavailable:
+        generic = None
+        if warn is not None:
+            warn("generic bank unavailable (no MathWriting data); symbols missing from "
+                 f"style '{name}' are composed, drawn procedurally or traced from the font")
+    bank, origin = merge_banks(personal, generic)
+    return StyleWriter(bank, origin, personal.name, style_seed=seed, jitter=jitter)
+
+
+def origin_report(writer: GlyphWriter, coverage) -> str:
+    """Which glyphs of a render came from the style pack and which from elsewhere."""
+    from .glyphs import _show  # local: private helper of the coverage report
+
+    origin = getattr(writer, "origin", {})
+    personal = getattr(writer, "personal", writer.bank.name)
+    groups: dict[str, list[str]] = {}
+    for cp in sorted(coverage.how):
+        kind, detail = coverage.how[cp]
+        if kind in ("dataset", "substitute"):
+            src = origin.get(detail, writer.bank.name)
+            key = f"from style '{personal}'" if src == personal else f"from '{src}'"
+            if kind == "substitute":
+                key += " (look-alike)"
+        elif kind == "composed":
+            base = detail.split("+", 1)[0]
+            from_personal = origin.get(base) == personal
+            key = "composed (base letter from the style)" if from_personal else "composed"
+        else:
+            key = kind
+        groups.setdefault(key, []).append(_show(cp))
+    lines = ["symbol sources:"]
+    for key in sorted(groups, key=lambda k: (not k.startswith("from style"), k)):
+        lines.append(f"  {key}: {len(groups[key])}: {' '.join(groups[key])}")
+    return "\n".join(lines)
+
+
+__all__ = [
+    "BuildReport", "StyleError", "StyleWriter", "build_style", "list_styles", "load_pack",
+    "load_style", "merge_banks", "origin_report", "register_page", "assign_strokes",
+]

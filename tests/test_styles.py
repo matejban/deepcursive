@@ -1,0 +1,324 @@
+"""Personal style loop on a simulated person and a simulated reMarkable export:
+template -> fill -> export -> build-style -> render with the style."""
+
+from __future__ import annotations
+
+import json
+
+import numpy as np
+import pytest
+import rm_sim
+
+from deepcursive import render as render_mod
+from deepcursive import styles
+from deepcursive.glyphs import Jitter
+from deepcursive.ink import Ink
+from deepcursive.remarkable import read_pdf
+from deepcursive.render import parse, render_document
+from deepcursive.styles import (
+    StyleError,
+    StyleWriter,
+    assign_strokes,
+    build_style,
+    list_styles,
+    load_style,
+    merge_banks,
+)
+from deepcursive.symbols import SymbolBank, normalize_ink, resample
+from deepcursive.template import SERIF, TemplateError, build_template, template_pdf, template_symbols
+
+# --------------------------------------------------------------------------
+# helpers
+# --------------------------------------------------------------------------
+
+
+def _cloud(strokes) -> np.ndarray:
+    pts = [resample(np.asarray(s, dtype=np.float64), 0.01) for s in strokes]
+    return np.concatenate(pts, axis=0)
+
+
+def ink_distance(a, b) -> float:
+    """Symmetric mean nearest-point distance of two normalized inks."""
+    pa, pb = _cloud(a), _cloud(b)
+    d = np.hypot(*(pa[:, None, :] - pb[None, :, :]).transpose(2, 0, 1))
+    return float(0.5 * (d.min(axis=1).mean() + d.min(axis=0).mean()))
+
+
+def normalized(strokes, label="?"):
+    return normalize_ink(Ink([np.asarray(s, dtype=np.float32) for s in strokes]), label)
+
+
+@pytest.fixture
+def data_tmp(tmp_path, monkeypatch):
+    """Style packs go to a temporary data directory (no generic bank there)."""
+    monkeypatch.setenv("DEEPCURSIVE_DATA", str(tmp_path / "data"))
+    return tmp_path / "data"
+
+
+@pytest.fixture(scope="module")
+def full():
+    """The full template, filled in by a person who writes like DejaVu Serif."""
+    tpl = build_template()
+    pdf = template_pdf(tpl)
+    person = rm_sim.outline_bank(tpl.symbols, SERIF)
+    filled = rm_sim.fill_template(tpl, person, seed=3, empty=0.04, skip_labels=("q",))
+    export = rm_sim.export_pdf(tpl, pdf, filled, display=(0.97, 6.0, 8.0))
+    return tpl, pdf, person, filled, export
+
+
+@pytest.fixture(scope="module")
+def small():
+    tpl = build_template(template_symbols()[:20])  # two pages
+    return tpl, template_pdf(tpl), rm_sim.outline_bank(tpl.symbols, SERIF)
+
+
+# --------------------------------------------------------------------------
+# end to end
+# --------------------------------------------------------------------------
+
+
+def test_build_style_recovers_every_drawn_symbol(full, data_tmp):
+    tpl, _, _, filled, export = full
+    bank, rep = build_style(export, tpl, "me")
+    assert (data_tmp / "styles" / "me" / "bank.npz").is_file()
+    # Report counts match the ground truth.
+    assert rep.cells_filled == len(filled.cells)
+    assert len(rep.empty_cells) == len(tpl.cells) - len(filled.cells)
+    assert set(rep.empty_cells) == {c.key for c in tpl.cells} - set(filled.cells)
+    assert rep.missing_pages == [] and rep.unregistered_pages == []
+    assert rep.suspicious == [] and rep.stray_strokes == []
+    drawn_labels = {filled.labels[k] for k in filled.cells}
+    plain = {s.label for s in tpl.symbols if not s.optional}
+    assert rep.symbols_found == len(plain & drawn_labels)
+    assert rep.missing_symbols == ["q"]
+    assert sum(rep.variants.values()) == len(filled.cells)
+    habit_cells = [c for c in tpl.cells if c.habit and c.key in filled.cells]
+    assert sum(rep.habits.values()) == len(habit_cells)
+    # Every variant is the ink drawn into its cell (same geometry after the
+    # same normalization), even though the export was scaled and offset.
+    by_source = {v.source.split(":")[0]: v for lab in bank.labels() for v in bank.variants(lab)}
+    worst = 0.0
+    for key, strokes in filled.cells.items():
+        got = by_source[key]
+        want = normalized(strokes)
+        assert got.label == filled.labels[key]
+        assert len(got.strokes) == len(want.strokes)
+        assert got.width == pytest.approx(want.width, abs=0.01)
+        assert got.height == pytest.approx(want.height, abs=0.01)
+        worst = max(worst, ink_distance(got.strokes, want.strokes))
+    assert worst < 0.01
+    # The pack has the format of the generic bank, plus the report.
+    meta = json.loads((data_tmp / "styles" / "me" / "meta.json").read_text())
+    assert meta["kind"] == "personal" and meta["template_id"] == tpl.id
+    loaded = SymbolBank.load(data_tmp / "styles" / "me" / "bank.npz")
+    assert loaded.labels() == bank.labels() and len(loaded) == len(bank)
+    report = json.loads((data_tmp / "styles" / "me" / "report.json").read_text())
+    assert report["cells_filled"] == rep.cells_filled
+    variants = json.loads((data_tmp / "styles" / "me" / "variants.json").read_text())
+    v = next(x for x in variants if x["label"] == "x")
+    # x sits on the baseline, and its height is about the x-height guide.
+    assert v["baseline"] == pytest.approx(1.0, abs=0.12)
+
+
+def test_render_style_without_generic_bank(full, data_tmp):
+    tpl, _, _, _, export = full
+    build_style(export, tpl, "solo")
+    warnings = []
+    writer = load_style("solo", warn=warnings.append)
+    assert warnings and "generic bank unavailable" in warnings[0]
+    result = render_document(parse("a q ž", "markdown"), writer=writer)
+    assert result.coverage.how[ord("a")] == ("dataset", "a")
+    assert result.coverage.how[ord("q")][0] == "outline"  # nothing to fall back to
+
+
+# --------------------------------------------------------------------------
+# robustness
+# --------------------------------------------------------------------------
+
+
+def test_empty_cells_crossing_ink_and_stray_strokes(small, tmp_path):
+    tpl, pdf, person = small
+    filled = rm_sim.fill_template(tpl, person, seed=5, empty=0.15, crossing=3, stray=2)
+    export = rm_sim.export_pdf(tpl, pdf, filled, display=(1.02, -3.0, -5.0))
+    bank, rep = build_style(export, tpl, "x", out_dir=tmp_path / "x")
+    assert len(rep.stray_strokes) == 2
+    assert set(rep.empty_cells) <= {c.key for c in tpl.cells} - set(filled.cells) | _neighbours(filled.crossing)
+    flagged = {s["cell"]: s["reasons"] for s in rep.suspicious}
+    assert filled.crossing, "the simulation drew across borders"
+    for key in filled.crossing:
+        assert any("border" in r for r in flagged[key]), (key, flagged.get(key))
+    # A crossing symbol still belongs to its own cell (most of its length).
+    by_source = {v.source.split(":")[0]: v for lab in bank.labels() for v in bank.variants(lab)}
+    for key in filled.crossing:
+        assert by_source[key].label == filled.labels[key]
+
+
+def _neighbours(keys):
+    out = set()
+    for k in keys:
+        p, rest = k[1:].split("r")
+        r, c = rest.split("c")
+        for dc in (-1, 1):
+            out.add(f"p{p}r{r}c{int(c) + dc}")
+    return out
+
+
+def test_assignment_by_most_length():
+    from deepcursive.template import Cell
+
+    a = Cell(0, 0, 0, "a", "a", 0, 0, 10, 10, 8, 4)
+    b = Cell(0, 0, 1, "b", "b", 10, 0, 20, 10, 8, 4)
+    strokes = [np.array([[2.0, 5], [12, 5]]),  # 8 in a, 2 in b
+               np.array([[8.0, 5], [19, 5]]),  # 2 in a, 9 in b
+               np.array([[30.0, 5], [40, 5]]),  # outside
+               np.array([[5.0, 5]])]  # a dot
+    per_cell, stray = assign_strokes(strokes, [a, b])
+    assert per_cell == {0: [0, 3], 1: [1]}
+    assert stray == [2]
+
+
+def test_missing_and_reordered_pages(small, tmp_path):
+    tpl, pdf, person = small
+    filled = rm_sim.fill_template(tpl, person, seed=6, empty=0.0)
+    export = rm_sim.export_pdf(tpl, pdf, filled, drop_pages=(0,))
+    bank, rep = build_style(export, tpl, "x", out_dir=tmp_path / "a")
+    assert rep.missing_pages == [1]
+    page2 = {c.label for c in tpl.cells_on(1)}
+    assert set(bank.labels()) == page2
+    assert not any(k.startswith("p1") for k in rep.empty_cells)  # missing, not empty
+    # Pages in reverse order are recognised by their marks.
+    export = rm_sim.export_pdf(tpl, pdf, filled, reverse=True)
+    bank, rep = build_style(export, tpl, "x", out_dir=tmp_path / "b")
+    by_source = {v.source: v.label for lab in bank.labels() for v in bank.variants(lab)}
+    for key, label in filled.labels.items():
+        assert by_source[key] == label
+
+
+def test_export_without_marks_falls_back_to_page_order(small, tmp_path):
+    tpl, pdf, person = small
+    filled = rm_sim.fill_template(tpl, person, seed=8, empty=0.0)
+    export = rm_sim.export_pdf(tpl, pdf, filled, display=(1.0, 0.0, 0.0), marks=False)
+    assert not any(f.is_rectangle() for p in read_pdf(export) for f in p.fills)
+    bank, rep = build_style(export, tpl, "x", out_dir=tmp_path / "x")
+    assert rep.unregistered_pages == [1, 2]
+    assert any("no registration marks" in w for w in rep.warnings)
+    assert rep.cells_filled == len(filled.cells)
+
+
+def test_too_many_strokes_are_left_out(small, tmp_path):
+    tpl, pdf, person = small
+    filled = rm_sim.fill_template(tpl, person, seed=9, empty=0.0)
+    key = next(k for k in filled.cells if filled.labels[k] == "a")
+    cell = next(c for c in tpl.cells if c.key == key)
+    # Scribbles over one cell (e.g. a crossed-out attempt).
+    extra = [np.array([[cell.x0 + 5 + i, cell.y0 + 8], [cell.x0 + 9 + i, cell.y0 + 30]]) for i in range(0, 30, 3)]
+    filled.order.extend((cell.page, s, False) for s in extra)
+    export = rm_sim.export_pdf(tpl, pdf, filled)
+    bank, rep = build_style(export, tpl, "x", out_dir=tmp_path / "x")
+    sus = next(s for s in rep.suspicious if s["cell"] == key)
+    assert any("far too many strokes" in r for r in sus["reasons"]) and sus["excluded"]
+    assert key not in {v.source for v in bank.variants("a")}
+    bank, rep = build_style(export, tpl, "x", out_dir=tmp_path / "x", overwrite=True, keep_suspicious=True)
+    assert key in {v.source for v in bank.variants("a")}
+
+
+def test_no_ink_and_bad_names(small, tmp_path):
+    tpl, pdf, _ = small
+    export = rm_sim.export_pdf(tpl, pdf, rm_sim.Filled())
+    with pytest.raises(StyleError, match="no handwriting"):
+        build_style(export, tpl, "x", out_dir=tmp_path / "x")
+    for bad in ("generic", "../up", "", "a b"):
+        with pytest.raises(StyleError):
+            build_style(export, tpl, bad, out_dir=tmp_path / "y")
+
+
+def test_list_and_merge(data_tmp, synthetic_bank):
+    assert list_styles() == []
+    personal = SymbolBank({"a": synthetic_bank.variants("b")}, name="me")
+    merged, origin = merge_banks(personal, synthetic_bank)
+    assert merged.variants("a") == synthetic_bank.variants("b")
+    assert origin["a"] == "me" and origin["b"] == "synthetic"
+    with pytest.raises(StyleError, match="not found"):
+        load_style("nobody")
+    assert load_style("generic") is None
+
+
+def test_render_document_accepts_a_writer(synthetic_bank, monkeypatch):
+    # The default path is unchanged: no writer -> default bank.
+    monkeypatch.setattr(render_mod, "default_bank", lambda: synthetic_bank)
+    a = render_document(parse("ab", "markdown"), seed=2).pdf
+    from deepcursive.glyphs import GlyphWriter
+
+    b = render_document(parse("ab", "markdown"), seed=2, writer=GlyphWriter(synthetic_bank, style_seed=2)).pdf
+    assert a == b
+
+
+@pytest.mark.data
+def test_mathwriting_person_end_to_end(tmp_path):
+    """A person whose symbols are real MathWriting inks (multi-stroke, dots)."""
+    from deepcursive.symbols import default_bank
+
+    generic = default_bank()
+    tpl = build_template()
+    pdf = template_pdf(tpl)
+    filled = rm_sim.fill_template(tpl, generic, seed=11, empty=0.03)
+    export = rm_sim.export_pdf(tpl, pdf, filled)
+    bank, rep = build_style(export, tpl, "mw", out_dir=tmp_path / "mw")
+    assert rep.cells_filled == len(filled.cells)
+    assert rep.stray_strokes == []
+    by_source = {v.source.split(":")[0]: v for lab in bank.labels() for v in bank.variants(lab)}
+    excluded = {s["cell"] for s in rep.suspicious if s["excluded"]}
+    assert len(by_source) == len(filled.cells) - len(excluded)
+    assert len(excluded) <= 0.01 * len(filled.cells)
+    for key, strokes in filled.cells.items():
+        if key in excluded:
+            continue
+        want = normalized(strokes)
+        got = by_source[key]
+        assert len(got.strokes) == len(want.strokes)
+        assert ink_distance(got.strokes, want.strokes) < 0.01, key
+    merged, origin = merge_banks(bank, generic)
+    writer = StyleWriter(merged, origin, "mw", jitter=Jitter.none())
+    result = render_document(parse("x $\\alpha + \\beta$", "markdown"), writer=writer)
+    for ch in "xα+β":
+        kind, label = result.coverage.how[ord(ch)]
+        assert kind == "dataset" and origin[label] == "mw", ch
+
+
+def test_render_with_style_uses_the_persons_symbols(full, data_tmp, synthetic_bank, monkeypatch):
+    tpl, _, person, _, export = full
+    build_style(export, tpl, "me")
+    monkeypatch.setattr(styles, "default_bank", lambda: synthetic_bank)
+    writer = load_style("me", seed=1, jitter=Jitter.none())
+    assert isinstance(writer, StyleWriter)
+    personal = SymbolBank.load(data_tmp / "styles" / "me" / "bank.npz")
+    for text, label in (("a", "a"), ("g", "g"), ("č", "č"), ("$\\Sigma$", r"\Sigma"), ("$\\sum x$", r"\sum")):
+        doc = parse(text, "markdown")
+        result = render_document(doc, writer=StyleWriter(writer.bank, writer.origin, "me", jitter=Jitter.none()))
+        (page,) = read_pdf(result.pdf)
+        strokes = [s.points for s in page.strokes]
+        if label == r"\sum":  # keep the big operator, drop the x after it
+            xs = [s[:, 0].min() for s in strokes]
+            strokes = [s for s, x in zip(strokes, xs) if x < min(xs) + 3]
+        got = normalized(strokes)
+        mine = min(ink_distance(got.strokes, v.strokes) for v in personal.variants(label))
+        assert mine < 0.02, (label, mine)
+        if label in synthetic_bank:
+            generic = min(ink_distance(got.strokes, v.strokes) for v in synthetic_bank.variants(label))
+            assert generic > 2 * mine, (label, mine, generic)
+    # A symbol the person did not write comes from the generic bank.
+    result = render_document(parse("q", "markdown"), writer=load_style("me"))
+    assert result.coverage.how[ord("q")] == ("dataset", "q")
+    assert writer.origin_of("q") == "synthetic" and writer.origin_of("a") == "me"
+    report = styles.origin_report(writer, render_document(parse("aq č $\\int$", "markdown"), writer=writer).coverage)
+    assert "from style 'me'" in report and "from 'synthetic'" in report
+
+
+def test_wrong_template(small, tmp_path):
+    tpl, pdf, person = small
+    filled = rm_sim.fill_template(tpl, person, seed=7)
+    export = rm_sim.export_pdf(tpl, pdf, filled)
+    other = build_template(template_symbols()[1:21])
+    assert other.id != tpl.id
+    with pytest.raises(TemplateError, match="another template"):
+        build_style(export, other, "x", out_dir=tmp_path / "x")

@@ -64,15 +64,19 @@ def render_document(
     options: LayoutOptions | None = None,
     jitter: Jitter | None = None,
     warn=None,
+    writer: GlyphWriter | None = None,
 ) -> RenderResult:
     """Lay out a parsed document and serialize it to PDF bytes.
 
     The same ``seed`` (and inputs) always gives byte-identical output. The
     seed picks the "hand" (which variants of each symbol are used) and drives
-    every random imperfection.
+    every random imperfection. ``writer`` replaces the default glyph writer
+    (e.g. a personal style, see :func:`deepcursive.styles.load_style`).
     """
-    bank = bank if bank is not None else default_bank()
-    writer = GlyphWriter(bank, style_seed=seed, jitter=jitter)
+    if writer is None:
+        bank = bank if bank is not None else default_bank()
+        writer = GlyphWriter(bank, style_seed=seed, jitter=jitter)
+    bank = writer.bank
     fallback = MathtextEngine(bank, writer=writer)
     formula_engine = fallback if engine == "mathtext" else get_engine(engine, bank=bank, writer=writer)
     if isinstance(formula_engine, MathtextEngine):
