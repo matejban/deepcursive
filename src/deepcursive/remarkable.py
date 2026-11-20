@@ -838,7 +838,11 @@ class _Interpreter:
         self.strokes: list[PenStroke] = []
         self.fills: list[FillShape] = []
 
-    # A subpath: list of points in *user space* plus segment kinds.
+    # The current path is kept in *output* coordinates: per ISO 32000-1
+    # 8.5.2 every point is transformed by the CTM in effect when the segment
+    # is appended, and the path is not part of the graphics state, so
+    # ``q <cm> <path> Q <w> S`` strokes the path where it was built (only the
+    # line width uses the CTM at paint time).
     def run(self, content: bytes, resources: dict, gs: _GState, depth: int = 0) -> None:
         if depth > 16:
             return
@@ -847,7 +851,7 @@ class _Interpreter:
         operands: list = []
         subpaths: list[list] = []  # each: [closed, [("m",p)|("l",p)|("c",p1,p2,p3)]]
         current: list | None = None
-        cur_pt = (0.0, 0.0)
+        cur_pt = (0.0, 0.0)  # output coordinates
         start_pt = (0.0, 0.0)
         lexer = Lexer(content)
         resources = resources if isinstance(resources, dict) else {}
@@ -855,6 +859,12 @@ class _Interpreter:
         def num(i):
             v = operands[i]
             return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else 0.0
+
+        def pt(i):
+            """Operands ``i, i+1`` as a point in output coordinates."""
+            a, b, c, d, e, f = mat_mul(gs.ctm, self.page_matrix)
+            x, y = num(i), num(i + 1)
+            return (a * x + c * y + e, b * x + d * y + f)
 
         while True:
             tok = lexer.token()
@@ -873,12 +883,12 @@ class _Interpreter:
             try:
                 if op == b"m":
                     if len(operands) >= 2:
-                        cur_pt = start_pt = (num(-2), num(-1))
+                        cur_pt = start_pt = pt(-2)
                         current = [False, [("m", cur_pt)]]
                         subpaths.append(current)
                 elif op == b"l":
                     if len(operands) >= 2:
-                        p = (num(-2), num(-1))
+                        p = pt(-2)
                         if current is None:
                             current = [False, [("m", cur_pt)]]
                             subpaths.append(current)
@@ -886,11 +896,11 @@ class _Interpreter:
                         cur_pt = p
                 elif op in (b"c", b"v", b"y"):
                     if op == b"c" and len(operands) >= 6:
-                        p1, p2, p3 = (num(-6), num(-5)), (num(-4), num(-3)), (num(-2), num(-1))
+                        p1, p2, p3 = pt(-6), pt(-4), pt(-2)
                     elif op == b"v" and len(operands) >= 4:
-                        p1, p2, p3 = cur_pt, (num(-4), num(-3)), (num(-2), num(-1))
+                        p1, p2, p3 = cur_pt, pt(-4), pt(-2)
                     elif op == b"y" and len(operands) >= 4:
-                        p1, p2, p3 = (num(-4), num(-3)), (num(-2), num(-1)), (num(-2), num(-1))
+                        p1, p2, p3 = pt(-4), pt(-2), pt(-2)
                     else:
                         operands.clear()
                         continue
@@ -907,9 +917,11 @@ class _Interpreter:
                 elif op == b"re":
                     if len(operands) >= 4:
                         x, y, w, h = num(-4), num(-3), num(-2), num(-1)
-                        sub = [True, [("m", (x, y)), ("l", (x + w, y)), ("l", (x + w, y + h)), ("l", (x, y + h))]]
+                        operands[-4:] = [x, y, x + w, y, x + w, y + h, x, y + h]
+                        corners = [pt(-8), pt(-6), pt(-4), pt(-2)]
+                        sub = [True, [("m", corners[0])] + [("l", c) for c in corners[1:]]]
                         subpaths.append(sub)
-                        cur_pt = start_pt = (x, y)
+                        cur_pt = start_pt = corners[0]
                         current = None
                 elif op in _PAINT:
                     do_stroke, do_fill, close = _PAINT[op]
@@ -1010,7 +1022,7 @@ class _Interpreter:
         scale = math.sqrt(abs(m[0] * m[3] - m[1] * m[2]))
         polys = []
         for closed, segs in subpaths:
-            pts = self._flatten(segs, m)
+            pts = self._flatten(segs)
             if closed and len(pts) > 1 and not np.allclose(pts[0], pts[-1]):
                 pts = np.concatenate([pts, pts[:1]], axis=0)
             polys.append((pts, closed))
@@ -1024,20 +1036,16 @@ class _Interpreter:
             if shapes:
                 self.fills.append(FillShape(shapes, gs.fill_color))
 
-    def _flatten(self, segs: list, m: Matrix) -> np.ndarray:
-        a, b, c, d, e, f = m
-
-        def tr(p):
-            return (a * p[0] + c * p[1] + e, b * p[0] + d * p[1] + f)
-
+    def _flatten(self, segs: list) -> np.ndarray:
+        """Polyline of one subpath (its points are already in output space)."""
         out: list[tuple[float, float]] = []
         for seg in segs:
             kind = seg[0]
             if kind == "m" or kind == "l":
-                out.append(tr(seg[1]))
+                out.append(seg[1])
             else:
-                p0 = out[-1] if out else tr((0.0, 0.0))
-                _flatten_cubic(p0, tr(seg[1]), tr(seg[2]), tr(seg[3]), self.tol, out)
+                p0 = out[-1] if out else seg[1]
+                _flatten_cubic(p0, seg[1], seg[2], seg[3], self.tol, out)
         return np.asarray(out, dtype=np.float64).reshape(-1, 2)
 
 

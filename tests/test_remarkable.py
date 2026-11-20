@@ -281,3 +281,40 @@ def test_strokes_json(tmp_path):
     assert first["width"] == pytest.approx(1.27)
     assert first["points"] == [[10.0, 90.0], [50.0, 50.0]]
     assert doc["pages"][0]["words"] == [[0], [1]]
+
+
+# --------------------------------------------------------------------------
+# The current path is in device space (ISO 32000-1 8.5.2), not in the gstate
+# --------------------------------------------------------------------------
+
+
+def test_path_built_under_cm_then_restored_before_stroke():
+    # The common export pattern: build the path in pixel space, restore the
+    # graphics state so that the line width is not scaled, then stroke.
+    content = b"q 0.5 0 0 0.5 10 20 cm 0 0 m 100 0 l 100 40 l Q 2 w S"
+    (page,) = read_pdf(make_pdf([{"contents": [(content, False)]}]))
+    (s,) = page.strokes
+    # (0,0) -> (10,20), (100,0) -> (60,20), (100,40) -> (60,40); y down: 100 - y.
+    np.testing.assert_allclose(s.points, [[10, 80], [60, 80], [60, 60]])
+    assert s.width == pytest.approx(2.0)  # the width uses the CTM at paint time
+
+
+def test_cm_changed_in_the_middle_of_a_path():
+    content = b"0 0 m 10 0 l 2 0 0 2 0 0 cm 10 10 l 1 w S"
+    (page,) = read_pdf(make_pdf([{"contents": [(content, False)]}]))
+    (s,) = page.strokes
+    # The first two points keep the identity CTM, the third is doubled.
+    np.testing.assert_allclose(s.points, [[0, 100], [10, 100], [20, 80]])
+    assert s.width == pytest.approx(2.0)
+
+
+def test_curve_and_re_built_under_cm_then_restored():
+    content = (b"q 2 0 0 2 0 0 cm 5 5 10 10 re 0 0 m 0 5 5 5 5 0 c Q 1 w S "
+               b"q 3 0 0 3 0 0 cm 10 10 2 2 re Q f")
+    (page,) = read_pdf(make_pdf([{"contents": [(content, False)]}]))
+    rect, curve = page.strokes
+    np.testing.assert_allclose(rect.points[:4], [[10, 90], [30, 90], [30, 70], [10, 70]])
+    assert curve.points[-1] == pytest.approx([10, 100])
+    assert curve.points[:, 1].min() >= 100 - 10 * 0.75 - 1e-6  # bulges up to ~7.5 (x2 of 3.75)
+    assert curve.width == pytest.approx(1.0)
+    assert page.fills[0].bbox() == pytest.approx((30, 64, 36, 70))

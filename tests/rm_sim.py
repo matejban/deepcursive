@@ -220,11 +220,20 @@ def export_pdf(
     seed: int = 0,
     marks: bool = True,
     reverse: bool = False,
+    pen: str = "nested",
 ) -> bytes:
     """reMarkable-like export of the filled template.
 
     ``display = (scale, dx, dy)`` places the template page on the export
     page (the person writes into the cells where they are displayed).
+
+    ``pen`` is how the strokes are written:
+
+    * ``"nested"``: one ``q <px->pt cm>`` around all strokes, the width in
+      pixels, ``S`` inside the same ``q``/``Q``;
+    * ``"restore"``: every stroke is built as ``q <cm> <path> Q`` and stroked
+      after the ``Q`` with the width in points, so the path coordinates must
+      be taken under the CTM of construction (ISO 32000-1 8.5.2).
     """
     rng = np.random.default_rng(seed + 1)
     W, H = 445.0, 594.0
@@ -269,14 +278,22 @@ def export_pdf(
         s1 = ("\n".join(grid) + f"\nq {scale:.5f} 0 0 {scale:.5f} {_f(e)} {_f(f)} cm /Tpl Do Q\n").encode("ascii")
         s1_id = new(b"<< /Length %d >>\nstream\n" % len(s1) + s1 + b"\nendstream")
         # Stream 2 (compressed): the pen, in device pixels, y down.
-        ink = [f"q {RM_SCALE:.6f} 0 0 {-RM_SCALE:.6f} 0 {H:.0f} cm", "1 J 1 j 0 0 0 RG", f"{PEN_PX:.3f} w"]
+        cm = f"{RM_SCALE:.6f} 0 0 {-RM_SCALE:.6f} 0 {H:.0f} cm"
+        if pen == "nested":
+            ink = [f"q {cm}", "1 J 1 j 0 0 0 RG", f"{PEN_PX:.3f} w"]
+        elif pen == "restore":
+            ink = ["1 J 1 j 0 0 0 RG"]
+        else:
+            raise ValueError(pen)
         k = 0
         for p, stroke, curve in filled.order:
             if p != page:
                 continue
             px = to_export(stroke) / RM_SCALE
-            if k % 5 == 0:
+            if pen == "nested" and k % 5 == 0:
                 ink.append("q")
+            if pen == "restore":
+                ink.append(f"q {cm}")
             if curve:
                 ink.extend(_catmull_rom_ops(px))
             else:
@@ -284,13 +301,17 @@ def export_pdf(
                 ink.extend(f"{_f(a)} {_f(b)} l" for a, b in px[1:])
                 if len(px) == 1:
                     ink.append(f"{_f(px[0, 0])} {_f(px[0, 1])} l")
-            ink.append("S")
-            if k % 5 == 4:
+            if pen == "restore":
+                ink.append(f"Q {PEN_PX * RM_SCALE:.3f} w S")
+            else:
+                ink.append("S")
+            if pen == "nested" and k % 5 == 4:
                 ink.append("Q")
             k += 1
-        if k % 5 != 0:
+        if pen == "nested":
+            if k % 5 != 0:
+                ink.append("Q")
             ink.append("Q")
-        ink.append("Q")
         s2 = zlib.compress(("\n".join(ink) + "\n").encode("ascii"))
         len_id = new(b"%d" % len(s2))
         s2_id = new(b"<< /Length %d 0 R /Filter /FlateDecode >>\nstream\n" % len_id + s2 + b"\nendstream")

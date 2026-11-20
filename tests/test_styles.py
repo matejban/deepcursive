@@ -4,6 +4,8 @@ template -> fill -> export -> build-style -> render with the style."""
 from __future__ import annotations
 
 import json
+import re
+import zlib
 
 import numpy as np
 import pytest
@@ -151,6 +153,17 @@ def test_empty_cells_crossing_ink_and_stray_strokes(small, tmp_path):
     by_source = {v.source.split(":")[0]: v for lab in bank.labels() for v in bank.variants(lab)}
     for key in filled.crossing:
         assert by_source[key].label == filled.labels[key]
+
+
+def _streams(pdf: bytes) -> list[bytes]:
+    """Every content stream of a simulated export, decompressed if needed."""
+    out = []
+    for raw in re.findall(rb"stream\r?\n(.*?)\r?\nendstream", pdf, re.S):
+        try:
+            out.append(zlib.decompress(raw))
+        except zlib.error:
+            out.append(raw)
+    return out
 
 
 def _neighbours(keys):
@@ -322,3 +335,16 @@ def test_wrong_template(small, tmp_path):
     assert other.id != tpl.id
     with pytest.raises(TemplateError, match="another template"):
         build_style(export, other, "x", out_dir=tmp_path / "x")
+
+
+def test_export_that_restores_the_ctm_before_stroking(small, tmp_path):
+    """``q <cm> <path> Q <w> S``: the path keeps the CTM it was built under."""
+    tpl, pdf, person = small
+    filled = rm_sim.fill_template(tpl, person, seed=12, empty=0.0)
+    export = rm_sim.export_pdf(tpl, pdf, filled, pen="restore")
+    assert any(b"Q 1.270 w S" in s for s in _streams(export))
+    bank, rep = build_style(export, tpl, "x", out_dir=tmp_path / "x")
+    assert rep.cells_filled == len(filled.cells) and rep.stray_strokes == [] and rep.suspicious == []
+    by_source = {v.source: v for lab in bank.labels() for v in bank.variants(lab)}
+    for key, strokes in filled.cells.items():
+        assert ink_distance(by_source[key].strokes, normalized(strokes).strokes) < 0.01, key
