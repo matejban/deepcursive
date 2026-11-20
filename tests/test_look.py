@@ -14,6 +14,7 @@ from deepcursive import cli
 from deepcursive.document import (
     Document,
     Figure,
+    Footnote,
     Heading,
     LineBreak,
     ListBlock,
@@ -604,3 +605,74 @@ def test_airy_block_after_table_keeps_extra_skip_gap(synthetic_bank):
     head_top = min(float(s[:, 1].min()) for s in strokes[last_table_idx + 1 :])
     # With extra_skip=1, the gap below the table bottom rule exceeds one grid pitch.
     assert head_top - tbl_bot > opt.pitch
+
+
+def _footnote_rule_index(strokes, opt: LayoutOptions) -> int:
+    """Index of the short horizontal footnote rule at the bottom of a page."""
+    matches = [
+        i
+        for i, s in enumerate(strokes)
+        if abs(float(s[0, 0]) - opt.text_left) < 1.5
+        and 0.25 * opt.text_width < np.ptp(s[:, 0]) < 0.4 * opt.text_width
+        and np.ptp(s[:, 1]) < 3.0
+    ]
+    assert len(matches) == 1
+    return matches[0]
+
+
+def test_airy_footnote_fraction_stays_below_footnote_rule(synthetic_bank):
+    """A fraction in the first footnote must not intersect the footnote rule."""
+    opt = replace(LAYOUT_PRESETS["airy"], **QUIET)
+    para = Paragraph([Text("tekst"), Footnote(1, (Text("Uzimamo "), Math(r"\frac{1}{2}"), Text(" ovdje.")))])
+    setter = _setter(synthetic_bank, opt)
+    pages = layout_document(Document([para]), setter)
+    assert len(pages) == 1
+    ri = _footnote_rule_index(pages[0].strokes, opt)
+    rule_bot = float(pages[0].strokes[ri][:, 1].max())
+    note_top = min(float(s[:, 1].min()) for s in pages[0].strokes[ri + 1 :])
+    assert note_top - rule_bot > STROKE_WIDTH + 1.0
+
+
+def test_airy_multiline_footnote_with_fraction_does_not_overlap(synthetic_bank):
+    """A fraction on a later line of a footnote must stay clear of the footnote line above it."""
+    opt = replace(LAYOUT_PRESETS["airy"], **QUIET)
+    note = Footnote(1, (Text("prvi redak"), LineBreak(), Text("drugi "), Math(r"\frac{a+b}{c+d}")))
+    setter = _setter(synthetic_bank, opt)
+    dl = DocumentLayout(setter, opt, setter.rng)
+    nl = dl._note_lines((note,), opt.font_size)
+    assert len(nl) == 2
+    n0 = len(nl[0].strokes)
+    # Re-run on a fresh layout so RNG is clean.
+    setter2 = _setter(synthetic_bank, opt)
+    pages = layout_document(Document([Paragraph([Text("tekst"), note])]), setter2)
+    ri = _footnote_rule_index(pages[0].strokes, opt)
+    line0 = pages[0].strokes[ri + 1 : ri + 1 + n0]
+    line1 = pages[0].strokes[ri + 1 + n0 :]
+    line0_bot = max(float(s[:, 1].max()) for s in line0)
+    line1_top = min(float(s[:, 1].min()) for s in line1)
+    assert line1_top - line0_bot > STROKE_WIDTH + 1.0
+
+
+def test_airy_deep_body_line_with_footnote_does_not_cross_footnote_rule(synthetic_bank):
+    """A line with a tall descent and an incoming footnote must break to the next page instead of crossing the rule."""
+    opt = replace(LAYOUT_PRESETS["airy"], **QUIET)
+    inlines = []
+    for _ in range(14):
+        inlines.extend([Text("redak"), LineBreak()])
+    inlines.extend([Text("f "), Math(r"\frac{1}{\frac{a}{b} + \frac{c}{\frac{d}{e}}}"), Footnote(1, (Text("fusnota"),))])
+    setter = _setter(synthetic_bank, opt)
+    pages = layout_document(Document([Paragraph(inlines)]), setter)
+    # On whichever page the footnote lands, every body stroke must stay strictly above the rule.
+    for page in pages:
+        rules = [
+            i
+            for i, s in enumerate(page.strokes)
+            if abs(float(s[0, 0]) - opt.text_left) < 1.5
+            and 0.25 * opt.text_width < np.ptp(s[:, 0]) < 0.4 * opt.text_width
+            and np.ptp(s[:, 1]) < 3.0
+        ]
+        if rules:
+            ri = rules[-1]
+            body_bot = max(float(s[:, 1].max()) for s in page.strokes[:ri])
+            rule_top = float(page.strokes[ri][:, 1].min())
+            assert rule_top - body_bot > STROKE_WIDTH + 2.0

@@ -651,9 +651,35 @@ class PageBuilder:
         """Last baseline row of the current page (footnotes take rows away)."""
         return self.opt.last_row - self._note_rows(self._notes)
 
-    @staticmethod
-    def _note_rows(notes: list[InkBox]) -> int:
-        return len(notes) + 1 if notes else 0
+    def _note_layout(self, notes: list[InkBox]) -> tuple[int, float | None, list[float]]:
+        """Reserved rows, rule ``y`` and grid-aligned baselines for ``notes``."""
+        if not notes:
+            return 0, None, []
+        p = self.opt.pitch
+        gap = min(self.CLEARANCE, 4.0)
+        extents = []
+        for box in notes:
+            if box.strokes:
+                pts = np.concatenate(box.strokes, axis=0)
+                extents.append((max(0.0, float(-pts[:, 1].min())), max(0.0, float(pts[:, 1].max()))))
+            else:
+                extents.append((box.ascent, box.descent))
+        offsets = [0]
+        for k in range(1, len(notes)):
+            prev_desc = extents[k - 1][1]
+            cur_asc = extents[k][0]
+            step = 1
+            while step * p - cur_asc - prev_desc < gap:
+                step += 1
+            offsets.append(offsets[-1] + step)
+        first = self.opt.last_row - offsets[-1]
+        ys = [(first + off) * p for off in offsets]
+        y_rule = min((first - 0.75) * p, first * p - extents[0][0] - gap)
+        last = min(first - 2, int(math.floor(y_rule / p - 1.25 + 1e-6)))
+        return self.opt.last_row - last, y_rule, ys
+
+    def _note_rows(self, notes: list[InkBox]) -> int:
+        return self._note_layout(notes)[0]
 
     def skip(self, rows: int, *, extra: bool = True) -> None:
         """Leave ``rows`` blank rows before the next line (not at a page top).
@@ -702,17 +728,15 @@ class PageBuilder:
         if not self._notes:
             return
         o = self.opt
-        p = o.pitch
-        first = o.last_row - len(self._notes) + 1
-        y_rule = (first - 0.75) * p
+        _, y_rule, ys = self._note_layout(self._notes)
+        assert y_rule is not None
         x0 = o.text_left
         rule = handdrawn.wobbly_line((x0, y_rule + float(self.rng.normal(0, 0.3))),
                                      (x0 + 0.3 * o.text_width, y_rule + float(self.rng.normal(0, 0.4))),
                                      self.rng, wobble=0.004, max_wobble=0.8)
         page = self.pages[-1]
         page.strokes.append(rule)
-        for k, box in enumerate(self._notes):
-            y = (first + k) * p
+        for box, y in zip(self._notes, ys):
             page.strokes.extend(box.shifted(x0 + getattr(box, "indent", 0.0), y))
         self._notes = []
 
@@ -733,7 +757,8 @@ class PageBuilder:
                 top = np.minimum(top, np.minimum(left, right))
         return top
 
-    def _choose_row(self, strokes: list[Stroke], ascent: float, descent: float, extra_rows: int = 0) -> int | None:
+    def _choose_row(self, strokes: list[Stroke], ascent: float, descent: float, extra_rows: int = 0,
+                    *, note_limit: float | None = None) -> int | None:
         """Baseline row for a line whose strokes are relative to its baseline."""
         p = self.opt.pitch
         note_rows = self._note_rows(self._notes) + extra_rows
@@ -764,12 +789,14 @@ class PageBuilder:
                 else:
                     row = full
             row += self.loose_rows
-        bottom_limit = (
+        y_limit = (
             min(self.opt.page_height - 0.5 * p, (last + 1.0) * p)
             if note_rows
             else self.opt.page_height - 0.5 * p
         )
-        if row > last or row * p + descent > bottom_limit:
+        if note_limit is not None:
+            y_limit = min(y_limit, note_limit)
+        if row > last or row * p + descent > y_limit:
             return None
         return row
 
@@ -792,12 +819,16 @@ class PageBuilder:
                 saved_bottom = self._bottom
                 self._bottom = np.maximum(self._bottom, float(finite.max()))
         notes = notes or []
-        extra = len(notes) + (1 if notes and not self._notes else 0)
-        row = self._choose_row(strokes, box.ascent, box.descent, extra)
+        cur_rows = self._note_rows(self._notes)
+        combined_rows, y_rule, _ = self._note_layout(self._notes + notes)
+        extra = combined_rows - cur_rows
+        note_limit = (y_rule - self.CLEARANCE) if y_rule is not None else None
+        row = self._choose_row(strokes, box.ascent, box.descent, extra, note_limit=note_limit)
         if row is None:
             self.new_page()
-            extra = len(notes) + (1 if notes else 0)
-            row = self._choose_row(strokes, box.ascent, box.descent, extra)
+            combined_rows, y_rule, _ = self._note_layout(notes)
+            note_limit = (y_rule - self.CLEARANCE) if y_rule is not None else None
+            row = self._choose_row(strokes, box.ascent, box.descent, combined_rows, note_limit=note_limit)
             if row is None:  # taller than a page: put it at the top anyway
                 row = self.opt.first_row
         elif saved_bottom is not None and not strokes:
@@ -959,8 +990,12 @@ class DocumentLayout:
                 box = self._line_box(line, space, nsize) if line else InkBox([], 0.0, 0.0, 0.0)
                 if box.width > o.text_width - indent:
                     box = _scaled(box, (o.text_width - indent) / box.width)
-                shifted = InkBox(box.shifted(indent, 0.0) + (mark.strokes if k == 0 else []),
-                                 box.width + indent, box.ascent, box.descent)
+                shifted = InkBox(
+                    box.shifted(indent, 0.0) + (mark.strokes if k == 0 else []),
+                    box.width + indent,
+                    max(box.ascent, mark.ascent) if k == 0 else box.ascent,
+                    box.descent,
+                )
                 out.append(shifted)
         self._collect_setter_issues()
         return out
