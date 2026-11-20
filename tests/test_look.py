@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 
 from deepcursive import cli
-from deepcursive.document import Document, Heading, ListBlock, ListItem, Paragraph, Table, TableCell, Text
+from deepcursive.document import Document, Heading, ListBlock, ListItem, Math, Paragraph, Table, TableCell, Text
 from deepcursive.engines.mathtext import MathtextEngine
 from deepcursive.glyphs import TEXT_FONT, GlyphWriter, Jitter, glyph_outline
 from deepcursive.ink import Ink
@@ -21,10 +21,12 @@ from deepcursive.layout import (
     DocumentLayout,
     InkSetter,
     LayoutOptions,
+    _densify,
     layout_document,
     layout_preset,
     shear,
 )
+from deepcursive.pdf import STROKE_WIDTH
 from deepcursive.render import kind_of, parse, render_document
 from deepcursive.symbols import SymbolBank
 
@@ -432,3 +434,64 @@ def test_airy_table_in_readable_scale_zone_stays_inside_margins(synthetic_bank, 
     assert pts[:, 0].max() <= opt.text_right + 2.0
     scaled = [i for i in dl.issues if i.kind == "scaled"]
     assert bool(scaled) is expect_scaled
+
+
+def _min_stroke_distance(strokes_a, strokes_b) -> float:
+    """Closest Euclidean distance (pt) between two sets of pen centerlines."""
+    pa = _densify(strokes_a, 0.5).astype(np.float64)
+    pb = _densify(strokes_b, 0.5).astype(np.float64)
+    # Bounding-box pre-filter is unnecessary for single lines (~few hundred pts).
+    d2 = ((pa[:, None, :] - pb[None, :, :]) ** 2).sum(axis=2)
+    return float(np.sqrt(d2.min()))
+
+
+def test_airy_inline_fraction_does_not_overlap_line_below(synthetic_bank):
+    """A narrow inline fraction denominator must not collide with ink below in airy."""
+    opt = replace(LAYOUT_PRESETS["airy"], **QUIET)
+    setter = _setter(synthetic_bank, opt)
+    dl = DocumentLayout(setter, opt, setter.rng)
+    # Narrow fraction denominator over a tall accented letter triggers the <=4-column contact path.
+    dl.paragraph([Math(r"\frac{1}{g}")], opt.font_size, opt.text_left)
+    split = len(dl.pages.page.strokes)
+    dl.paragraph([Text("Č")], opt.font_size, opt.text_left)
+    line1 = dl.pages.page.strokes[:split]
+    line2 = dl.pages.page.strokes[split:]
+    dist = _min_stroke_distance(line1, line2)
+    assert dist > STROKE_WIDTH + 1.5  # physical ink edges stay clearly separated
+
+
+@pytest.mark.data
+def test_zadaca_airy_has_no_line_ink_overlap():
+    """Every placed line in examples/zadaca.tex (airy) stays physically clear of the ink above it."""
+    from deepcursive.symbols import default_bank
+
+    doc = parse((ROOT / "examples" / "zadaca.tex").read_text(encoding="utf-8"), "latex")
+    opt = layout_preset("airy")
+    bank = default_bank()
+    writer = GlyphWriter(bank, style_seed=0)
+    writer.prefer_slant(opt.shear or None)
+    eng = MathtextEngine(bank, writer=writer)
+    rng = np.random.default_rng([0, 0xD0C])
+    setter = InkSetter(writer, eng, eng, opt, rng, warn=lambda m: None)
+    dl = DocumentLayout(setter, opt, rng)
+    orig_place = dl.pages.place
+    min_gap = float("inf")
+
+    def spy_place(box, x, *, wobble=True, notes=None, block=False):
+        nonlocal min_gap
+        pre_pg = len(dl.pages.pages)
+        pre_bottom = dl.pages._bottom.copy()
+        pre_count = len(dl.pages.page.strokes)
+        res = orig_place(box, x, wobble=wobble, notes=notes, block=block)
+        if len(dl.pages.pages) == pre_pg and box.strokes:
+            new_strokes = dl.pages.page.strokes[pre_count:]
+            if new_strokes:
+                raw = dl.pages._top_profile(new_strokes, dilate=0)
+                both = np.isfinite(raw) & np.isfinite(pre_bottom)
+                if both.any():
+                    min_gap = min(min_gap, float(np.min(raw[both] - pre_bottom[both])))
+        return res
+
+    dl.pages.place = spy_place
+    dl.run(doc)
+    assert min_gap > STROKE_WIDTH + 1.5

@@ -51,7 +51,7 @@ from .document import (
 from .engines.base import FormulaEngine, UnsupportedFormula
 from .glyphs import TEXT_FONT, GlyphWriter, glyph_metrics
 from .ink import FormulaInk, Stroke
-from .pdf import GRID_PITCH, PAGE_HEIGHT, PAGE_WIDTH, Page
+from .pdf import GRID_PITCH, PAGE_HEIGHT, PAGE_WIDTH, STROKE_WIDTH, Page
 
 
 @dataclass(frozen=True)
@@ -620,6 +620,10 @@ class PageBuilder:
         self.rng = rng
         if options.clearance != LayoutOptions.clearance:
             self.CLEARANCE = options.clearance
+            if options.clearance > LayoutOptions.clearance:
+                # Spacious layouts keep the full clearance instead of squeezing past the pen width.
+                self.CONTACT_GAP = max(STROKE_WIDTH + 1.5, 0.5 * self.CLEARANCE)
+                self.CONTACT_COLUMNS = 0
         self.pages: list[Page] = [Page()]
         #: Called with no arguments after a line was placed.
         self.on_place: Callable[[], None] | None = None
