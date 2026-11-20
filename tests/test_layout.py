@@ -1,5 +1,4 @@
 import numpy as np
-import pytest
 
 from deepcursive.document import DisplayMath, Document, Heading, Math, Paragraph, Text
 from deepcursive.engines.base import UnsupportedFormula
