@@ -133,3 +133,50 @@ def test_epochs_draw_different_synthetic_subsets():
         subsets.append(set(indices[data.source[indices] == SYNTHETIC].tolist()))
     assert subsets[0] != subsets[1] != subsets[2]
     assert len(subsets[0] | subsets[1]) > len(subsets[0])
+
+
+# ---- BatchSampler: quadratic budget ------------------------------------------
+@pytest.mark.parametrize("max_attention", [200_000, 1_000_000])
+def test_max_attention_caps_rows_times_length_squared(max_attention):
+    data = fake_tokenset()
+    lengths = data.ink_lengths()
+    sampler = BatchSampler(data, max_tokens=4000, max_batch=64, synthetic_fraction=0.4, max_attention=max_attention)
+    batches = sampler.epoch_batches(0)
+    for batch in batches:
+        longest = int(lengths[batch].max())
+        assert len(batch) == 1 or len(batch) * longest**2 <= max_attention
+        assert len(batch) * longest <= 4000 or len(batch) == 1
+    indices = np.concatenate(batches)
+    assert len(indices) == len(set(indices.tolist()))
+    human = indices[data.source[indices] == HUMAN]
+    assert sorted(human.tolist()) == list(range(600))  # the budget drops nothing
+
+
+def test_max_attention_only_splits_long_batches():
+    data = fake_tokenset()
+    lengths = data.ink_lengths()
+    plain = BatchSampler(data, max_tokens=4000, max_batch=64, seed=2, synthetic_fraction=0.4)
+    capped = BatchSampler(data, max_tokens=4000, max_batch=64, seed=2, synthetic_fraction=0.4, max_attention=500_000)
+    assert len(capped.epoch_batches(0)) > len(plain.epoch_batches(0))
+    # a budget that never binds (rows * T <= max_tokens implies rows * T**2 <= max_tokens * T) changes nothing
+    loose = BatchSampler(
+        data, max_tokens=4000, max_batch=64, seed=2, synthetic_fraction=0.4, max_attention=4000 * int(lengths.max())
+    )
+    for x, y in zip(plain.epoch_batches(0), loose.epoch_batches(0), strict=True):
+        np.testing.assert_array_equal(x, y)
+    for batch in capped.epoch_batches(0):
+        assert len(batch) * int(lengths[batch].max()) ** 2 <= 500_000 or len(batch) == 1
+
+
+def test_max_attention_none_is_unchanged_and_pure():
+    data = fake_tokenset()
+    a = BatchSampler(data, max_tokens=2000, seed=4, synthetic_fraction=0.4)
+    b = BatchSampler(data, max_tokens=2000, seed=4, synthetic_fraction=0.4, max_attention=None)
+    c = BatchSampler(data, max_tokens=2000, seed=4, synthetic_fraction=0.4, max_attention=300_000)
+    d = BatchSampler(data, max_tokens=2000, seed=4, synthetic_fraction=0.4, max_attention=300_000)
+    d.epoch_batches(3)  # history must not matter
+    for epoch in (0, 2):
+        for x, y in zip(a.epoch_batches(epoch), b.epoch_batches(epoch), strict=True):
+            np.testing.assert_array_equal(x, y)
+        for x, y in zip(c.epoch_batches(epoch), d.epoch_batches(epoch), strict=True):
+            np.testing.assert_array_equal(x, y)

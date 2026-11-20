@@ -206,6 +206,11 @@ class BatchSampler:
     ``(seed, epoch)``, so a resumed run continues with fresh epochs.
     ``synthetic_fraction`` caps the share of synthetic samples per epoch by
     drawing a new random subset each epoch (``None`` = use everything).
+
+    ``max_attention`` is a second budget for the quadratic part of a step:
+    ``rows * longest**2`` (the size of one attention matrix per head and
+    layer). Activation memory of the longest batches grows with it, so it
+    gives long batches fewer rows (``None`` = no limit).
     """
 
     def __init__(
@@ -215,6 +220,7 @@ class BatchSampler:
         max_batch: int = 256,
         seed: int = 0,
         synthetic_fraction: float | None = None,
+        max_attention: int | None = None,
     ):
         self.lengths = data.ink_lengths()
         self.source = data.source
@@ -222,6 +228,12 @@ class BatchSampler:
         self.max_batch = max_batch
         self.seed = seed
         self.synthetic_fraction = synthetic_fraction
+        self.max_attention = max_attention
+
+    def _fits(self, rows: int, longest: int) -> bool:
+        if rows * longest > self.max_tokens:
+            return False
+        return self.max_attention is None or rows * longest * longest <= self.max_attention
 
     def epoch_indices(self, epoch: int) -> np.ndarray:
         rng = np.random.default_rng([self.seed, epoch])
@@ -244,7 +256,7 @@ class BatchSampler:
             end, longest = start, 0
             while end < len(indices) and end - start < self.max_batch:
                 longest_next = max(longest, int(self.lengths[indices[end]]))
-                if longest_next * (end - start + 1) > self.max_tokens and end > start:
+                if end > start and not self._fits(end - start + 1, longest_next):
                     break
                 longest = longest_next
                 end += 1
