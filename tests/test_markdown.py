@@ -26,10 +26,11 @@ def test_dollar_amounts_are_not_math():
     assert parse_inline("cijena je 5$ ili 6 $") == [Text("cijena je 5$ ili 6 $")]
 
 
-def test_emphasis_is_stripped():
+def test_emphasis_is_kept_as_style():
     assert strip_emphasis("**jako** i *koso* i `kod`") == "jako i koso i kod"
-    doc = parse_markdown("Ovo je **važno**: $a$.")
-    assert doc.blocks[0].inlines == [Text("Ovo je važno: "), Math("a"), Text(".")]
+    doc = parse_markdown("Ovo je **važno**: $a$, *ovo* ne.")
+    assert doc.blocks[0].inlines == [Text("Ovo je "), Text("važno", "b"), Text(": "), Math("a"), Text(", "),
+                                     Text("ovo", "i"), Text(" ne.")]
 
 
 def test_fenced_code_and_rule():
@@ -44,9 +45,24 @@ def test_nested_list_levels():
     assert [(it.level, it.inlines[0].text) for it in doc.blocks[0].items] == [(0, "a"), (1, "b"), (0, "c")]
 
 
-def test_aligned_display_splits_rows():
+def test_aligned_display_keeps_rows_and_alignment():
     doc = parse_markdown("$$\n\\begin{aligned} a &= b \\\\ &= c \\end{aligned}\n$$")
-    assert [b.latex for b in doc.blocks] == ["a = b", "= c"]
+    assert [b.rows for b in doc.blocks] == [[["a", "= b"], ["", "= c"]]]
+    doc = parse_markdown("$$\\begin{align} x &= 1 \\\\ y &= 2 \\end{align}$$")
+    assert doc.blocks[0].tags == ["(1)", "(2)"]
+
+
+def test_pipe_table():
+    from deepcursive.document import Table
+
+    doc = parse_markdown("Prije\n\n| Veličina | Dim. |\n|:---|---:|\n| sila | $MLT^{-2}$ |\n| put | $L$ |\n\nPoslije")
+    table = doc.blocks[1]
+    assert isinstance(table, Table) and table.align == ["l", "r"]
+    assert table.hrules == [0, 1, 0, 0]
+    assert [[c.inlines for c in row] for row in table.rows] == [
+        [[Text("Veličina")], [Text("Dim.")]], [[Text("sila")], [Math("MLT^{-2}")]], [[Text("put")], [Math("L")]],
+    ]
+    assert doc.blocks[2].inlines == [Text("Poslije")]
 
 
 def test_dollars_inside_inline_code_are_not_math():
@@ -54,7 +70,7 @@ def test_dollars_inside_inline_code_are_not_math():
 
 
 def test_underscores_inside_inline_code_are_kept():
-    assert parse_inline("metoda `__init__` i **jako**") == [Text("metoda __init__ i jako")]
+    assert parse_inline("metoda `__init__` i **jako**") == [Text("metoda __init__ i "), Text("jako", "b")]
     assert strip_emphasis("`__init__`") == "__init__"
 
 

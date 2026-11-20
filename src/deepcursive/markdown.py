@@ -2,20 +2,22 @@
 
 Supported: ``#``/``##``/``###`` headings, paragraphs, ``-``/``*``/``+`` and
 ``1.`` lists (nested by indentation), inline math ``$...$`` and ``\\(...\\)``,
-display math ``$$...$$`` and ``\\[...\\]``, fenced code blocks, ``---`` rules.
-Emphasis markers (``**bold**``, ``*italic*``) are stripped and links are
-reduced to their text: handwriting has no bold. Inline code (`` `code` ``)
-is written literally: no math or emphasis is looked for inside it.
+display math ``$$...$$`` and ``\\[...\\]`` (also with ``align``/``aligned``
+inside: rows line up, numbered environments get numbers), pipe tables
+(``| a | b |`` with a ``|---|:---:|`` row), fenced code blocks, ``---``
+rules. ``**bold**`` is written with a heavier pen, ``*italic*`` is
+underlined; links are reduced to their text. Inline code (`` `code` ``) is
+written literally: no math or emphasis is looked for inside it.
 """
 
 from __future__ import annotations
 
 import re
 
+from .displaymath import DISPLAY_ENVS, Numbering, parse_display
 from .document import (
     Block,
     CodeBlock,
-    DisplayMath,
     Document,
     Heading,
     Inline,
@@ -26,8 +28,8 @@ from .document import (
     Rule,
     Text,
     merge_text,
-    split_display,
 )
+from .tables import is_pipe_separator, parse_pipe_table
 
 _HEADING = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$")
 _LIST_ITEM = re.compile(r"^(\s*)([-*+]|\d+[.)])\s+(.*)$")
@@ -70,21 +72,46 @@ def _restore_code(text: str, spans: list[tuple[str, str]], *, raw: bool = False)
     return _PLACEHOLDER.sub(sub, text) if spans else text
 
 
+# Emphasis is marked with characters outside the code-span placeholders.
+_BOLD_ON, _BOLD_OFF, _EM_ON, _EM_OFF = (chr(0xF0000 + k) for k in range(4))
+_STYLE_MARKS = re.compile("[%s%s%s%s]" % (_BOLD_ON, _BOLD_OFF, _EM_ON, _EM_OFF))
+
+
 def strip_emphasis(text: str) -> str:
     """Remove markdown inline markup from plain text (code spans stay literal)."""
     text, spans = _protect_code(text)
-    return _restore_code(_strip_markup(text), spans)
+    return _restore_code(_STYLE_MARKS.sub("", _strip_markup(text)), spans)
 
 
 def _strip_markup(text: str) -> str:
+    """Links to their text, escapes resolved; emphasis replaced by style marks."""
     text = re.sub(r"!\[([^\]]*)\]\([^)]*\)", r"\1", text)  # images -> alt text
     text = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", text)  # links -> text
-    text = re.sub(r"(\*\*|__)(?=\S)(.+?)(?<=\S)\1", r"\2", text)
-    text = re.sub(r"(?<![\w*])\*(?=\S)([^*]+?)(?<=\S)\*(?![\w*])", r"\1", text)
-    text = re.sub(r"(?<!\w)_(?=\S)([^_]+?)(?<=\S)_(?!\w)", r"\1", text)
+    text = re.sub(r"(\*\*|__)(?=\S)(.+?)(?<=\S)\1", _BOLD_ON + r"\2" + _BOLD_OFF, text)
+    text = re.sub(r"(?<![\w*])\*(?=\S)([^*]+?)(?<=\S)\*(?![\w*])", _EM_ON + r"\1" + _EM_OFF, text)
+    text = re.sub(r"(?<!\w)_(?=\S)([^_]+?)(?<=\S)_(?!\w)", _EM_ON + r"\1" + _EM_OFF, text)
     text = re.sub(r"~~(.+?)~~", r"\1", text)
     text = re.sub(r"\\([\\`*_{}\[\]()#+\-.!$>|~])", r"\1", text)  # backslash escapes
     return text
+
+
+def _styled(text: str, spans) -> list[Inline]:
+    """Text with style marks -> styled :class:`Text` items."""
+    out: list[Inline] = []
+    bold = em = 0
+    for piece in re.split("(%s)" % _STYLE_MARKS.pattern, text):
+        if piece == _BOLD_ON:
+            bold += 1
+        elif piece == _BOLD_OFF:
+            bold = max(0, bold - 1)
+        elif piece == _EM_ON:
+            em += 1
+        elif piece == _EM_OFF:
+            em = max(0, em - 1)
+        elif piece:
+            style = ("b" if bold else "") + ("i" if em else "")
+            out.append(Text(_restore_code(piece, spans), style))
+    return out
 
 
 def parse_inline(text: str) -> list[Inline]:
@@ -94,14 +121,22 @@ def parse_inline(text: str) -> list[Inline]:
     pos = 0
     for match in _INLINE_MATH.finditer(text):
         if match.start() > pos:
-            out.append(Text(_restore_code(_strip_markup(text[pos : match.start()]), spans)))
+            out.extend(_styled(_strip_markup(text[pos : match.start()]), spans))
         latex = next(g for g in match.groups() if g is not None).strip()
         if latex:
             out.append(Math(_restore_code(latex, spans, raw=True)))
         pos = match.end()
     if pos < len(text):
-        out.append(Text(_restore_code(_strip_markup(text[pos:]), spans)))
+        out.extend(_styled(_strip_markup(text[pos:]), spans))
     return merge_text(out)
+
+
+def _display_blocks(body: str, numbering: Numbering) -> list[Block]:
+    """Display math, also when it is one ``align``/``equation``... environment."""
+    m = re.fullmatch(r"\s*\\begin\{([A-Za-z]+\*?)\}(.*)\\end\{\1\}\s*", body, re.DOTALL)
+    if m and m.group(1).rstrip("*") in DISPLAY_ENVS:
+        return parse_display(m.group(2), m.group(1), numbering)
+    return parse_display(body, None, numbering)
 
 
 def parse_markdown(source: str) -> Document:
@@ -110,6 +145,7 @@ def parse_markdown(source: str) -> Document:
     paragraph: list[str] = []
     current_list: ListBlock | None = None
     item_text: list[str] | None = None  # lines of the list item being read
+    numbering = Numbering()
 
     def flush_paragraph() -> None:
         if paragraph:
@@ -177,8 +213,7 @@ def parse_markdown(source: str) -> Document:
                     body.append(lines[i])
                     i += 1
             end_all()
-            for formula in split_display("\n".join(body)):
-                blocks.append(DisplayMath(formula))
+            blocks.extend(_display_blocks("\n".join(body), numbering))
             if trailing:
                 paragraph.append(trailing)
             i += 1
@@ -196,6 +231,16 @@ def parse_markdown(source: str) -> Document:
                 else:
                     flush_item()
             i += 1
+            continue
+
+        if "|" in stripped and i + 1 < n and is_pipe_separator(lines[i + 1]) and "|" in lines[i + 1]:
+            end_all()
+            table_lines = [line, lines[i + 1]]
+            i += 2
+            while i < n and "|" in lines[i] and lines[i].strip():
+                table_lines.append(lines[i])
+                i += 1
+            blocks.append(parse_pipe_table(table_lines, parse_inline))
             continue
 
         heading = _HEADING.match(stripped)
