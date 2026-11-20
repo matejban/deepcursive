@@ -3,6 +3,7 @@ data/
 
 # Python
 .venv/
+.venv-eval/
 __pycache__/
 *.pyc
 *.egg-info/
