@@ -27,4 +27,4 @@ def test_ink_vocabulary_breakdown():
 def test_preset_parameter_counts():
     codec = InkCodec()
     counts = {name: InkTransformer(preset(name, codec.vocab_size, 300), codec).num_parameters() for name in ("s", "m")}
-    assert counts == {"s": 9_468_672, "m": 27_198_720}
+    assert counts == {"s": 9_595_961, "m": 27_438_137}

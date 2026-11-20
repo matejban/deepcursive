@@ -5,6 +5,11 @@ reached so far (computed exactly from the tokens, see ``InkCodec``). Tokens
 are relative moves, so this is what lets the model place a superscript, come
 back to the baseline or close a fraction bar without integrating hundreds of
 small steps itself.
+
+Decoder self-attention uses rotary position embeddings (RoPE), so there is no
+learned table of ink positions and generation may run past the longest
+sequence seen in training. The encoder keeps learned positions (LaTeX is
+short and every position is well trained).
 """
 
 from __future__ import annotations
@@ -31,8 +36,10 @@ class ModelConfig:
     ff_mult: int = 4
     dropout: float = 0.1
     max_latex_len: int = 256
-    max_ink_len: int = 1100
-    pos_octaves: int = 10
+    max_ink_len: int = 1100  # nominal only: decoder positions use RoPE, nothing is sized by this
+    pos_octaves: int = 9  # pen Fourier wavelengths 0.5 * 2**k units: 0.5 .. 128
+    pos_min_wavelength: float = 0.5
+    rope_base: float = 10000.0
     n_sources: int = 2
 
     def to_dict(self) -> dict:
@@ -60,10 +67,27 @@ def preset(name: str, ink_vocab: int, latex_vocab: int, **overrides) -> ModelCon
     )
 
 
+def rope_tables(positions: torch.Tensor, head_dim: int, base: float) -> tuple[torch.Tensor, torch.Tensor]:
+    """``(cos, sin)`` of shape (T, head_dim) for absolute ``positions`` (T,)."""
+    inv_freq = 1.0 / (base ** (torch.arange(0, head_dim, 2, device=positions.device, dtype=torch.float32) / head_dim))
+    angles = positions.to(torch.float32)[:, None] * inv_freq[None, :]  # (T, head_dim / 2)
+    angles = torch.cat([angles, angles], dim=-1)
+    return angles.cos(), angles.sin()
+
+
+def apply_rope(x: torch.Tensor, rope: tuple[torch.Tensor, torch.Tensor]) -> torch.Tensor:
+    """Rotate (B, H, T, head_dim) by the tables of ``rope_tables`` ("rotate half" form)."""
+    cos, sin = rope
+    half = x.shape[-1] // 2
+    rotated = torch.cat([-x[..., half:], x[..., :half]], dim=-1)
+    return (x * cos + rotated * sin).to(x.dtype)
+
+
 class Attention(nn.Module):
     def __init__(self, d_model: int, n_heads: int, dropout: float):
         super().__init__()
         self.n_heads = n_heads
+        self.head_dim = d_model // n_heads
         self.q = nn.Linear(d_model, d_model)
         self.kv = nn.Linear(d_model, 2 * d_model)
         self.out = nn.Linear(d_model, d_model)
@@ -73,9 +97,12 @@ class Attention(nn.Module):
         b, t, d = x.shape
         return x.view(b, t, self.n_heads, d // self.n_heads).transpose(1, 2)
 
-    def keys_values(self, memory: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    def keys_values(self, memory: torch.Tensor, rope=None) -> tuple[torch.Tensor, torch.Tensor]:
         k, v = self.kv(memory).chunk(2, dim=-1)
-        return self._split(k), self._split(v)
+        k = self._split(k)
+        if rope is not None:
+            k = apply_rope(k, rope)
+        return k, self._split(v)
 
     def forward(
         self,
@@ -84,9 +111,13 @@ class Attention(nn.Module):
         v: torch.Tensor,
         mask: torch.Tensor | None = None,
         causal: bool = False,
+        rope=None,
     ) -> torch.Tensor:
-        """``mask``: bool, True = may attend, broadcastable to (B, H, Tq, Tk)."""
+        """``mask``: bool, True = may attend, broadcastable to (B, H, Tq, Tk).
+        ``rope``: tables for the query positions (keys come already rotated)."""
         q = self._split(self.q(x))
+        if rope is not None:
+            q = apply_rope(q, rope)
         y = F.scaled_dot_product_attention(
             q,
             k,
@@ -127,6 +158,7 @@ class EncoderLayer(nn.Module):
 class DecoderLayer(nn.Module):
     def __init__(self, c: ModelConfig):
         super().__init__()
+        self.rope_base = c.rope_base
         self.norm1 = nn.LayerNorm(c.d_model)
         self.self_attn = Attention(c.d_model, c.n_heads, c.dropout)
         self.norm2 = nn.LayerNorm(c.d_model)
@@ -135,22 +167,62 @@ class DecoderLayer(nn.Module):
         self.ff = FeedForward(c.d_model, c.ff_mult, c.dropout)
         self.drop = nn.Dropout(c.dropout)
 
+    def _rope(self, first: int, length: int, device) -> tuple[torch.Tensor, torch.Tensor]:
+        positions = torch.arange(first, first + length, device=device)
+        return rope_tables(positions, self.self_attn.head_dim, self.rope_base)
+
     def forward(self, x, cross_kv, cross_mask, self_mask=None):
         h = self.norm1(x)
-        x = x + self.drop(self.self_attn(h, *self.self_attn.keys_values(h), mask=self_mask, causal=True))
+        rope = self._rope(0, x.shape[1], x.device)
+        k, v = self.self_attn.keys_values(h, rope)
+        x = x + self.drop(self.self_attn(h, k, v, mask=self_mask, causal=True, rope=rope))
         x = x + self.drop(self.cross_attn(self.norm2(x), *cross_kv, mask=cross_mask))
         return x + self.ff(self.norm3(x))
 
     def step(self, x, cache, cross_kv, cross_mask):
-        """One new position; ``cache`` holds this layer's self-attention K/V."""
+        """One new position; ``cache`` holds this layer's self-attention K/V
+        (keys already rotated). The new position's absolute index is the
+        cache length, so RoPE matches teacher forcing exactly."""
         h = self.norm1(x)
-        k, v = self.self_attn.keys_values(h)
+        position = 0 if cache is None else cache[0].shape[2]
+        rope = self._rope(position, 1, x.device)
+        k, v = self.self_attn.keys_values(h, rope)
         if cache is not None:
             k = torch.cat([cache[0], k], dim=2)
             v = torch.cat([cache[1], v], dim=2)
-        x = x + self.self_attn(h, k, v)
+        x = x + self.self_attn(h, k, v, rope=rope)
         x = x + self.cross_attn(self.norm2(x), *cross_kv, mask=cross_mask)
         return x + self.ff(self.norm3(x)), (k, v)
+
+
+def neighbor_table(codec: InkCodec) -> np.ndarray:
+    """``(vocab, 2)`` ids of the two neighbouring bins of each token.
+
+    Steps: the adjacent directions of the same step length (circular).
+    Jumps: the adjacent bins of the same axis; at the ends of the grid the
+    missing neighbour is the token itself. Special tokens point to themselves.
+    """
+    table = np.repeat(np.arange(codec.vocab_size)[:, None], 2, axis=1)
+    for li in range(len(codec.levels)):
+        lo = codec.step_offset + li * codec.n_dirs
+        d = np.arange(codec.n_dirs)
+        table[lo + d, 0] = lo + (d - 1) % codec.n_dirs
+        table[lo + d, 1] = lo + (d + 1) % codec.n_dirs
+    for lo in (codec.jx_offset, codec.jy_offset):
+        j = np.arange(codec.n_jump)
+        table[lo + j, 0] = lo + np.maximum(j - 1, 0)
+        table[lo + j, 1] = lo + np.minimum(j + 1, codec.n_jump - 1)
+    return table
+
+
+def smoothed_nll(logits: torch.Tensor, targets: torch.Tensor, neighbors: torch.Tensor, eps: float) -> torch.Tensor:
+    """Per-position loss against a target that puts ``1 - eps`` on the true
+    token and ``eps / 2`` on each neighbouring bin (``neighbor_table``).
+    Special tokens (their neighbours are themselves) keep the whole mass, as
+    does the missing side at the end of a jump grid. Shape of ``targets``."""
+    logp = F.log_softmax(logits, dim=-1)
+    ids = torch.cat([targets[..., None], neighbors[targets]], dim=-1)  # (..., 3)
+    return -(logp.gather(-1, ids) * torch.tensor([1 - eps, eps / 2, eps / 2], device=logits.device)).sum(-1)
 
 
 class InkTransformer(nn.Module):
@@ -161,8 +233,9 @@ class InkTransformer(nn.Module):
             raise ValueError("codec and config disagree on the ink vocabulary size")
         self.register_buffer("delta_table", torch.from_numpy(codec.delta_table()), persistent=False)
         self.register_buffer("token_kinds", torch.from_numpy(codec.token_kinds()), persistent=False)
-        freqs = 2 * math.pi / (0.2 * 2.0 ** np.arange(c.pos_octaves))  # wavelengths 0.2u .. ~100u
+        freqs = 2 * math.pi / (c.pos_min_wavelength * 2.0 ** np.arange(c.pos_octaves))  # 0.5u .. 128u
         self.register_buffer("pos_freqs", torch.tensor(freqs, dtype=torch.float32), persistent=False)
+        self.register_buffer("neighbors", torch.from_numpy(neighbor_table(codec)), persistent=False)
 
         self.latex_emb = nn.Embedding(c.latex_vocab, c.d_model, padding_idx=0)
         self.latex_pos = nn.Embedding(c.max_latex_len, c.d_model)
@@ -171,14 +244,18 @@ class InkTransformer(nn.Module):
         self.enc_norm = nn.LayerNorm(c.d_model)
 
         self.ink_emb = nn.Embedding(c.ink_vocab, c.d_model, padding_idx=PAD)
-        self.ink_pos = nn.Embedding(c.max_ink_len, c.d_model)
-        self.pen_proj = nn.Linear(4 * c.pos_octaves + 2, c.d_model)
+        self.ink_source_emb = nn.Embedding(c.n_sources, c.d_model)
+        self.pen_proj = nn.Sequential(
+            nn.Linear(4 * c.pos_octaves + 2, c.d_model), nn.GELU(), nn.Linear(c.d_model, c.d_model)
+        )
         self.decoder = nn.ModuleList(DecoderLayer(c) for _ in range(c.dec_layers))
         self.dec_norm = nn.LayerNorm(c.d_model)
-        self.head = nn.Linear(c.d_model, c.ink_vocab, bias=False)
-        self.head.weight = self.ink_emb.weight  # tied
+        self.head = nn.Linear(c.d_model, c.ink_vocab)  # untied from ink_emb, with bias
         self.drop = nn.Dropout(c.dropout)
         self.apply(self._init)
+        with torch.no_grad():  # _init overwrote the padding rows
+            self.latex_emb.weight[0].zero_()
+            self.ink_emb.weight[PAD].zero_()
 
     @staticmethod
     def _init(module: nn.Module) -> None:
@@ -209,28 +286,61 @@ class InkTransformer(nn.Module):
         feats = torch.cat([angles.sin(), angles.cos()], dim=-1).flatten(-2)
         return torch.cat([feats, pen * 0.05], dim=-1)
 
-    def _embed_ink(self, tokens: torch.Tensor, pen: torch.Tensor, first_index: int = 0) -> torch.Tensor:
-        positions = torch.arange(first_index, first_index + tokens.shape[1], device=tokens.device)
-        scale = math.sqrt(self.config.d_model)
-        x = self.ink_emb(tokens) * scale + self.ink_pos(positions) + self.pen_proj(self.pen_features(pen))
+    def _embed_ink(self, tokens: torch.Tensor, pen: torch.Tensor, source: torch.Tensor) -> torch.Tensor:
+        """Decoder input: token + pen position + source (no sqrt(d) scaling;
+        positions enter through RoPE in self-attention)."""
+        x = self.ink_emb(tokens) + self.pen_proj(self.pen_features(pen)) + self.ink_source_emb(source)[:, None, :]
         return self.drop(x)
 
     # ---- training ------------------------------------------------------------
-    def forward(self, latex: torch.Tensor, source: torch.Tensor, ink: torch.Tensor) -> torch.Tensor:
+    def forward(
+        self, latex: torch.Tensor, source: torch.Tensor, ink: torch.Tensor, inputs: torch.Tensor | None = None
+    ) -> torch.Tensor:
         """Teacher forcing. ``ink`` is (B, T) with BOS..EOS; returns logits for
-        positions 1..T-1 given 0..T-2, shape (B, T-1, vocab)."""
+        positions 1..T-1 given 0..T-2, shape (B, T-1, vocab). ``inputs``
+        replaces ``ink[:, :-1]`` as decoder input (input noise); the pen
+        position is computed from whatever goes in."""
         memory, cross_mask = self.encode(latex, source)
-        inputs = ink[:, :-1]
+        if inputs is None:
+            inputs = ink[:, :-1]
         pen = self.delta_table[inputs].cumsum(dim=1)
-        x = self._embed_ink(inputs, pen)
+        x = self._embed_ink(inputs, pen, source)
         cross_kvs = [layer.cross_attn.keys_values(memory) for layer in self.decoder]
         for layer, cross_kv in zip(self.decoder, cross_kvs):
             x = layer(x, cross_kv, cross_mask)
         return self.head(self.dec_norm(x))
 
-    def loss(self, latex: torch.Tensor, source: torch.Tensor, ink: torch.Tensor) -> torch.Tensor:
-        logits = self(latex, source, ink)
-        return F.cross_entropy(logits.reshape(-1, logits.shape[-1]).float(), ink[:, 1:].reshape(-1), ignore_index=PAD)
+    def noisy_inputs(self, inputs: torch.Tensor, p: float) -> torch.Tensor:
+        """Replace each step token, with probability ``p``, by the same step
+        length in an adjacent direction (either side). Other tokens stay.
+        Draws from the global torch RNG only when ``p > 0``."""
+        if p <= 0:
+            return inputs
+        is_step = self.token_kinds[inputs] == 1
+        flip = (torch.rand(inputs.shape, device=inputs.device) < p) & is_step
+        side = (torch.rand(inputs.shape, device=inputs.device) < 0.5).long()
+        neighbor = self.neighbors[inputs].gather(-1, side[..., None])[..., 0]
+        return torch.where(flip, neighbor, inputs)
+
+    def loss(
+        self,
+        latex: torch.Tensor,
+        source: torch.Tensor,
+        ink: torch.Tensor,
+        smoothing: float = 0.0,
+        input_noise: float = 0.0,
+    ) -> torch.Tensor:
+        """Mean loss over real target tokens. ``smoothing`` = neighbour label
+        smoothing (see ``smoothed_nll``); ``input_noise`` = ``noisy_inputs``
+        probability. Both default to plain teacher-forced cross-entropy."""
+        targets = ink[:, 1:]
+        inputs = self.noisy_inputs(ink[:, :-1], input_noise)
+        logits = self(latex, source, ink, inputs=inputs)
+        if smoothing <= 0:
+            return F.cross_entropy(logits.reshape(-1, logits.shape[-1]).float(), targets.reshape(-1), ignore_index=PAD)
+        nll = smoothed_nll(logits.float(), targets, self.neighbors, smoothing)
+        real = targets != PAD
+        return nll[real].mean()
 
     # ---- sampling ------------------------------------------------------------
     def _grammar_mask(self, previous: torch.Tensor) -> torch.Tensor:
@@ -269,7 +379,6 @@ class InkTransformer(nn.Module):
         batch = latex.shape[0]
         if source is None:
             source = torch.zeros(batch, dtype=torch.long, device=device)
-        max_len = min(max_len, self.config.max_ink_len)
         memory, cross_mask = self.encode(latex, source)
         cross_kvs = [layer.cross_attn.keys_values(memory) for layer in self.decoder]
         caches: list = [None] * len(self.decoder)
@@ -277,10 +386,10 @@ class InkTransformer(nn.Module):
         tokens = torch.full((batch, 1), BOS, dtype=torch.long, device=device)
         pen = torch.zeros(batch, 2, device=device)
         done = torch.zeros(batch, dtype=torch.bool, device=device)
-        for index in range(max_len - 1):
+        for _ in range(max_len - 1):
             current = tokens[:, -1]
             pen = pen + self.delta_table[current]
-            x = self._embed_ink(current[:, None], pen[:, None, :], first_index=index)
+            x = self._embed_ink(current[:, None], pen[:, None, :], source)
             for i, layer in enumerate(self.decoder):
                 x, caches[i] = layer.step(x, caches[i], cross_kvs[i], cross_mask)
             logits = self.head(self.dec_norm(x))[:, 0].float()
