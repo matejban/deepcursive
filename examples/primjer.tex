@@ -1,0 +1,50 @@
+\documentclass{article}
+\usepackage[utf8]{inputenc}
+\usepackage[croatian]{babel}
+\usepackage{amsmath}
+\title{Teorija informacije}
+
+\begin{document}
+\maketitle
+
+\section{Entropija}
+
+Entropija mjeri prosje\v{c}nu nesigurnost slu\v{c}ajne varijable $X$
+s razdiobom $p(x)$: % komentar se ne ispisuje
+\begin{equation}
+  H(X) = -\sum_{x} p(x) \log_2 p(x)
+\end{equation}
+Vrijedi $0 \le H(X) \le \log_2 |\mathcal{X}|$, a jednakost na desnoj
+strani posti\v{z}e se samo za \emph{jednoliku} razdiobu.
+
+\section{Uzajamna informacija}
+
+Koliko nam $Y$ govori o $X$:
+\begin{align*}
+  I(X;Y) &= H(X) - H(X|Y) \\
+         &= \sum_{x,y} p(x,y) \log_2 \frac{p(x,y)}{p(x)p(y)}
+\end{align*}
+
+\begin{itemize}
+  \item uvijek je $I(X;Y) \ge 0$
+  \item simetri\v{c}na je: \(I(X;Y) = I(Y;X)\)
+  \item jednaka je nuli kad su $X$ i $Y$ nezavisne
+\end{itemize}
+
+\section{Kapacitet kanala}
+
+\begin{enumerate}
+  \item Kapacitet je najve\'ca uzajamna informacija: $C = \max_{p(x)} I(X;Y)$.
+  \item Za AWGN kanal \v{s}irine pojasa $B$ vrijedi Shannonova formula:
+\end{enumerate}
+\[
+  C = B \log_2 \left(1 + \frac{S}{N}\right)
+\]
+Standardna devijacija \v{s}uma je $\sigma = \sqrt{N_0 B}$, pa je omjer
+signal/\v{s}um $\frac{S}{N} = \frac{S}{N_0 B}$.
+
+\subsection{Dijakritici}
+
+Čačkalica, ćuk, šuma, žaba, \dj ak: č ć š ž đ Č Ć Š Ž Đ.
+
+\end{document}
