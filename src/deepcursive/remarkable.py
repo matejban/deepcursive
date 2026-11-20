@@ -694,12 +694,6 @@ def mat_mul(m1: Matrix, m2: Matrix) -> Matrix:
     )
 
 
-def apply(m: Matrix, pts: np.ndarray) -> np.ndarray:
-    a, b, c, d, e, f = m
-    x, y = pts[:, 0], pts[:, 1]
-    return np.stack([a * x + c * y + e, b * x + d * y + f], axis=1)
-
-
 def _flatten_cubic(p0, p1, p2, p3, tol: float, out: list) -> None:
     """Append points of a cubic Bezier (excluding ``p0``) to ``out``."""
     stack = [(p0, p1, p2, p3, 0)]
@@ -841,16 +835,16 @@ class _GState:
 
 
 _PAINT = {
-    b"S": (True, False, False),
-    b"s": (True, False, True),
-    b"f": (False, True, True),
-    b"F": (False, True, True),
-    b"f*": (False, True, True),
-    b"B": (True, True, True),
-    b"B*": (True, True, True),
-    b"b": (True, True, True),
-    b"b*": (True, True, True),
-    b"n": (False, False, False),
+    b"S": (True, False),
+    b"s": (True, False),
+    b"f": (False, True),
+    b"F": (False, True),
+    b"f*": (False, True),
+    b"B": (True, True),
+    b"B*": (True, True),
+    b"b": (True, True),
+    b"b*": (True, True),
+    b"n": (False, False),
 }
 # Operators whose operands are irrelevant here (text, shading, marked content...).
 _COLOR_STROKE = {b"G": 1, b"RG": 3, b"K": 4}
@@ -951,7 +945,7 @@ class _Interpreter:
                         cur_pt = start_pt = corners[0]
                         current = None
                 elif op in _PAINT:
-                    do_stroke, do_fill, close = _PAINT[op]
+                    do_stroke, do_fill = _PAINT[op]
                     if op in (b"s", b"b", b"b*"):
                         for sp in subpaths:
                             sp[0] = True

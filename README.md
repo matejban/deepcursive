@@ -41,11 +41,14 @@ that contains `mathwriting-2024/`). Without installing the package:
 `PYTHONPATH=src python -m deepcursive.cli render INPUT -o OUT.pdf`.
 
 ```
-render INPUT -o OUT.pdf [--engine mathtext|model] [--seed N] [--grid] [--verbose] [--strict]
-deepcursive render INPUT -o OUT.pdf ...
+render INPUT -o OUT.pdf|OUT.rmdoc [--rmdoc OUT.rmdoc] [--engine mathtext|model] [--style NAME] [--seed N] [--grid] [--verbose] [--strict]
+deepcursive render INPUT -o OUT.pdf|OUT.rmdoc ...
 ```
 
 - `INPUT` is `.md` or `.tex` (chosen by extension).
+- `-o OUT.rmdoc` writes an editable reMarkable v6 notebook archive directly;
+  `--rmdoc OUT.rmdoc` writes one alongside the PDF. Both require the optional
+  `remarkable` extra (`pip install -e ".[remarkable]"`).
 - `--engine model` uses a neural formula engine when it is installed and
   falls back to `mathtext` (with a warning) when it is not; formulas the model
   refuses are done by mathtext.

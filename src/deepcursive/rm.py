@@ -28,8 +28,6 @@ from .pdf import PAGE_HEIGHT, PAGE_WIDTH, STROKE_WIDTH, Page
 #: reMarkable 2 screen dimensions in pixels (v6 canvas: x in [-702, +702], y in [0, 1872]).
 RM_WIDTH = 1404
 RM_HEIGHT = 1872
-#: Nominal reMarkable 2 DPI (used by rmc; PDF export 445x594 pt corresponds to ~227.1 dpi).
-RM_DPI = 226
 
 #: Default single layer name written into every exported page.
 DEFAULT_LAYER_NAME = "DeepCursive"
