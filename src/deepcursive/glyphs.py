@@ -331,6 +331,10 @@ _GREEK_NAMES = frozenset(
 _LETTER_LIKE = frozenset(
     "aleph hbar partial nabla forall exists emptyset infty ell".split()
 )
+#: Symbols that a bare straight stroke makes ambiguous ("l" reads as "1" or
+#: "|"): the pool prefers variants with a hook or loop, i.e. with at least this
+#: ink width relative to the height, when the bank has some.
+_MIN_ASPECT: dict[str, float] = {"l": 0.25}
 
 
 def placement_mode(label: str, box_w: float, box_h: float) -> str:
@@ -486,7 +490,11 @@ class GlyphWriter:
             rng = np.random.default_rng([self.style_seed, zlib.crc32(label.encode("utf-8"))])
             noise = rng.uniform(0.0, 0.12, size=n)
             score = density + noise
+            min_aspect = _MIN_ASPECT.get(label, 0.0)
+            if not any(v.aspect >= min_aspect for v in variants):
+                min_aspect = 0.0
             for i, v in enumerate(variants):
+                score[i] += 1.0 * (v.aspect < min_aspect)
                 score[i] += 0.8 * min(abs(v.slant - self.target_slant), 0.6)
                 score[i] += 0.25 * (len(v.strokes) != mode)
                 score[i] += 0.3 * (v.source_size < 24.0)  # tiny inks are coarse

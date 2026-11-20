@@ -91,3 +91,17 @@ def test_variant_pool_is_fixed_by_style_seed():
         assert pool(seed) == pool(seed)  # same seed, same hand
         assert len(pool(seed)) == 3
     assert len({pool(seed) for seed in range(12)}) > 1  # the seed does choose the variants
+
+
+def test_l_pool_prefers_variants_with_a_hook():
+    from deepcursive.ink import Ink
+    from deepcursive.symbols import SymbolBank
+
+    bar = lambda lean: Ink(strokes=[np.array([[lean, -100.0], [0.0, 0.0]], np.float32)])
+    hook = lambda w: Ink(strokes=[np.array([[0.0, -100.0], [0.0, -10.0], [w * 0.5, 0.0], [w, -5.0]], np.float32)])
+    inks = [bar(0.0), bar(2.0), bar(-2.0), bar(1.0), bar(3.0), hook(30.0), hook(35.0), hook(40.0)]
+    bank = SymbolBank.from_inks({"l": inks, "1": inks[:5]}, name="hooks")
+    for seed in range(4):
+        writer = GlyphWriter(bank, style_seed=seed, pool_size=2)
+        assert all(s.aspect >= 0.25 for s in writer.pool("l"))
+        assert all(s.aspect < 0.25 for s in writer.pool("1"))  # other labels: unchanged
