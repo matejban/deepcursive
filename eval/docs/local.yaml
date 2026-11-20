@@ -1,0 +1,8 @@
+# Local reference documents under $DEEPCURSIVE_DATA.
+# Personal documents never enter the repository; when absent they are skipped
+# with a message unless --require-all is passed to scripts/eval.py.
+
+documents:
+  - path: dokumenti/mmi-dz1.tex
+    name: mmi-dz1
+    description: Local LaTeX homework with tables and formulas

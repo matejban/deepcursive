@@ -1,0 +1,64 @@
+# Thresholds for whole-document evaluation (scripts/eval.py).
+# Specification: odluke/2026-11-20-eval-dokumenta.md (Phase 1).
+#
+# Hard thresholds determine the exit code (must pass for every seed).
+# Soft thresholds are reported in report.md / report.json and do not fail exit code.
+
+version: 1
+seeds:
+  - 0
+  - 1
+
+hard:
+  # Group 1: Content (--strict issue kinds + table cell preservation)
+  content.lost:
+    max: 0
+  content.unknown:
+    max: 0
+  content.raw:
+    max: 0
+  content.scaled:
+    max: 0
+  content.table_cells_diff:
+    max: 0
+
+  # Group 4: Layout geometry
+  layout.out_of_margin:
+    max: 0
+    tolerance_pt: 0.0
+  layout.block_overlaps:
+    max: 0
+    min_overlap_pt: 1.0
+
+  # Group 6: Reproducibility
+  reproducibility.byte_identical:
+    equals: true
+
+soft:
+  # Group 4: Grid alignment of line baselines
+  layout.baseline_within_limit_share:
+    min: 0.99
+    max_deviation_ratio: 0.15
+
+  # Group 5: Appearance distance from reference (active when --reference-stats is given)
+  appearance.max_distance_ranges:
+    max: 2.0
+
+  # Group 6: Speed
+  speed.seconds_per_page:
+    max: 2.0
+
+# Phase 2 / 3 placeholders (reported as "nije mjereno", excluded from exit code).
+unmeasured_groups:
+  formula_readability:
+    group: 2
+    name: Čitljivost formula
+    status: not_measured
+    note: Čeka suca formula (TexTeller) iz faze 2.
+    target_cer: 0.143
+    max_regression: 0.02
+  text_readability:
+    group: 3
+    name: Čitljivost teksta
+    status: not_measured
+    note: Prepoznavač hrvatskog rukopisnog teksta još nije odabran (faza 3).
