@@ -218,6 +218,20 @@ def test_long_equation_without_sums_breaks_at_the_relation():
     assert all(measure(ln.latex) + ln.indent <= 0.6 * total + 1e-6 for ln in lines)
 
 
+def test_long_equation_with_sum_rhs_breaks_at_relation_when_first_term_exceeds_limit():
+    from deepcursive.displaymath import break_formula, measure
+
+    lhs = r"\frac{" + "+".join(f"a_{k}" for k in range(1, 10)) + "}{c}"
+    rhs1 = r"\frac{" + "+".join(f"b_{k}" for k in range(1, 10)) + "}{d}"
+    latex = f"{lhs} = {rhs1} + 1"
+    limit = 25.63
+    lines = break_formula(latex, limit)
+    assert len(lines) == 2
+    assert lines[0].latex == lhs
+    assert lines[1].latex.startswith("=")
+    assert all(measure(ln.latex) + ln.indent <= limit + 1e-6 for ln in lines)
+
+
 # -- 5. references in math, longtable captions, list labels, pipe tables -----------
 
 

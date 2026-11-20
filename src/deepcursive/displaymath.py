@@ -528,13 +528,14 @@ def break_formula(latex: str, limit: float, width=measure) -> list[FormulaLine] 
         pieces = _cut(latex, rel)
         lhs_w = width(pieces[0]) if len(pieces) > 1 else None
         # The first line keeps the left side and the first relation when they
-        # fit together or the right side can be broken at its own + and -;
-        # otherwise the relation starts the next line.
+        # fit together or the left side and the first term of the right side
+        # fit before its own + and -; otherwise the relation starts the next line.
         first, rest = pieces[0], pieces[1:]
         if rest:
             w = width(first + " " + rest[0])
-            sum_rhs = any(b.kind == "binary" for b in top_level_breaks(rest[0]))
-            if (w is not None and w <= limit) or sum_rhs:
+            bins = [b for b in top_level_breaks(rest[0]) if b.kind == "binary"]
+            head_w = width(first + " " + rest[0][: bins[0].start].strip()) if bins else None
+            if (w is not None and w <= limit) or (head_w is not None and head_w <= limit):
                 first, rest = first + " " + rest[0], rest[1:]
         lines = _pack([first] + rest, limit, width)
         align = lhs_w if lhs_w is not None and lhs_w <= 0.45 * limit else CONTINUATION_INDENT
