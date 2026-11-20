@@ -20,9 +20,10 @@ filled template that does not belong to the JSON it is given.
 The list of symbols is what the renderer asks the symbol bank for (see
 :func:`deepcursive.glyphs.exact_labels`): letters, digits, punctuation,
 Croatian letters, Greek, operators, relations, delimiters and big operators.
-Rows are ordered by importance: how often a symbol occurs in the labels of
-MathWriting's ``valid`` split (``scripts/symbol_frequencies.py``) and in
-ordinary Croatian text.
+Rows are ordered by importance: a fixed priority order for punctuation and
+mathematical symbols (from how often they occur in MathWriting labels, see
+``scripts/symbol_frequencies.py``; no counts are shipped) and letter
+frequencies of ordinary Croatian text.
 """
 
 from __future__ import annotations
@@ -110,35 +111,6 @@ class TemplateError(ValueError):
 # Symbols
 # ==========================================================================
 
-#: Occurrences of each symbol in the normalized labels of MathWriting's
-#: ``valid`` split (15,674 formulas), from ``scripts/symbol_frequencies.py``.
-MATHWRITING_VALID_COUNTS: dict[str, int] = {
-    "x": 8607, ")": 7629, "(": 7623, "=": 7247, "1": 6636, "i": 6591, "t": 5845, "2": 5695,
-    "a": 5472, "r": 5061, "m": 4925, "-": 4109, "0": 3735, "d": 3549, "n": 3496, ",": 2432,
-    "+": 2075, "|": 1645, "k": 1626, "f": 1558, r"\int": 1454, "3": 1397, "y": 1312,
-    "p": 1259, "A": 1163, "s": 1161, "]": 1161, "[": 1159, r"\partial": 1146, "c": 1106,
-    "e": 1029, ".": 1013, "/": 937, "4": 925, "X": 894, "b": 888, "j": 877, "P": 856,
-    "v": 820, "C": 814, "S": 810, "g": 790, "u": 787, "R": 772, "z": 760, "T": 759,
-    "l": 753, r"\prime": 741, "E": 720, "N": 700, "F": 675, "B": 651, "L": 625, "V": 617,
-    "5": 580, "o": 550, r"\mu": 549, "q": 543, "I": 542, r"\cdot": 539, "M": 518,
-    r"\alpha": 511, r"\pi": 499, "H": 483, "D": 481, r"\}": 453, r"\{": 447, "6": 443,
-    "h": 437, r"\in": 434, "G": 417, r"\sum": 400, r"\lambda": 381, "K": 374, "*": 365,
-    r"\prod": 364, "<": 354, "w": 353, r"\theta": 341, "Q": 330, r"\sigma": 327, ":": 326,
-    r"\infty": 325, "U": 324, r"\omega": 321, "Y": 316, r"\rho": 311, "Z": 294,
-    r"\rangle": 293, r"\beta": 288, "7": 275, r"\rightarrow": 274, r"\gamma": 269,
-    r"\epsilon": 264, "O": 261, r"\phi": 259, r"\le": 254, r"\notin": 237,
-    r"\varphi": 234, "W": 226, r"\delta": 216, r"\psi": 213, "8": 211, r"\nu": 208,
-    ">": 202, r"\langle": 192, r"\Delta": 190, "J": 184, r"\times": 176, r"\Omega": 169,
-    "!": 162, r"\tau": 159, "9": 156, r"\pm": 136, r"\chi": 116, r"\approx": 115,
-    r"\eta": 110, ";": 100, r"\nabla": 95, r"\xi": 92, r"\Phi": 89, r"\ge": 85,
-    r"\Psi": 78, r"\Sigma": 77, r"\sim": 76, r"\zeta": 64, r"\circ": 62, r"\Gamma": 62,
-    r"\ne": 55, r"\forall": 54, r"\Lambda": 53, r"\mapsto": 53, r"\otimes": 49,
-    r"\cup": 45, r"\equiv": 40, r"\kappa": 39, r"\Pi": 33, r"\oplus": 33,
-    r"\subset": 32, r"\cap": 31, r"\bigcup": 28, r"\subseteq": 28, r"\wedge": 27,
-    r"\neg": 23, r"\Theta": 23, r"\Rightarrow": 20, r"\emptyset": 19, r"\vee": 14,
-    "?": 13, r"\exists": 8, r"\Leftrightarrow": 3, r"\mathbb": 93,
-}
-
 #: Approximate letter frequencies of ordinary Croatian text (% of letters).
 CROATIAN_LETTER_FREQ: dict[str, float] = {
     "a": 11.5, "i": 9.8, "o": 9.0, "e": 8.4, "n": 6.6, "r": 5.1, "j": 5.0, "s": 5.0,
@@ -156,7 +128,6 @@ class TemplateSymbol:
     char: str  # what the printed label shows
     name: str  # short description that tells look-alikes apart
     group: str
-    mw_count: int = 0
     hr_freq: float = 0.0
     optional: bool = False
     habit: str = ""  # optional rows: a personal way of writing the symbol
@@ -177,14 +148,18 @@ _GREEK_UPPER = [
     ("Delta", "Δ"), ("Omega", "Ω"), ("Phi", "Φ"), ("Psi", "Ψ"), ("Sigma", "Σ"),
     ("Gamma", "Γ"), ("Lambda", "Λ"), ("Pi", "Π"), ("Theta", "Θ"),
 ]
-# (label, char, name) of punctuation, operators, relations...
+# (label, char, name) of punctuation, operators, relations..., most important
+# first: a fixed priority order, from how often each symbol occurs in the
+# labels of MathWriting's ``valid`` split (``scripts/symbol_frequencies.py``
+# counts them and checks this order; the counts are not shipped). Pairs of
+# delimiters stay together.
 _BASIC = [
-    ("(", "(", "left paren"), (")", ")", "right paren"), ("=", "=", "equals"),
+    (")", ")", "right paren"), ("(", "(", "left paren"), ("=", "=", "equals"),
     ("-", "−", "minus / hyphen"), (",", ",", "comma"), ("+", "+", "plus"),
-    ("|", "|", "vertical bar"), ("[", "[", "left bracket"), ("]", "]", "right bracket"),
+    ("|", "|", "vertical bar"), ("]", "]", "right bracket"), ("[", "[", "left bracket"),
     (".", ".", "full stop"), ("/", "/", "slash"), (r"\prime", "′", "prime (f′)"),
-    ("*", "*", "asterisk"), ("<", "<", "less than"), (":", ":", "colon"),
-    (">", ">", "greater than"), (r"\{", "{", "left brace"), (r"\}", "}", "right brace"),
+    (r"\}", "}", "right brace"), (r"\{", "{", "left brace"), ("*", "*", "asterisk"),
+    ("<", "<", "less than"), (":", ":", "colon"), (">", ">", "greater than"),
     ("!", "!", "exclamation"), (";", ";", "semicolon"), ("?", "?", "question mark"),
 ]
 _MATH = [
@@ -198,13 +173,13 @@ _MATH = [
     (r"\approx", "≈", "approximately"), (r"\nabla", "∇", "nabla"),
     (r"\ge", "≥", "greater or equal"), (r"\sim", "∼", "tilde / similar"),
     (r"\circ", "∘", "ring (compose)"), (r"\ne", "≠", "not equal"),
-    (r"\forall", "∀", "for all"), (r"\exists", "∃", "exists"),
-    (r"\mapsto", "↦", "maps to"), (r"\otimes", "⊗", "circled times"),
-    (r"\cup", "∪", "union"), (r"\equiv", "≡", "identical"),
-    (r"\subset", "⊂", "subset"), (r"\cap", "∩", "intersection"),
-    (r"\bigcup", "⋃", "big union"), (r"\subseteq", "⊆", "subset or equal"),
-    (r"\wedge", "∧", "logical and"), (r"\Rightarrow", "⇒", "implies"),
-    (r"\emptyset", "∅", "empty set"),
+    (r"\forall", "∀", "for all"), (r"\mapsto", "↦", "maps to"),
+    (r"\otimes", "⊗", "circled times"), (r"\cup", "∪", "union"),
+    (r"\equiv", "≡", "identical"), (r"\subset", "⊂", "subset"),
+    (r"\cap", "∩", "intersection"), (r"\bigcup", "⋃", "big union"),
+    (r"\subseteq", "⊆", "subset or equal"), (r"\wedge", "∧", "logical and"),
+    (r"\Rightarrow", "⇒", "implies"), (r"\emptyset", "∅", "empty set"),
+    (r"\exists", "∃", "exists"),
     (r"\mathbb{R}", "ℝ", "real numbers"), (r"\mathbb{N}", "ℕ", "natural numbers"),
     (r"\mathbb{Z}", "ℤ", "integers"),
 ]
@@ -219,12 +194,11 @@ _LOOKALIKE_NAMES = {
 
 def template_symbols(*, habits: bool = True) -> list[TemplateSymbol]:
     """Rows of the default template, most important first."""
-    mw = MATHWRITING_VALID_COUNTS
     hr = CROATIAN_LETTER_FREQ
     rows: list[TemplateSymbol] = []
 
     def add(label, char, name, group, **kw):
-        rows.append(TemplateSymbol(label, char, name, group, mw.get(label, 0), hr.get(char, 0.0), **kw))
+        rows.append(TemplateSymbol(label, char, name, group, hr.get(char, 0.0), **kw))
 
     for ch in "abcdefghijklmnopqrstuvwxyz":
         add(ch, ch, _LOOKALIKE_NAMES.get(ch, f"small {ch}"), "lowercase")
@@ -248,8 +222,8 @@ def template_symbols(*, habits: bool = True) -> list[TemplateSymbol]:
     if habits:
         add("0", "Ø", "zero, slashed", "habits", optional=True, habit="slashed-zero")
         add("1", "1", "one, Λ-like flag", "habits", optional=True, habit="flagged-one")
-    # Within a group (except alphabets and digits, which are easier to fill
-    # in their usual order) the most frequent symbols come first.
+    # Alphabets and digits in their usual order (easier to fill in); the
+    # other groups in their priority order.
     ordered: list[TemplateSymbol] = []
     for group in ("lowercase", "croatian-lower", "digits", "punctuation", "greek-lower",
                   "uppercase", "croatian-upper", "math", "greek-upper", "habits"):
@@ -261,8 +235,6 @@ def template_symbols(*, habits: bool = True) -> list[TemplateSymbol]:
             ordered += [r for r in rows if r.group == "greek" and r.char.islower()]
         elif group == "greek-upper":
             ordered += [r for r in rows if r.group == "greek" and r.char.isupper()]
-        elif group in ("punctuation", "math"):
-            ordered += sorted((r for r in rows if r.group == group), key=lambda r: -r.mw_count)
         else:
             ordered += [r for r in rows if r.group == group]
     assert len(ordered) == len(rows)

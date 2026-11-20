@@ -70,8 +70,13 @@ def test_order_by_importance(tpl):
     assert groups[:26] == ["lowercase"] * 26
     assert [s.char for s in tpl.symbols[26:31]] == list("čćšžđ")
     assert groups[-2:] == ["habits", "habits"]
-    punct = [s for s in tpl.symbols if s.group == "punctuation"]
-    assert [s.mw_count for s in punct] == sorted((s.mw_count for s in punct), reverse=True)
+    from deepcursive.template import _BASIC, _MATH
+
+    # Punctuation and math in their fixed priority order (checked against
+    # the dataset by test_priority_order_matches_the_dataset).
+    assert [s.label for s in tpl.symbols if s.group == "punctuation"] == [r[0] for r in _BASIC]
+    assert [s.label for s in tpl.symbols if s.group == "math"] == [r[0] for r in _MATH]
+    assert [s.label for s in tpl.symbols if s.group == "punctuation"][:3] == [")", "(", "="]
     assert all(s.hr_freq > 0 for s in tpl.symbols if s.char in "aeioučšž")
 
 
@@ -169,18 +174,21 @@ def test_json_round_trip_and_version_errors(tmp_path, tpl):
 
 
 @pytest.mark.data
-def test_frequency_table_matches_the_dataset():
+def test_priority_order_matches_the_dataset():
     import importlib.util
     from pathlib import Path
-
-    from deepcursive.template import MATHWRITING_VALID_COUNTS
 
     path = Path(__file__).resolve().parents[1] / "scripts" / "symbol_frequencies.py"
     spec = importlib.util.spec_from_file_location("symbol_frequencies", path)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     counts = mod.count_symbols("valid")
-    assert {k: counts.get(k, 0) for k in MATHWRITING_VALID_COUNTS} == MATHWRITING_VALID_COUNTS
+    assert counts[")"] > 1000  # the dataset is there
+    assert mod.order_violations(counts) == []
+    # The check does catch a wrong order.
+    swapped = counts.copy()
+    swapped[r"\exists"] = 10 * swapped[r"\int"]
+    assert any(r"\exists" in v for v in mod.order_violations(swapped))
 
 
 def test_page_code_check_bits():
@@ -201,3 +209,19 @@ def test_page_code_check_bits():
     # No marks at all (e.g. the strip read upside down) is not a code.
     assert decode_page_code(0) is None
     assert min(bin(w).count("1") for w in words) >= 3  # two + the version mark
+
+
+def test_no_dataset_counts_in_the_package(tpl):
+    """Only a fixed priority order is shipped; counting MathWriting labels
+    (CC BY-NC-SA) stays in scripts/symbol_frequencies.py."""
+    import dataclasses
+    import re
+    from pathlib import Path
+
+    import deepcursive.template as template_mod
+
+    assert not hasattr(template_mod, "MATHWRITING_VALID_COUNTS")
+    assert "mw_count" not in {f.name for f in dataclasses.fields(template_mod.TemplateSymbol)}
+    assert "mw_count" not in json.dumps(tpl.to_json())
+    src = Path(template_mod.__file__).read_text(encoding="utf-8")
+    assert not re.search(r'"[^"]{1,12}": \d{3,5},', src)  # no label -> count table
