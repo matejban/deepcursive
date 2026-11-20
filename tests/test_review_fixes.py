@@ -242,3 +242,43 @@ def test_pipe_table_keeps_bars_inside_math_and_reports_extra_cells():
     # A plain escaped bar outside math is a literal bar (GFM).
     doc = parse_markdown("| a |\n|---|\n| x \\| y |\n")
     assert plain_text(_content(doc.blocks)[0].rows[1][0].inlines) == "x | y"
+
+
+# -- extra snippets of the review that lost content silently ------------------------
+
+
+def test_superscript_subscript_and_frame_in_text_become_formulas():
+    from deepcursive.document import Math
+
+    para = _content(_body(r"10\textsuperscript{3} m, H\textsubscript{2}O, \fbox{okvir} i \framebox[2cm]{x $y$}"))[0]
+    items = para.inlines
+    assert Math(r"{}^{\text{3}}") in items and Math(r"{}_{\text{2}}") in items
+    assert Math(r"\boxed{\text{okvir}}") in items
+    assert Math(r"\boxed{\text{x }y}") in items
+    # "10" and the raised 3 stay one word (no space between them).
+    k = items.index(Math(r"{}^{\text{3}}"))
+    assert isinstance(items[k - 1], Text) and items[k - 1].text.endswith("10")
+
+
+def test_superscript_that_cannot_be_a_formula_is_reported():
+    blocks = _body(r"x\textsuperscript{\footnote{a}}")
+    assert [n.kind for n in _notes(blocks)] == ["lost"]
+
+
+def test_dddot_is_not_written_as_a_double_dot():
+    from deepcursive.engines.mathtext import normalize_latex
+
+    out = normalize_latex(r"\dddot{x} + \dddot y")
+    assert r"\ddot" not in out
+    assert out.count(r"\cdot") == 6
+
+
+def test_textcolor_with_a_colour_model_keeps_only_the_text():
+    para = _content(_body(r"\textcolor[RGB]{200,0,0}{tekst} i \textcolor{red}{crveno}"))[0]
+    assert plain_text(para.inlines) == "tekst i crveno"
+
+
+def test_hrulefill_is_not_a_rule_followed_by_fill():
+    blocks = _body(r"Ime: \hrulefill")
+    assert "fill" not in " ".join(plain_text(b.inlines) for b in _content(blocks) if hasattr(b, "inlines"))
+    assert [n.kind for n in _notes(blocks)] == ["unknown"]

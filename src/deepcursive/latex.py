@@ -112,8 +112,8 @@ _DROP_WITH_ARGS = {
 }
 _STYLE_CMDS = {"textbf": "b", "textit": "i", "emph": "i", "textsl": "i", "underline": "u", "uline": "u"}
 _PLAIN_CMDS = frozenset(
-    "texttt textrm textsf textup textnormal mbox text textsc textmd hbox fbox framebox "
-    "makebox textsuperscript textsubscript ensuremath".split()
+    "texttt textrm textsf textup textnormal mbox text textsc textmd hbox "
+    "makebox ensuremath".split()
 )
 _DECLARATIONS = {"bfseries": "b", "bf": "b", "itshape": "i", "it": "i", "em": "i", "slshape": "i",
                  "sl": "i"}
@@ -394,6 +394,25 @@ class _InlineParser:
             flush()
             out.append(LineBreak())
             return _after_word(text, j)
+        if name in _RAISED_OR_FRAMED:
+            if name == "framebox":
+                _, j = _opt(text, j)
+                _, j = _opt(text, j)
+            grp = _arg(text, j)
+            if grp is None:
+                return j
+            flush()
+            items = self._scan(grp[0], style)
+            latex = _as_math(items)
+            if latex is None:
+                self.issue("lost", m.group(0) + "{" + grp[0] + "}",
+                           f"\\{name} of this content is not supported; only its text is kept")
+                out.extend(items)
+            elif latex:
+                out.append(Math(_RAISED_OR_FRAMED[name] % latex))
+            return grp[1]
+        if name == "textcolor":  # the ink has one colour: only the text is kept
+            _, j = _opt(text, j)
         if name in _STYLE_CMDS or name in _PLAIN_CMDS:
             _, j = _opt(text, j)
             if name in ("makebox", "framebox"):
@@ -517,6 +536,30 @@ class _InlineParser:
             out.extend(self._scan(grp[0], style))
             k = grp[1]
         return k if k > j else _after_word(text, j) if name.isalpha() else j
+
+
+# Text commands written as formulas: raised/lowered text and framed text.
+_RAISED_OR_FRAMED = {"textsuperscript": "{}^{%s}", "textsubscript": "{}_{%s}",
+                     "fbox": r"\boxed{%s}", "framebox": r"\boxed{%s}"}
+
+
+def _as_math(items: list[Inline]) -> str | None:
+    """Math source of text and inline formulas (``\\text{..}`` around the text).
+
+    ``None`` when the items hold something a formula cannot (a footnote, a
+    line break) or text with characters that are special in math.
+    """
+    parts = []
+    for item in items:
+        if isinstance(item, Text):
+            if re.search(r"[\\{}$^_#%&~]", item.text):
+                return None
+            parts.append(r"\text{%s}" % item.text.replace("\u00a0", " ") if item.text.strip() else " ")
+        elif isinstance(item, Math):
+            parts.append(item.latex)
+        else:
+            return None
+    return "".join(parts).strip()
 
 
 def _after_word(text: str, j: int) -> int:
@@ -914,7 +957,7 @@ class _Parser:
                 self.blocks.append(Note(Issue("placeholder", r"\includegraphics{%s}" % arg[0].strip(),
                                               "figure drawn as an empty frame")))
                 return arg[1]
-        if re.match(r"\\(hrule|rule\b)", text[i:]):
+        if re.match(r"\\(hrule|rule)\b", text[i:]):
             self.flush()
             self.blocks.append(Rule())
             m = re.match(r"\\hrule|\\rule(\[[^\]]*\])?(\{[^}]*\}){0,2}", text[i:])

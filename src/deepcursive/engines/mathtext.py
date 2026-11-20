@@ -50,7 +50,6 @@ _ALIASES: dict[str, str] = {
     "eqqcolon": "=:",
     "bmod": r"\mathrm{mod}",
     "dotsi": r"\cdots",
-    "dddot": r"\ddot",
     "le": r"\leq",
     "ge": r"\geq",
     "ne": r"\neq",
@@ -374,6 +373,9 @@ def normalize_latex(latex: str, *, inline: bool = False) -> str:
     for name in _DROPPED_WITH_ARG:
         text = re.sub(r"\\%s\*?\s*\{[^{}]*\}" % name, "", text)
     text = re.sub(r"\\(smash|textcolor\s*\{[^{}]*\})\s*(?=\{)", "", text)  # keep the argument
+    # Three dots over a letter (mathtext has no \dddot).
+    text = re.sub(r"\\dddot\s*(\{[^{}]*\}|\\[A-Za-z]+|[^\s{}\\])",
+                  lambda m: r"\overset{\cdot\cdot\cdot}{%s}" % m.group(1).strip("{}"), text)
     text = re.sub(r"\\pmod\s*\{([^{}]*)\}", r"\\quad(\\mathrm{mod}\\ \1)", text)
     text = re.sub(r"\\x(right|left)arrow\s*\{([^{}]*)\}", r"\\overset{\2}{\\long\1arrow}", text)
     text = re.sub(r"\\(eqref|ref)\s*\{[^{}]*\}", r"\\text{(?)}", text)
