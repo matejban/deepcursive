@@ -25,6 +25,8 @@ def add_commands(sub) -> None:
     p.add_argument("--template", type=Path, required=True, help="template.json written with the template")
     p.add_argument("--name", required=True, help="name of the style (used as render --style NAME)")
     p.add_argument("--force", action="store_true", help="replace an existing style of that name")
+    p.add_argument("--min-width", type=float, default=None,
+                   help="thinnest stroke that counts as ink (default 0.8 pt; lower it for a thin pen)")
     p.add_argument("--keep-suspicious", action="store_true",
                    help="keep cells with far too many strokes (left out by default)")
 
@@ -71,8 +73,9 @@ def _run_build_style(args: argparse.Namespace) -> int:
             print(f"error: {path} does not exist", file=sys.stderr)
             return 2
     try:
+        kwargs = {} if args.min_width is None else {"min_width": args.min_width}
         _, rep = build_style(args.input, args.template, args.name, overwrite=args.force,
-                             keep_suspicious=args.keep_suspicious)
+                             keep_suspicious=args.keep_suspicious, **kwargs)
     except (StyleError, TemplateError, PdfError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1

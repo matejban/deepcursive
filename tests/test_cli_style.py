@@ -114,3 +114,15 @@ def test_cli_render_style_without_generic_bank(full, data_tmp, capsys):
     md.write_text("a\n", encoding="utf-8")
     assert cli.main(["render", str(md), "--style", "solo"]) == 0
     assert "warning: generic bank unavailable" in capsys.readouterr().err
+
+
+def test_cli_build_style_min_width(small, data_tmp, tmp_path, capsys):
+    tpl, pdf, person = small
+    filled = rm_sim.fill_template(tpl, person, seed=4)
+    (tmp_path / "f.pdf").write_bytes(rm_sim.export_pdf(tpl, pdf, filled))
+    write_template(tmp_path / "t.pdf", tpl=tpl)
+    base = ["build-style", str(tmp_path / "f.pdf"), "--template", str(tmp_path / "t.json"), "--name", "w"]
+    # A minimum above the pen width: no ink at all.
+    assert cli.main(base + ["--min-width", "2"]) == 1
+    assert "no handwriting found" in capsys.readouterr().err
+    assert cli.main(base + ["--min-width", "1.0"]) == 0

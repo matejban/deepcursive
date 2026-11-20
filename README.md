@@ -154,6 +154,8 @@ render notes.md -o notes.pdf --style me --verbose
   variants per symbol, empty cells, suspicious cells (ink at the border,
   unusual stroke counts; cells with far too many strokes are left out) and
   strokes outside every cell.
+- A thin pen may export below 0.8 pt: pass `--min-width` (e.g. `0.5`) to
+  `build-style` and `extract`.
 - **render --style NAME** uses the pack and falls back to the generic hand
   per symbol; `--verbose` lists which glyphs came from where. Without the
   MathWriting data only the pack is used.
