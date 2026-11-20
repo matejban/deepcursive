@@ -1,0 +1,327 @@
+"""JSON and Croatian Markdown reporting for whole-document evaluation."""
+
+from __future__ import annotations
+
+import json
+import math
+from pathlib import Path
+from typing import Any
+
+from .metrics import APPEARANCE_KEYS, OverlapEvent
+from .runner import DocumentReport, EvalSuiteReport, MetricCheck, SeedReport
+
+
+def _clean_float(value: float, digits: int = 4) -> float | None:
+    if math.isnan(value) or math.isinf(value):
+        return None
+    return round(float(value), digits)
+
+
+def _overlap_to_dict(ev: OverlapEvent) -> dict[str, Any]:
+    return {
+        "page": ev.page,
+        "kind_a": ev.kind_a,
+        "kind_b": ev.kind_b,
+        "overlap_x_pt": round(ev.overlap_x, 3),
+        "overlap_y_pt": round(ev.overlap_y, 3),
+        "bbox_a": [round(v, 2) for v in ev.bbox_a],
+        "bbox_b": [round(v, 2) for v in ev.bbox_b],
+    }
+
+
+def _check_to_dict(check: MetricCheck) -> dict[str, Any]:
+    val = check.value
+    if isinstance(val, float):
+        val = _clean_float(val, 6)
+    return {
+        "group": check.group,
+        "key": check.key,
+        "label": check.label,
+        "value": val,
+        "threshold": check.threshold,
+        "kind": check.kind,
+        "passed": check.passed,
+        "detail": check.detail,
+    }
+
+
+def _seed_to_dict(sr: SeedReport) -> dict[str, Any]:
+    c = sr.content
+    m = sr.layout.margins
+    ov = sr.layout.overlaps
+    bl = sr.layout.baselines
+    rs = sr.repro_speed
+    ref_out = {
+        k: {
+            "value": _clean_float(rd.value),
+            "ref_median": _clean_float(rd.ref_median),
+            "ref_range": _clean_float(rd.ref_range),
+            "distance_ranges": _clean_float(rd.distance_ranges),
+            "max_ranges": rd.max_ranges,
+            "passed": rd.passed,
+        }
+        for k, rd in sr.reference_distances.items()
+    }
+    return {
+        "seed": sr.seed,
+        "pages": sr.pages,
+        "hard_passed": sr.hard_passed,
+        "soft_passed": sr.soft_passed,
+        "groups": {
+            "1_content": {
+                "lost": c.lost,
+                "unknown": c.unknown,
+                "raw": c.raw,
+                "scaled": c.scaled,
+                "placeholder": c.placeholder,
+                "strict_failures": c.strict_failures,
+                "unsupported_formulas": c.unsupported_formulas,
+                "table_cells_source": c.table_cells_source,
+                "table_cells_rendered": c.table_cells_rendered,
+                "table_cells_diff": c.table_cells_diff,
+                "issue_samples": list(c.issue_samples),
+            },
+            "2_formula_readability": {
+                "status": "not_measured",
+                "label": "nije mjereno",
+                "note": next((u.note for u in sr.unmeasured if u.group == 2), ""),
+            },
+            "3_text_readability": {
+                "status": "not_measured",
+                "label": "nije mjereno",
+                "note": next((u.note for u in sr.unmeasured if u.group == 3), ""),
+            },
+            "4_layout": {
+                "margins": {
+                    "out_of_margin": m.out_of_margin,
+                    "left_violations": m.left_violations,
+                    "right_violations": m.right_violations,
+                    "top_violations": m.top_violations,
+                    "bottom_violations": m.bottom_violations,
+                    "outside_page": m.outside_page,
+                    "max_overshoot_pt": round(m.max_overshoot_pt, 3),
+                    "max_left_overshoot_pt": round(m.max_left_overshoot_pt, 3),
+                    "max_right_overshoot_pt": round(m.max_right_overshoot_pt, 3),
+                    "max_top_overshoot_pt": round(m.max_top_overshoot_pt, 3),
+                    "max_bottom_overshoot_pt": round(m.max_bottom_overshoot_pt, 3),
+                    "tolerance_pt": m.tolerance_pt,
+                },
+                "overlaps": {
+                    "count": ov.count,
+                    "max_overlap_pt": round(ov.max_overlap_pt, 3),
+                    "min_overlap_pt": ov.min_overlap_pt,
+                    "events": [_overlap_to_dict(ev) for ev in ov.events[:50]],
+                },
+                "baselines": {
+                    "line_count": bl.line_count,
+                    "within_limit_count": bl.within_limit_count,
+                    "within_limit_share": round(bl.within_limit_share, 6),
+                    "median_deviation_ratio": round(bl.median_deviation_ratio, 6),
+                    "p99_deviation_ratio": round(bl.p99_deviation_ratio, 6),
+                    "max_deviation_ratio": round(bl.max_deviation_ratio, 6),
+                    "max_deviation_limit": bl.max_deviation_limit,
+                },
+            },
+            "5_appearance": {
+                "summary": {k: _clean_float(sr.appearance.metrics[k]) for k in APPEARANCE_KEYS},
+                "per_page": [
+                    {
+                        "page": idx + 1,
+                        **{k: _clean_float(v) for k, v in p.as_metric_dict().items()},
+                        "detected_lines": p.detected_lines,
+                        "stroke_count": p.stroke_count,
+                    }
+                    for idx, p in enumerate(sr.appearance.per_page)
+                ],
+                "reference_distances": ref_out,
+            },
+            "6_reproducibility_and_speed": {
+                "byte_identical": rs.byte_identical,
+                "render_seconds": round(rs.render_seconds, 4),
+                "pages": rs.pages,
+                "seconds_per_page": round(rs.seconds_per_page, 4),
+                "pdf_bytes": rs.pdf_bytes,
+            },
+        },
+        "checks": [_check_to_dict(ch) for ch in sr.checks],
+    }
+
+
+def report_to_dict(suite: EvalSuiteReport) -> dict[str, Any]:
+    """Serialize an :class:`EvalSuiteReport` to a JSON-compatible dictionary."""
+    return {
+        "format": "deepcursive-doc-eval",
+        "version": 1,
+        "hard_passed": suite.hard_passed,
+        "soft_passed": suite.soft_passed,
+        "exit_code": suite.exit_code,
+        "style": suite.style,
+        "engine": suite.engine,
+        "seeds": list(suite.seeds),
+        "targets_path": suite.targets_path,
+        "reference_stats_path": suite.reference_stats_path,
+        "require_all": suite.require_all,
+        "skipped": [
+            {
+                "name": s.name,
+                "rel_path": s.rel_path,
+                "expected_path": s.expected_path,
+                "reason": s.reason,
+            }
+            for s in suite.skipped
+        ],
+        "documents": [
+            {
+                "name": doc.name,
+                "path": doc.path,
+                "source_kind": doc.source_kind,
+                "style": doc.style,
+                "engine": doc.engine,
+                "hard_passed": doc.hard_passed,
+                "soft_passed": doc.soft_passed,
+                "seeds": [_seed_to_dict(sr) for sr in doc.seeds],
+            }
+            for doc in suite.documents
+        ],
+    }
+
+
+# --------------------------------------------------------------------------
+# Markdown report (Croatian)
+# --------------------------------------------------------------------------
+
+_KIND_HR = {
+    "hard": "tvrdi",
+    "soft": "meki",
+    "info": "statistika",
+    "unmeasured": "nije mjereno",
+}
+
+
+def _fmt_value(check: MetricCheck) -> str:
+    val = check.value
+    if isinstance(val, bool):
+        return "da" if val else "ne"
+    if isinstance(val, int):
+        return str(val)
+    if isinstance(val, float):
+        if check.key == "layout.baseline_within_limit_share":
+            return f"{val * 100:.2f} %"
+        if check.key == "speed.seconds_per_page":
+            return f"{val:.3f} s/str"
+        if check.key == "appearance.slant_deg":
+            return f"{val:.2f}°"
+        if check.key == "appearance.ink_density":
+            return f"{val:.4f}"
+        return f"{val:.3f}"
+    return str(val)
+
+
+def _fmt_pass(check: MetricCheck) -> str:
+    if check.kind == "unmeasured":
+        return "nije mjereno"
+    if check.passed is None:
+        return "—"
+    return "DA" if check.passed else "NE"
+
+
+def _render_seed_md(sr: SeedReport) -> list[str]:
+    status = "PROLAZ" if sr.hard_passed else "PAD"
+    lines = [
+        f"### Sjeme `{sr.seed}` — **{status}** ({sr.pages} str.)",
+        "",
+        "| Skupina | Metrika | Vrijednost | Prag | Vrsta | Prolaz | Napomena |",
+        "|---|---|---|---|---|---|---|",
+    ]
+    for ch in sr.checks:
+        lines.append(
+            f"| {ch.group} | {ch.label} | {_fmt_value(ch)} | {ch.threshold} "
+            f"| {_KIND_HR.get(ch.kind, ch.kind)} | {_fmt_pass(ch)} | {ch.detail} |"
+        )
+    lines.append("")
+
+    # Concise diagnostic notes for hard failures
+    failed_hard = [c for c in sr.checks if c.kind == "hard" and not c.passed]
+    if failed_hard:
+        lines.append("**Nalazi (pali tvrdi pragovi):**")
+        for c in failed_hard:
+            extra = f" ({c.detail})" if c.detail else ""
+            lines.append(f"- `{c.key}`: vrijednost `{_fmt_value(c)}`, prag `{c.threshold}`{extra}")
+        if sr.layout.overlaps.events:
+            shown = sr.layout.overlaps.events[:10]
+            parts = [
+                f"str. {ev.page} ({ev.kind_a}/{ev.kind_b}, {ev.overlap_x:.1f}×{ev.overlap_y:.1f} pt)"
+                for ev in shown
+            ]
+            more = f" (+ još {len(sr.layout.overlaps.events) - len(shown)})" if len(sr.layout.overlaps.events) > len(shown) else ""
+            lines.append(f"- Preklapanja: {', '.join(parts)}{more}")
+        if sr.content.issue_samples:
+            lines.append(f"- Problemi sadržaja: {'; '.join(sr.content.issue_samples[:10])}")
+        lines.append("")
+    return lines
+
+
+def _render_doc_md(doc: DocumentReport) -> list[str]:
+    status = "PROLAZ" if doc.hard_passed else "PAD"
+    lines = [
+        f"## Dokument: `{doc.name}` — **{status}**",
+        "",
+        f"- Tip: `{doc.source_kind}` · stil: `{doc.style}` · motor: `{doc.engine}`",
+        "",
+    ]
+    for sr in doc.seeds:
+        lines.extend(_render_seed_md(sr))
+    return lines
+
+
+def render_markdown(suite: EvalSuiteReport) -> str:
+    """Render a Croatian Markdown report with metric tables per document and seed."""
+    overall = "PROLAZ" if suite.hard_passed else "PAD"
+    lines = [
+        f"# Evaluacija dokumenta — **{overall}**",
+        "",
+        f"- Pragovi: `{suite.targets_path or 'zadani'}`",
+        f"- Stil: `{suite.style}` · motor formula: `{suite.engine}` · sjemena: `{', '.join(map(str, suite.seeds))}`",
+        f"- Uzor izgleda (`--reference-stats`): `{suite.reference_stats_path or 'nije zadan'}`",
+        f"- Izlazni kod: `{suite.exit_code}`",
+        "",
+    ]
+
+    if suite.skipped:
+        hdr = "## Nedostajući lokalni dokumenti (PAD zbog `--require-all`)" if suite.require_all else "## Preskočeni lokalni dokumenti"
+        lines.append(hdr)
+        lines.append("")
+        for sk in suite.skipped:
+            lines.append(f"- `{sk.rel_path}` ({sk.name}): {sk.reason} (`{sk.expected_path}`)")
+        lines.append("")
+
+    if suite.documents:
+        lines.append("## Sažetak po dokumentima")
+        lines.append("")
+        lines.append("| Dokument | Sjemena | Tvrdi pragovi | Meki pragovi |")
+        lines.append("|---|---|---|---|")
+        for doc in suite.documents:
+            hard_s = "PROLAZ" if doc.hard_passed else "PAD"
+            soft_s = "PROLAZ" if doc.soft_passed else "UPOZORENJE"
+            seeds_s = ", ".join(str(sr.seed) for sr in doc.seeds)
+            lines.append(f"| `{doc.name}` | {seeds_s} | **{hard_s}** | {soft_s} |")
+        lines.append("")
+
+        for doc in suite.documents:
+            lines.extend(_render_doc_md(doc))
+
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def write_reports(suite: EvalSuiteReport, out_dir: str | Path) -> tuple[Path, Path]:
+    """Write ``report.json`` and ``report.md`` into ``out_dir``."""
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    json_path = out / "report.json"
+    md_path = out / "report.md"
+    json_path.write_text(
+        json.dumps(report_to_dict(suite), indent=2, ensure_ascii=False) + "\n",
+        encoding="utf-8",
+    )
+    md_path.write_text(render_markdown(suite), encoding="utf-8")
+    return json_path, md_path

@@ -1,0 +1,523 @@
+"""Evaluation runner: orchestrates rendering, metric computation, and pass/fail checks."""
+
+from __future__ import annotations
+
+import time
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from ..glyphs import GlyphWriter
+from ..layout import LayoutOptions
+from ..paths import data_dir
+from ..render import INPUT_KINDS, kind_of, parse, render_document
+from ..styles import load_style
+from ..symbols import SymbolBank
+from .config import EvalTargets, load_local_manifest
+from .metrics import (
+    APPEARANCE_KEYS,
+    AppearanceSummary,
+    ContentMetrics,
+    LayoutMetrics,
+    ReferenceDistance,
+    ReproSpeedMetrics,
+    UnmeasuredGroup,
+    compare_with_reference,
+    content_from_result,
+    document_appearance_stats,
+    measure_layout,
+    measure_reproducibility_and_speed,
+)
+
+APPEARANCE_LABELS_HR: dict[str, str] = {
+    "slant_deg": "Nagib slova (°)",
+    "x_height_ratio": "Visina malih slova / rešetka",
+    "line_fill": "Popunjenost retka",
+    "ink_density": "Gustoća tinte",
+    "word_gap_ratio": "Razmak riječi / visina slova",
+    "blank_line_ratio": "Udio praznih redaka",
+}
+
+
+@dataclass(frozen=True)
+class MetricCheck:
+    """One row of the evaluation table (hard, soft, info, or unmeasured)."""
+
+    group: int
+    key: str
+    label: str
+    value: Any
+    threshold: str
+    kind: str  # "hard" | "soft" | "info" | "unmeasured"
+    passed: bool | None
+    detail: str = ""
+
+
+@dataclass(frozen=True)
+class SeedReport:
+    seed: int
+    pages: int
+    content: ContentMetrics
+    layout: LayoutMetrics
+    appearance: AppearanceSummary
+    repro_speed: ReproSpeedMetrics
+    unmeasured: tuple[UnmeasuredGroup, ...]
+    reference_distances: dict[str, ReferenceDistance]
+    checks: tuple[MetricCheck, ...]
+    hard_passed: bool
+    soft_passed: bool
+
+
+@dataclass(frozen=True)
+class DocumentReport:
+    name: str
+    path: str
+    source_kind: str
+    style: str
+    engine: str
+    seeds: tuple[SeedReport, ...]
+    hard_passed: bool
+    soft_passed: bool
+
+
+@dataclass(frozen=True)
+class ResolvedDoc:
+    name: str
+    path: Path
+    is_local: bool = False
+
+
+@dataclass(frozen=True)
+class SkippedDoc:
+    name: str
+    rel_path: str
+    expected_path: str
+    reason: str
+
+
+@dataclass(frozen=True)
+class EvalSuiteReport:
+    targets_path: str
+    reference_stats_path: str | None
+    style: str
+    engine: str
+    seeds: tuple[int, ...]
+    documents: tuple[DocumentReport, ...]
+    skipped: tuple[SkippedDoc, ...]
+    require_all: bool
+    hard_passed: bool
+    soft_passed: bool
+    exit_code: int
+
+
+def _build_unmeasured(targets: EvalTargets) -> tuple[UnmeasuredGroup, ...]:
+    defaults = [
+        UnmeasuredGroup(
+            group=2,
+            key="formula_readability",
+            name="Čitljivost formula",
+            note="Čeka suca formula (TexTeller) iz faze 2.",
+        ),
+        UnmeasuredGroup(
+            group=3,
+            key="text_readability",
+            name="Čitljivost teksta",
+            note="Prepoznavač hrvatskog rukopisnog teksta još nije odabran (faza 3).",
+        ),
+    ]
+    if not targets.unmeasured_groups:
+        return tuple(defaults)
+    out: list[UnmeasuredGroup] = []
+    for default in defaults:
+        cfg = targets.unmeasured_groups.get(default.key, {})
+        out.append(
+            UnmeasuredGroup(
+                group=int(cfg.get("group", default.group)),
+                key=default.key,
+                name=str(cfg.get("name", default.name)),
+                status=str(cfg.get("status", "not_measured")),
+                label="nije mjereno",
+                note=str(cfg.get("note", default.note)),
+            )
+        )
+    return tuple(out)
+
+
+def evaluate_seed_metrics(
+    *,
+    seed: int,
+    pages: int,
+    content: ContentMetrics,
+    layout: LayoutMetrics,
+    appearance: AppearanceSummary,
+    repro_speed: ReproSpeedMetrics,
+    targets: EvalTargets,
+    reference_stats: Mapping[str, Any] | None = None,
+) -> SeedReport:
+    """Turn pure metric structs into threshold checks and pass/fail verdicts."""
+    unmeasured = _build_unmeasured(targets)
+    ref_dists: dict[str, ReferenceDistance] = {}
+    if reference_stats is not None:
+        ref_dists = compare_with_reference(
+            appearance,
+            reference_stats,
+            max_ranges=targets.max_appearance_distance_ranges,
+        )
+
+    checks: list[MetricCheck] = []
+
+    # Group 1: Content (hard)
+    checks.append(
+        MetricCheck(
+            1, "content.lost", "Izgubljeni elementi", content.lost,
+            f"≤ {targets.max_lost}", "hard", content.lost <= targets.max_lost,
+        )
+    )
+    checks.append(
+        MetricCheck(
+            1, "content.unknown", "Nepoznate naredbe", content.unknown,
+            f"≤ {targets.max_unknown}", "hard", content.unknown <= targets.max_unknown,
+        )
+    )
+    checks.append(
+        MetricCheck(
+            1, "content.raw", "Sadržaj kao izvorni tekst (raw)", content.raw,
+            f"≤ {targets.max_raw}", "hard", content.raw <= targets.max_raw,
+        )
+    )
+    checks.append(
+        MetricCheck(
+            1, "content.scaled", "Smanjeno ispod čitljivog minimuma", content.scaled,
+            f"≤ {targets.max_scaled}", "hard", content.scaled <= targets.max_scaled,
+        )
+    )
+    cell_detail = f"{content.table_cells_rendered}/{content.table_cells_source}"
+    checks.append(
+        MetricCheck(
+            1, "content.table_cells_diff", "Razlika ćelija tablica", content.table_cells_diff,
+            f"≤ {targets.max_table_cells_diff}", "hard",
+            content.table_cells_diff <= targets.max_table_cells_diff,
+            detail=cell_detail,
+        )
+    )
+
+    # Groups 2 & 3: Unmeasured placeholders (never affect exit code)
+    for ug in unmeasured:
+        checks.append(
+            MetricCheck(
+                ug.group, f"unmeasured.{ug.key}", ug.name, ug.label,
+                "—", "unmeasured", None, detail=ug.note,
+            )
+        )
+
+    # Group 4: Layout (margins + overlaps hard; baseline alignment soft)
+    m = layout.margins
+    margin_detail = (
+        f"L={m.left_violations}, D={m.right_violations}, G={m.top_violations}, "
+        f"Do={m.bottom_violations}, maks. {m.max_overshoot_pt:.2f} pt"
+        if m.out_of_margin > 0
+        else ""
+    )
+    checks.append(
+        MetricCheck(
+            4, "layout.out_of_margin", "Tinta izvan margina (poteza)", m.out_of_margin,
+            f"≤ {targets.max_out_of_margin}", "hard",
+            m.out_of_margin <= targets.max_out_of_margin,
+            detail=margin_detail,
+        )
+    )
+    ov = layout.overlaps
+    ov_detail = f"maks. {ov.max_overlap_pt:.2f} pt" if ov.count > 0 else ""
+    checks.append(
+        MetricCheck(
+            4, "layout.block_overlaps",
+            f"Preklapanja okvira blokova (> {ov.min_overlap_pt:g} pt)",
+            ov.count, f"≤ {targets.max_block_overlaps}", "hard",
+            ov.count <= targets.max_block_overlaps,
+            detail=ov_detail,
+        )
+    )
+    bl = layout.baselines
+    bl_detail = (
+        f"{bl.within_limit_count}/{bl.line_count} redaka, p99={bl.p99_deviation_ratio * 100:.1f} %"
+        if bl.line_count > 0
+        else "nema redaka"
+    )
+    checks.append(
+        MetricCheck(
+            4, "layout.baseline_within_limit_share",
+            f"Osnovne crte unutar {bl.max_deviation_limit * 100:g} % rešetke",
+            bl.within_limit_share,
+            f"≥ {targets.min_baseline_within_limit_share * 100:g} %",
+            "soft",
+            bl.within_limit_share >= targets.min_baseline_within_limit_share - 1e-12,
+            detail=bl_detail,
+        )
+    )
+
+    # Group 5: Appearance statistics (and soft distance check if --reference-stats given)
+    for key in APPEARANCE_KEYS:
+        val = appearance.metrics[key]
+        label = APPEARANCE_LABELS_HR[key]
+        if key in ref_dists:
+            rd = ref_dists[key]
+            checks.append(
+                MetricCheck(
+                    5, f"appearance.{key}", label, val,
+                    f"≤ {rd.max_ranges:g} raspona", "soft", rd.passed,
+                    detail=f"udaljenost {rd.distance_ranges:.2f} raspona (uzor med={rd.ref_median:.3f}, raspon={rd.ref_range:.3f})",
+                )
+            )
+        else:
+            checks.append(
+                MetricCheck(
+                    5, f"appearance.{key}", label, val,
+                    "bez uzora", "info", None,
+                )
+            )
+
+    # Group 6: Reproducibility (hard) and speed (soft)
+    repro_ok = repro_speed.byte_identical if targets.require_byte_identical else True
+    checks.append(
+        MetricCheck(
+            6, "reproducibility.byte_identical", "Ponovljivost (bajt po bajt)",
+            repro_speed.byte_identical,
+            "jednako" if targets.require_byte_identical else "—",
+            "hard", repro_ok,
+            detail=f"{repro_speed.pdf_bytes} B",
+        )
+    )
+    checks.append(
+        MetricCheck(
+            6, "speed.seconds_per_page", "Brzina (s / stranici)",
+            repro_speed.seconds_per_page,
+            f"≤ {targets.max_seconds_per_page:g} s/str",
+            "soft",
+            repro_speed.seconds_per_page <= targets.max_seconds_per_page + 1e-12,
+            detail=f"{repro_speed.render_seconds:.2f} s za {repro_speed.pages} str.",
+        )
+    )
+
+    hard_passed = all(c.passed is True for c in checks if c.kind == "hard")
+    soft_passed = all(c.passed is True for c in checks if c.kind == "soft")
+    return SeedReport(
+        seed=seed,
+        pages=pages,
+        content=content,
+        layout=layout,
+        appearance=appearance,
+        repro_speed=repro_speed,
+        unmeasured=unmeasured,
+        reference_distances=ref_dists,
+        checks=tuple(checks),
+        hard_passed=hard_passed,
+        soft_passed=soft_passed,
+    )
+
+
+def _make_writer(
+    style: str,
+    seed: int,
+    bank: SymbolBank | None,
+    warn: Callable[[str], None] | None,
+) -> GlyphWriter | None:
+    if style != "generic":
+        return load_style(style, seed=seed, warn=warn)
+    return None
+
+
+def evaluate_document(
+    path: str | Path,
+    *,
+    targets: EvalTargets,
+    seeds: Sequence[int] | None = None,
+    style: str = "generic",
+    engine: str = "mathtext",
+    bank: SymbolBank | None = None,
+    reference_stats: Mapping[str, Any] | None = None,
+    options: LayoutOptions | None = None,
+    name: str | None = None,
+    warn: Callable[[str], None] | None = None,
+) -> DocumentReport:
+    """Render and evaluate a single document across all requested seeds."""
+    doc_path = Path(path)
+    source_kind = kind_of(doc_path)
+    source = doc_path.read_text(encoding="utf-8")
+    doc = parse(source, source_kind)
+    use_seeds = tuple(targets.seeds if seeds is None else (int(s) for s in seeds))
+    quiet_warn = warn or (lambda _msg: None)
+
+    seed_reports: list[SeedReport] = []
+    for seed in use_seeds:
+        writer1 = _make_writer(style, seed, bank, quiet_warn)
+        t0 = time.perf_counter()
+        res1 = render_document(
+            doc,
+            engine=engine,
+            seed=seed,
+            bank=bank if writer1 is None else None,
+            options=options,
+            warn=quiet_warn,
+            writer=writer1,
+        )
+        elapsed = time.perf_counter() - t0
+
+        writer2 = _make_writer(style, seed, bank, quiet_warn)
+        res2 = render_document(
+            doc,
+            engine=engine,
+            seed=seed,
+            bank=bank if writer2 is None else None,
+            options=options,
+            warn=quiet_warn,
+            writer=writer2,
+        )
+
+        if res1.layout is None:
+            raise RuntimeError("renderer did not attach LayoutInfo to RenderResult")
+
+        content = content_from_result(res1)
+        layout = measure_layout(
+            res1.pages,
+            res1.layout,
+            margin_tolerance_pt=targets.margin_tolerance_pt,
+            min_overlap_pt=targets.min_overlap_pt,
+            max_baseline_deviation_ratio=targets.max_baseline_deviation_ratio,
+        )
+        appearance = document_appearance_stats(res1.pages, options=res1.layout.options)
+        repro_speed = measure_reproducibility_and_speed(
+            res1.pdf, res2.pdf, elapsed, len(res1.pages),
+        )
+        seed_reports.append(
+            evaluate_seed_metrics(
+                seed=seed,
+                pages=len(res1.pages),
+                content=content,
+                layout=layout,
+                appearance=appearance,
+                repro_speed=repro_speed,
+                targets=targets,
+                reference_stats=reference_stats,
+            )
+        )
+
+    hard_ok = all(sr.hard_passed for sr in seed_reports)
+    soft_ok = all(sr.soft_passed for sr in seed_reports)
+    return DocumentReport(
+        name=name or doc_path.stem,
+        path=str(doc_path),
+        source_kind=source_kind,
+        style=style,
+        engine=engine,
+        seeds=tuple(seed_reports),
+        hard_passed=hard_ok,
+        soft_passed=soft_ok,
+    )
+
+
+def resolve_inputs(
+    inputs: Sequence[str | Path],
+    *,
+    data_root: Path | None = None,
+) -> tuple[list[ResolvedDoc], list[SkippedDoc]]:
+    """Expand files, directories, and ``local.yaml`` manifests into document lists.
+
+    Explicitly named missing files raise :class:`FileNotFoundError`.
+    Missing entries inside a YAML manifest are returned in ``skipped``.
+    """
+    root = data_root if data_root is not None else data_dir()
+    resolved: list[ResolvedDoc] = []
+    skipped: list[SkippedDoc] = []
+
+    def add_manifest(manifest_path: Path) -> None:
+        for entry in load_local_manifest(manifest_path):
+            full = root / entry.rel_path
+            if full.is_file():
+                resolved.append(ResolvedDoc(name=entry.name, path=full, is_local=True))
+            else:
+                skipped.append(
+                    SkippedDoc(
+                        name=entry.name,
+                        rel_path=entry.rel_path,
+                        expected_path=str(full),
+                        reason="lokalni dokument nije pronađen",
+                    )
+                )
+
+    for raw in inputs:
+        p = Path(raw)
+        if p.is_dir():
+            for child in sorted(p.iterdir()):
+                if child.is_file() and child.suffix.lower() in INPUT_KINDS:
+                    resolved.append(ResolvedDoc(name=child.stem, path=child, is_local=False))
+            local_manifest = p / "local.yaml"
+            if local_manifest.is_file():
+                add_manifest(local_manifest)
+        elif p.suffix.lower() in (".yaml", ".yml"):
+            if not p.is_file():
+                raise FileNotFoundError(f"manifest does not exist: {p}")
+            add_manifest(p)
+        else:
+            if not p.is_file():
+                raise FileNotFoundError(f"document does not exist: {p}")
+            kind_of(p)  # validate extension early
+            resolved.append(ResolvedDoc(name=p.stem, path=p, is_local=False))
+
+    return resolved, skipped
+
+
+def evaluate_suite(
+    inputs: Sequence[str | Path],
+    *,
+    targets: EvalTargets,
+    targets_path: str | Path = "",
+    seeds: Sequence[int] | None = None,
+    style: str = "generic",
+    engine: str = "mathtext",
+    bank: SymbolBank | None = None,
+    reference_stats: Mapping[str, Any] | None = None,
+    reference_stats_path: str | Path | None = None,
+    options: LayoutOptions | None = None,
+    require_all: bool = False,
+    data_root: Path | None = None,
+    warn: Callable[[str], None] | None = None,
+) -> EvalSuiteReport:
+    """Resolve inputs, evaluate all available documents, and compute overall exit code."""
+    resolved, skipped = resolve_inputs(inputs, data_root=data_root)
+    use_seeds = tuple(targets.seeds if seeds is None else (int(s) for s in seeds))
+
+    doc_reports = [
+        evaluate_document(
+            item.path,
+            targets=targets,
+            seeds=use_seeds,
+            style=style,
+            engine=engine,
+            bank=bank,
+            reference_stats=reference_stats,
+            options=options,
+            name=item.name,
+            warn=warn,
+        )
+        for item in resolved
+    ]
+
+    missing_required = require_all and len(skipped) > 0
+    hard_passed = (not missing_required) and all(d.hard_passed for d in doc_reports)
+    soft_passed = all(d.soft_passed for d in doc_reports)
+    exit_code = 0 if hard_passed else 1
+
+    return EvalSuiteReport(
+        targets_path=str(targets_path),
+        reference_stats_path=str(reference_stats_path) if reference_stats_path is not None else None,
+        style=style,
+        engine=engine,
+        seeds=use_seeds,
+        documents=tuple(doc_reports),
+        skipped=tuple(skipped),
+        require_all=bool(require_all),
+        hard_passed=hard_passed,
+        soft_passed=soft_passed,
+        exit_code=exit_code,
+    )
