@@ -47,6 +47,7 @@ class Filled:
     order: list[tuple[int, np.ndarray, bool]] = field(default_factory=list)
     stray: list[tuple[int, np.ndarray]] = field(default_factory=list)
     crossing: set[str] = field(default_factory=set)  # cells whose ink crosses the border
+    high_marks: set[str] = field(default_factory=set)  # cells whose dot/accent is in the row above
 
 
 def _x_height_em() -> float:
@@ -56,7 +57,8 @@ def _x_height_em() -> float:
 def symbol_strokes(cell: Cell, bank: SymbolBank, variant: int, rng: np.random.Generator,
                    *, oversize: float = 1.0, slant: float = 0.12) -> list[np.ndarray] | None:
     """Ink of one hand-written symbol placed in a cell, in template points."""
-    variants = bank.variants(cell.label)
+    variants = bank.variants(f"{cell.label}:{cell.habit}") if cell.habit else []
+    variants = variants or bank.variants(cell.label)
     if not variants:
         return None
     sym = variants[variant % len(variants)]
@@ -99,8 +101,17 @@ def fill_template(
     crossing: int = 0,
     stray: int = 0,
     skip_labels: tuple[str, ...] = (),
+    grazing: int = 0,
+    high_marks: int = 0,
 ) -> Filled:
-    """Write symbols of ``bank`` into the cells of ``tpl``."""
+    """Write symbols of ``bank`` into the cells of ``tpl``.
+
+    ``grazing``: scribbles in the right margin that reach 1 pt into the last
+    cell of a row (on the first page). ``high_marks``: in that many cells
+    (not in the first row) the symbol is written so high that its short
+    stroke (the dot of i or j, the accent of č, ...) is in the bottom of the
+    cell above.
+    """
     rng = np.random.default_rng(seed)
     filled = Filled()
     keys_by_page: dict[int, list[Cell]] = {}
@@ -113,6 +124,17 @@ def fill_template(
             continue
         keys_by_page.setdefault(c.page, []).append(c)
     candidates = [c for cells in keys_by_page.values() for c in cells if 0 < c.col < 7]
+    def short_part(c: Cell) -> bool:
+        if c.row == 0 or c.label not in bank:
+            return False
+        sym = bank.variants(c.label)[0]
+        return len(sym.strokes) >= 2 and min(np.ptp(np.asarray(st), axis=0).max() for st in sym.strokes) < 0.45 * max(sym.width, sym.height)
+
+    high = set()
+    if high_marks:
+        pool = [c for cells in keys_by_page.values() for c in cells if short_part(c)]
+        for i in rng.choice(len(pool), size=min(high_marks, len(pool)), replace=False):
+            high.add(pool[int(i)].key)
     cross = set()
     if crossing:
         for i in rng.choice(len(candidates), size=min(crossing, len(candidates)), replace=False):
@@ -146,6 +168,13 @@ def fill_template(
                 strokes = symbol_strokes(c, bank, c.col, rng)
             if not strokes:
                 continue
+            if c.key in high:
+                # The symbol is written so high that its short stroke (dot,
+                # accent) is entirely in the cell above, 0.5 pt over the border.
+                k = min(range(len(strokes)), key=lambda i: np.ptp(strokes[i], axis=0).max())
+                up = np.array([0.0, (c.y0 - 0.5) - strokes[k][:, 1].max()])
+                strokes = [st + up for st in strokes]
+                filled.high_marks.add(c.key)
             truth = []
             for st in strokes:
                 curve = len(st) > 2 and rng.random() < 0.35
@@ -159,6 +188,14 @@ def fill_template(
             y = 60.0 + rng.uniform(0, 400)
             t = np.linspace(0, 1, 12)
             s = np.stack([x + 6 * t, y + 3 * np.sin(6 * t)], axis=1)
+            filled.stray.append((page, s))
+            filled.order.append((page, s, False))
+        rows_here = sorted({c.row for c in cells})
+        for j in range(grazing if page == min(keys_by_page) else 0):
+            # A scribble in the right margin whose end is 1 pt inside a cell.
+            last = next(c for c in tpl.cells_on(page) if c.row == rows_here[j % len(rows_here)] and c.col == 7)
+            t = np.linspace(0, 1, 16)
+            s = np.stack([last.x1 - 1.0 + 14.0 * t, last.y0 + 12.0 + 8.0 * t + 2.0 * np.sin(9 * t)], axis=1)
             filled.stray.append((page, s))
             filled.order.append((page, s, False))
     return filled
@@ -434,8 +471,9 @@ def outline_bank(symbols, font: str, *, name: str = "person", variants: int = 3)
 
     inks: dict[str, list[Ink]] = {}
     for sym in symbols:
-        if sym.optional:
-            continue  # habit rows share the label of the plain row
+        # Habit rows share the label of the plain row: their own shape (the
+        # printed char, e.g. a slashed zero) is under "label:habit".
+        key = f"{sym.label}:{sym.habit}" if sym.optional else sym.label
         path = _font_for(sym.char, font)
         contours = glyph_outline(path, ord(sym.char))
         if not contours:
@@ -447,5 +485,5 @@ def outline_bank(symbols, font: str, *, name: str = "person", variants: int = 3)
                 pts[:, 1] *= -1.0
                 pts[:, 0] += (0.05 * v - 0.05) * pts[:, 1]
                 strokes.append(pts)
-            inks.setdefault(sym.label, []).append(Ink(strokes))
+            inks.setdefault(key, []).append(Ink(strokes))
     return SymbolBank.from_inks(inks, name=name)

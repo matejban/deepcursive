@@ -473,3 +473,62 @@ def test_highlighter_and_white_pen_are_not_handwriting(small, tmp_path):
     bank, rep = build_style(export, tpl, "x", out_dir=tmp_path / "x")
     assert rep.stray_strokes == [] and rep.suspicious == []
     _assert_recovered(bank, filled)
+
+
+# --------------------------------------------------------------------------
+# assignment at the borders, habits
+# --------------------------------------------------------------------------
+
+
+def test_a_stroke_grazing_a_cell_is_stray():
+    from deepcursive.template import Cell
+
+    a = Cell(0, 0, 0, "a", "a", 0, 0, 10, 10, 8, 4)
+    strokes = [np.array([[9.0, 5], [30, 5]]),  # 1 of 21 inside: stray
+               np.array([[4.0, 5], [14, 5]]),  # 6 of 10 inside: the cell's
+               np.array([[2.0, 5], [8, 5]])]
+    per_cell, stray = assign_strokes(strokes, [a])
+    assert per_cell == {0: [1, 2]} and stray == [0]
+
+
+@pytest.mark.parametrize("seed", [21, 22, 23])
+def test_grazing_strokes_and_dots_above(small, tmp_path, seed):
+    tpl, pdf, person = small
+    filled = rm_sim.fill_template(tpl, person, seed=seed, empty=0.1, stray=2, grazing=3, high_marks=4)
+    assert len(filled.high_marks) == 4 and len(filled.stray) == 5
+    export = rm_sim.export_pdf(tpl, pdf, filled, display=(1.02, -3.0, -5.0))
+    bank, rep = build_style(export, tpl, "x", out_dir=tmp_path / "x")
+    assert len(rep.stray_strokes) == 5
+    # Every cell has exactly the ink written for it: grazing scribbles stay
+    # out, a dot or accent in the row above goes with its letter.
+    assert set(rep.empty_cells) == {c.key for c in tpl.cells} - set(filled.cells)
+    _assert_recovered(bank, filled)
+    flagged = {s["cell"] for s in rep.suspicious}
+    assert filled.high_marks <= flagged  # still worth a look
+
+
+def test_habit_variants_stay_in_the_pool(full, data_tmp):
+    tpl, _, person, filled, export = full
+    assert "0:slashed-zero" in person
+    bank, rep = build_style(export, tpl, "me")
+    slashed = [v for v in bank.variants("0") if v.source.endswith(":slashed-zero")]
+    assert len(slashed) == rep.habits["slashed-zero"] >= 6
+    writer = load_style("me", jitter=Jitter.none())
+    pool = writer.pool("0")
+    assert any(v.source.endswith(":slashed-zero") for v in pool)
+    assert any(":" not in v.source for v in pool)
+    # Roughly in proportion to how often each way was written.
+    share = sum(v.source.endswith(":slashed-zero") for v in pool) / len(pool)
+    assert 0.1 <= share <= 0.6
+
+
+def test_accents_of_croatian_letters_written_high(tmp_path):
+    rows = [s for s in template_symbols() if s.group == "croatian"]
+    tpl = build_template(rows)
+    person = rm_sim.outline_bank(tpl.symbols, SERIF)
+    filled = rm_sim.fill_template(tpl, person, seed=24, empty=0.0, high_marks=40)
+    assert {k.split("c")[0] for k in filled.high_marks} >= {"p1r2", "p1r3", "p1r7", "p1r8"}  # ć, š, Ć, Š
+    export = rm_sim.export_pdf(tpl, template_pdf(tpl), filled)
+    bank, rep = build_style(export, tpl, "x", out_dir=tmp_path / "x")
+    assert rep.stray_strokes == [] and rep.empty_cells == []
+    _assert_recovered(bank, filled)

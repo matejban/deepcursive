@@ -316,25 +316,85 @@ class StrayStroke:
 def assign_strokes(
     strokes: Sequence[np.ndarray], cells: Sequence[Cell]
 ) -> tuple[dict[int, list[int]], list[int]]:
-    """Stroke index lists per cell index (by most length inside), and stray strokes."""
+    """Stroke index lists per cell index, and stray strokes.
+
+    ``strokes`` are in writing order. A stroke belongs to the cell that
+    holds most of its length, if at least half of its length is inside the
+    cells (a scribble in the margin that grazes a cell is stray). A short
+    stroke just above a cell's top border (the dot of i, the accent of Č
+    written high) or reaching into it from the cell beside is that cell's if
+    the cell's other ink is nearer to it than the ink of the cell it is in.
+    """
     boxes = np.array([c.box for c in cells], dtype=np.float64).reshape(-1, 4)
-    per_cell: dict[int, list[int]] = {}
-    stray: list[int] = []
-    for i, pts in enumerate(strokes):
+    owner: list[int] = []
+    shares: list[np.ndarray] = []
+    for pts in strokes:
         if len(boxes) == 0:
-            stray.append(i)
+            owner.append(-1)
             continue
         smp, w = _samples(np.asarray(pts, dtype=np.float64))
         inside = (
             (smp[:, None, 0] >= boxes[None, :, 0]) & (smp[:, None, 0] < boxes[None, :, 2])
             & (smp[:, None, 1] >= boxes[None, :, 1]) & (smp[:, None, 1] < boxes[None, :, 3])
         )
-        score = (inside * w[:, None]).sum(axis=0)
+        score = (inside * w[:, None]).sum(axis=0) / max(float(w.sum()), 1e-12)
         best = int(np.argmax(score))
-        if score[best] <= 0.0:
+        owner.append(best if score.sum() >= 0.5 and score[best] > 0.0 else -1)
+        shares.append(score)
+    # Dots and accents that went over a border of their cell. A short stroke
+    # near the top border of the cell below, or reaching into the cell
+    # beside, goes to whichever of these cells has the other ink nearest to
+    # it: the dot of an i is next to its stem, far from the letter in the
+    # cell above.
+    pts_all = [np.asarray(p, dtype=np.float64) for p in strokes]
+    short = []
+    for i, pts in enumerate(pts_all):
+        o = owner[i]
+        ext = np.ptp(pts, axis=0).max() if len(pts) else 0.0
+        short.append(o >= 0 and ext <= 0.8 * cells[o].x_height)
+    members: dict[int, list[int]] = {}
+    for i, o in enumerate(owner):
+        if o >= 0:
+            members.setdefault(o, []).append(i)
+    index = {(c.page, c.row, c.col): i for i, c in enumerate(cells)}
+
+    def gap(i: int, j: int) -> float:
+        others = [pts_all[k] for k in members.get(j, []) if k != i]
+        if not others:
+            return float("inf")
+        other = np.concatenate(others)
+        d = np.hypot(*(pts_all[i][:, None, :] - other[None, :, :]).transpose(2, 0, 1))
+        return float(d.min())
+
+    moved = list(owner)
+    for i, pts in enumerate(pts_all):
+        if not short[i]:
+            continue
+        o = owner[i]
+        c = cells[o]
+        (x0, y0), (x1, y1) = pts.min(axis=0), pts.max(axis=0)
+        options = [o]
+        j = index.get((c.page, c.row + 1, c.col))
+        if j is not None:
+            d = cells[j]
+            if d.y0 - 0.2 * (d.y1 - d.y0) <= y1 <= d.y0 + 0.5 * d.x_height and d.x0 <= 0.5 * (x0 + x1) < d.x1:
+                options.append(j)
+        for dc in (-1, 1):
+            j = index.get((c.page, c.row, c.col + dc))
+            if j is not None and shares[i][j] > 0.0:
+                options.append(j)
+        if len(options) > 1:
+            gaps = [gap(i, j) for j in options]
+            if np.isfinite(min(gaps)):
+                moved[i] = options[int(np.argmin(gaps))]
+    owner = moved
+    per_cell: dict[int, list[int]] = {}
+    stray: list[int] = []
+    for i, o in enumerate(owner):
+        if o < 0:
             stray.append(i)
         else:
-            per_cell.setdefault(best, []).append(i)
+            per_cell.setdefault(o, []).append(i)
     return per_cell, stray
 
 
@@ -681,6 +741,10 @@ class StyleWriter(GlyphWriter):
     For the user's symbols the pool is every variant except clear outliers
     (up to ``personal_pool``), most typical first: they are all one hand, so
     there is no need to pick a consistent subset as for the generic bank.
+    Habit variants (an optional row of the template, e.g. a slashed zero)
+    are another way of writing the same symbol, not outliers: each habit is
+    filtered on its own and gets places in the pool in proportion to how
+    often it was written (at least one).
     """
 
     def __init__(self, bank: SymbolBank, origin: dict[str, str], personal: str, *,
@@ -697,23 +761,38 @@ class StyleWriter(GlyphWriter):
         if cached is not None:
             return cached
         variants = self.bank.variants(label)
-        if len(variants) <= 2:
-            pool = list(variants)
-        else:
-            desc = np.stack([shape_descriptor(v) for v in variants])
-            dist = np.sqrt(np.maximum(2.0 - 2.0 * desc @ desc.T, 0.0))
-            np.fill_diagonal(dist, np.nan)
-            typical = np.nanmedian(dist, axis=1)
-            limit = 1.5 * float(np.median(typical)) + 1e-6
-            order = np.argsort(typical, kind="stable")
-            pool = [variants[int(i)] for i in order if typical[int(i)] <= limit][: self.personal_pool]
-            if not pool:
-                pool = [variants[int(order[0])]]
+        groups: dict[str, list[Symbol]] = {}
+        for v in variants:
+            habit = v.source.split(":", 1)[1] if ":" in v.source else ""
+            groups.setdefault(habit, []).append(v)
+        size = max(self.personal_pool, len(groups))
+        typical = {h: _typical(vs) for h, vs in groups.items()}
+        # Places per group: proportional to the variants written, at least one.
+        places = {h: max(1, round(size * len(vs) / len(variants))) for h, vs in groups.items()}
+        while sum(places.values()) > size:
+            h = max(places, key=lambda k: (places[k], k == ""))
+            places[h] -= 1
+        pool: list[Symbol] = []
+        for h in sorted(groups, key=lambda k: (k != "", k)):
+            pool += typical[h][: places[h]]
         self._pools[label] = pool
         return pool
 
     def origin_of(self, label: str) -> str:
         return self.origin.get(label, "")
+
+
+def _typical(variants: Sequence[Symbol]) -> list[Symbol]:
+    """``variants`` without clear outliers, most typical first."""
+    if len(variants) <= 2:
+        return list(variants)
+    desc = np.stack([shape_descriptor(v) for v in variants])
+    dist = np.sqrt(np.maximum(2.0 - 2.0 * desc @ desc.T, 0.0))
+    np.fill_diagonal(dist, np.nan)
+    typical = np.nanmedian(dist, axis=1)
+    limit = 1.5 * float(np.median(typical)) + 1e-6
+    order = np.argsort(typical, kind="stable")
+    return [variants[int(i)] for i in order if typical[int(i)] <= limit] or [variants[int(order[0])]]
 
 
 def load_style(name: str, *, seed: int = 0, jitter: Jitter | None = None,
