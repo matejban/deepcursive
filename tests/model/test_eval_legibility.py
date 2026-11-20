@@ -28,7 +28,7 @@ def _load_eval_script():
 
 
 def _make_fake_dataset_and_set(tmp_path: Path) -> tuple[Path, Path, list[tuple[str, str]]]:
-    from conftest import fake_strokes, inkml
+    from .conftest import fake_strokes, inkml
 
     rng = np.random.default_rng(42)
     root = tmp_path / "mathwriting"

@@ -20,7 +20,7 @@ from deepcursive.paths import REPO_ROOT
 
 
 def _write_synthetic_split(root: Path, split: str, labels: list[str]) -> None:
-    from conftest import fake_strokes, inkml
+    from .conftest import fake_strokes, inkml
 
     rng = np.random.default_rng(123)
     split_dir = root / split
