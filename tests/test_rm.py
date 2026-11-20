@@ -374,6 +374,23 @@ def test_cli_rmdoc_by_extension_and_alongside_pdf(tmp_path, fake_default_bank, c
     assert capsys.readouterr().err.count("wrote ") == 1
 
 
+def test_cli_rejects_identical_pdf_and_rmdoc_paths(tmp_path, fake_default_bank, capsys):
+    src = tmp_path / "notes.md"
+    src.write_text("# Test\n\nTekst.\n", encoding="utf-8")
+
+    same = tmp_path / "same.pdf"
+    assert cli.render_main([str(src), "-o", str(same), "--rmdoc", str(same)]) == 2
+    assert not same.exists()
+    err = capsys.readouterr().err
+    assert "error:" in err and "--rmdoc" in err
+
+    # Implicit default PDF output colliding with --rmdoc is also rejected.
+    default_pdf = tmp_path / "notes.pdf"
+    assert cli.render_main([str(src), "--rmdoc", str(default_pdf)]) == 2
+    assert not default_pdf.exists()
+    assert "--rmdoc" in capsys.readouterr().err
+
+
 # --------------------------------------------------------------------------
 # Geometry cross-check: rmc SVG conversion vs DeepCursive PDF streams
 # --------------------------------------------------------------------------

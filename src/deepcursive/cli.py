@@ -55,6 +55,10 @@ def _run_render(args: argparse.Namespace) -> int:
         print(f"error: {args.input} does not exist", file=sys.stderr)
         return 2
     output = args.output or args.input.with_suffix(".pdf")
+    rmdoc = getattr(args, "rmdoc", None)
+    if rmdoc is not None and output.suffix.lower() != ".rmdoc" and output.resolve() == rmdoc.resolve():
+        print(f"error: --rmdoc path {rmdoc} must differ from output path {output}", file=sys.stderr)
+        return 2
     writer = None
     if args.style != "generic":
         from .styles import StyleError, load_style
@@ -65,7 +69,6 @@ def _run_render(args: argparse.Namespace) -> int:
         except StyleError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 2
-    rmdoc = getattr(args, "rmdoc", None)
     try:
         if rmdoc is not None:
             require_rmscene()
