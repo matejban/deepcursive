@@ -16,7 +16,8 @@ This is the training-free proof of concept ("track A"):
   composed from the base letter and a drawn mark.
 - **Output** is strokes only (no fonts, no images): a 445 × 594 pt page,
   1.27 pt round pen, baselines on the 16.49 pt squared-paper grid, like a
-  reMarkable export.
+  reMarkable export. By default the text leans right and the page is airy
+  (see [Look](#look)); `--layout compact` gives the original dense print.
 
 A per-document seed fixes the "hand" (which variants of each symbol are used,
 chosen to be mutually similar) and all imperfections (baseline wave, slant,
@@ -41,9 +42,14 @@ that contains `mathwriting-2024/`). Without installing the package:
 `PYTHONPATH=src python -m deepcursive.cli render INPUT -o OUT.pdf`.
 
 ```
-render INPUT -o OUT.pdf|OUT.rmdoc [--rmdoc OUT.rmdoc] [--engine mathtext|model] [--style NAME] [--seed N] [--grid] [--verbose] [--strict]
+render INPUT -o OUT.pdf|OUT.rmdoc [--rmdoc OUT.rmdoc] [--engine mathtext|model]
+                                  [--layout airy|compact] [--slant DEGREES]
+                                  [--style NAME] [--seed N] [--grid] [--verbose] [--strict]
 deepcursive render INPUT -o OUT.pdf|OUT.rmdoc ...
 ```
+
+- `--layout` chooses the look (below); `--slant DEGREES` sets the lean of
+  the handwriting (0 = upright, between -30 and 30; default: the layout's).
 
 - `INPUT` is `.md` or `.tex` (chosen by extension).
 - `-o OUT.rmdoc` writes an editable reMarkable v6 notebook archive directly;
@@ -61,10 +67,43 @@ deepcursive render INPUT -o OUT.pdf|OUT.rmdoc ...
   `\input` file, figure, text the parser had to leave out) is written as its
   source text, as its plain text or as a placeholder, and listed in the
   report. A formula or table that only fits when scaled below the readable
-  minimum (72 % for formulas, 60 % for tables) is still written, scaled, and
+  minimum (72 % for formulas, 60 % for tables in the compact layout; see
+  [Look](#look)) is still written, scaled, and
   reported as `scaled`. `--strict` exits with code 3 if anything was lost,
   unknown, written as source text or scaled below the minimum (figure
   placeholders alone do not fail it).
+
+### Look
+
+Two layout presets (`deepcursive.layout.LAYOUT_PRESETS`):
+
+| | `airy` (default) | `compact` |
+|---|---|---|
+| body text | 16 pt | 12.5 pt |
+| headings (levels 1–3) | 1.7 / 1.4 / 1.2 × text, as written | 1.55 / 1.25 / 1.05 × text, in capitals |
+| display formulas | 1.05 × text | 1.15 × text |
+| space between words | 0.75 em | 0.68 em |
+| ink clearance between lines | 6 pt, at least 2 rows per line | 2.6 pt, at least 1 row |
+| between blocks | one more blank row | — |
+| list items | a blank row between items | — |
+| footnotes | 0.72 × text | 0.82 × text |
+| slant | 8.5° | 0° (upright) |
+
+`airy` is closer to real lecture notes; `compact` is the original dense,
+upright print and renders byte-identically to earlier versions for the
+same seed (`--layout compact`). `--layout compact --slant 8.5` is the dense
+layout with leaning text.
+
+The slant is part of the layout, not a post-processing step: every letter
+is sheared around its baseline before letters and words are spaced, so line
+breaking, table cells, footnotes, page breaks and the spacing of lines see
+the final ink. Inline formulas lean half as much as the text, display
+formulas stay upright. With a slant, the hand also prefers symbol variants
+that lean at least as much (a hand that leans more keeps its own lean).
+
+The readable minimum of `--strict` (72 % for formulas, 60 % for tables) is
+defined for the compact sizes; with bigger letters the same smallest letter
+size is allowed (e.g. display formulas in `airy` down to about 62 %).
 
 ### Supported input
 
