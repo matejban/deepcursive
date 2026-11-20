@@ -32,4 +32,5 @@ testpaths = ["tests"]
 pythonpath = ["src"]
 markers = [
     "data: needs the MathWriting dataset under the data directory (skipped when absent)",
+    "judge: runs a real recognizer in .venv-eval (skipped when absent)",
 ]
