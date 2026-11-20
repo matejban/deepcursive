@@ -98,14 +98,29 @@ def render_file(
     output_path: str | Path,
     **kwargs,
 ) -> RenderResult:
-    """Render a ``.md`` or ``.tex`` file to a PDF file."""
+    """Render a ``.md`` or ``.tex`` file to a PDF or ``.rmdoc`` file."""
+    out = Path(output_path)
+    is_rmdoc = out.suffix.lower() == ".rmdoc"
+    if is_rmdoc:
+        from .rm import require_rmscene
+
+        require_rmscene()
     source = Path(input_path).read_text(encoding="utf-8")
     doc = parse(source, kind_of(input_path))
     result = render_document(doc, **kwargs)
-    out = Path(output_path)
     if out.parent and not out.parent.exists():
         out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_bytes(result.pdf)
+    if is_rmdoc:
+        from .rm import write_rmdoc
+
+        options = kwargs.get("options")
+        rm_kwargs = {"name": out.stem, "grid": bool(kwargs.get("grid", False))}
+        if options is not None:
+            rm_kwargs["width"] = options.page_width
+            rm_kwargs["height"] = options.page_height
+        write_rmdoc(out, result.pages, **rm_kwargs)
+    else:
+        out.write_bytes(result.pdf)
     return result
 
 

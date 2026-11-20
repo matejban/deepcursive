@@ -22,7 +22,10 @@ def _seed(value: str) -> int:
 
 def _add_render_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("input", type=Path, help="input notes (.md or .tex)")
-    parser.add_argument("-o", "--output", type=Path, help="output PDF (default: INPUT with .pdf)")
+    parser.add_argument("-o", "--output", type=Path,
+                        help="output file (.pdf or .rmdoc; default: INPUT with .pdf)")
+    parser.add_argument("--rmdoc", type=Path,
+                        help="also write an editable reMarkable .rmdoc archive")
     parser.add_argument("--engine", choices=ENGINE_NAMES, default="mathtext",
                         help="formula engine (default: mathtext; 'model' falls back to mathtext)")
     parser.add_argument("--seed", type=_seed, default=0,
@@ -40,6 +43,7 @@ def _add_render_args(parser: argparse.ArgumentParser) -> None:
 
 def _run_render(args: argparse.Namespace) -> int:
     from .render import kind_of, render_file, report
+    from .rm import RmSceneUnavailable, require_rmscene, write_cli_rmdoc
     from .symbols import SymbolBankUnavailable
 
     try:
@@ -61,10 +65,14 @@ def _run_render(args: argparse.Namespace) -> int:
         except StyleError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 2
+    rmdoc = getattr(args, "rmdoc", None)
     try:
+        if rmdoc is not None:
+            require_rmscene()
         result = render_file(args.input, output, engine=args.engine, seed=args.seed, grid=args.grid,
                              writer=writer)
-    except SymbolBankUnavailable as exc:
+        extra_rmdoc = write_cli_rmdoc(result, output, rmdoc, grid=args.grid)
+    except (SymbolBankUnavailable, RmSceneUnavailable) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     if args.verbose:
@@ -73,7 +81,10 @@ def _run_render(args: argparse.Namespace) -> int:
             from .styles import origin_report
 
             print(origin_report(writer, result.coverage), file=sys.stderr)
-    print(f"wrote {output} ({len(result.pages)} page{'s' if len(result.pages) != 1 else ''})", file=sys.stderr)
+    pages_label = f"{len(result.pages)} page{'s' if len(result.pages) != 1 else ''}"
+    print(f"wrote {output} ({pages_label})", file=sys.stderr)
+    if extra_rmdoc is not None:
+        print(f"wrote {extra_rmdoc} ({pages_label})", file=sys.stderr)
     if getattr(args, "strict", False) and result.strict_failures:
         print(f"strict: {len(result.strict_failures)} problem(s):", file=sys.stderr)
         for issue in result.strict_failures:
