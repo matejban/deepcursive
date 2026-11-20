@@ -233,3 +233,12 @@ def test_continuation_list_item_has_no_marker(synthetic_bank):
     doc = Document([ListBlock([ListItem([Text("nastavak")], marker="")])])
     pts = np.concatenate(layout_document(doc, setter)[0].strokes)
     assert pts[:, 0].min() > opt.text_left + opt.pitch - 2.0  # only the text, at the item indent
+
+
+def test_formula_refused_by_both_engines_is_only_reported_as_unsupported(synthetic_bank):
+    picky = _PickyEngine(synthetic_bank)
+    setter, warnings = _setter(synthetic_bank, engine=picky)
+    bad = r"a+\begin{tabular}a\end{tabular}"
+    layout_document(Document([Paragraph([Math(bad)])]), setter)
+    assert setter.engine_fallbacks == []
+    assert setter.unsupported == [bad]

@@ -80,3 +80,20 @@ def test_cli_rejects_unknown_extension(tmp_path, capsys):
     src.write_text("x")
     assert cli.render_main([str(src)]) == 2
     assert "unknown input type" in capsys.readouterr().err
+
+
+def test_model_fallback_to_mathtext_tries_each_formula_once(monkeypatch, synthetic_bank):
+    monkeypatch.setitem(sys.modules, "deepcursive.engines.model", None)
+    bad = r"\begin{tabular}a\end{tabular}"
+    calls = []
+    real = MathtextEngine.render
+
+    def counting(self, latex, rng, **kw):
+        calls.append(latex)
+        return real(self, latex, rng, **kw)
+
+    monkeypatch.setattr(MathtextEngine, "render", counting)
+    result = render_document(parse(f"Tekst ${bad}$ i $x$.", "markdown"), engine="model", bank=synthetic_bank)
+    assert result.unsupported == [bad]
+    assert result.engine_fallbacks == []
+    assert calls.count(bad) == 1

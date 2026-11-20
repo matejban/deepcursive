@@ -285,11 +285,13 @@ class InkSetter:
                 raise
             self.warn(f"engine '{getattr(self.engine, 'name', '?')}' failed on {latex!r}: {exc}")
         if self.fallback is not None and self.fallback is not self.engine:
-            self.engine_fallbacks.append(latex)
             try:
-                return formula_box(self._render(self.fallback, latex, inline), size)
+                box = formula_box(self._render(self.fallback, latex, inline), size)
             except UnsupportedFormula:
                 pass
+            else:
+                self.engine_fallbacks.append(latex)  # only when the fallback did it
+                return box
         self.unsupported.append(latex)
         self.warn(f"cannot lay out formula {latex!r}; writing its source instead")
         words = [self.word(w, size) for w in latex.split()]

@@ -68,6 +68,10 @@ def render_document(
     writer = GlyphWriter(bank, style_seed=seed, jitter=jitter)
     fallback = MathtextEngine(bank, writer=writer)
     formula_engine = fallback if engine == "mathtext" else get_engine(engine, bank=bank, writer=writer)
+    if isinstance(formula_engine, MathtextEngine):
+        # Mathtext already (also when 'model' was unavailable): the same object, so
+        # that a refused formula is not tried twice.
+        fallback = formula_engine
     rng = np.random.default_rng([int(seed), 0xD0C])
     options = options or LayoutOptions()
     setter = InkSetter(writer, formula_engine, fallback, options, rng, warn=warn)
