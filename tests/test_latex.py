@@ -1,4 +1,4 @@
-from deepcursive.document import Heading, Math, Paragraph, Text
+from deepcursive.document import Heading, LineBreak, Math, MathRows, Paragraph, Text
 from deepcursive.latex import latex_to_text, parse_latex
 
 DOC = r"""
@@ -39,19 +39,22 @@ def test_parse_latex_document_structure():
     kinds = [type(b).__name__ for b in blocks]
     assert kinds == [
         "Heading", "Heading", "Paragraph", "Paragraph", "Heading",
-        "DisplayMath", "DisplayMath", "DisplayMath", "DisplayMath", "ListBlock", "CodeBlock",
+        "DisplayMath", "DisplayMath", "MathRows", "ListBlock", "CodeBlock",
     ]
     title, sec, p1, p2, sub = blocks[:5]
     assert title.inlines == [Text("Bilješke")] and title.level == 1
     assert sec.level == 2 and sub.level == 3  # sections move down below the title
-    assert p1.inlines == [Text("Tekst s "), Math("x^2"), Text(" i "), Math("y"), Text(", masno i koso.")]
+    assert sec.inlines == [Text("1. Uvod")] and sub.inlines == [Text("Detalji")]  # numbered unless starred
+    assert p1.inlines == [Text("Tekst s "), Math("x^2"), Text(" i "), Math("y"), Text(", "), Text("masno", "b"),
+                          Text(" i "), Text("koso", "i"), Text(".")]
     assert p2.inlines == [Text("Drugi odlomak.")]
-    assert [b.latex for b in blocks[5:9]] == ["a = b", "E = mc^2", "f = g", "= h"]
-    items = blocks[9].items
+    assert [(b.latex, b.tag) for b in blocks[5:7]] == [("a = b", None), ("E = mc^2", "(1)")]
+    assert blocks[7].rows == [["f", "= g"], ["", "= h"]] and blocks[7].tags == [None, None]
+    items = blocks[8].items
     assert [(it.marker, it.level, it.inlines[0].text) for it in items] == [
         ("-", 0, "prvi"), ("-", 0, "drugi"), ("1.", 1, "ugniježđen"),
     ]
-    assert blocks[10].lines == ["code here"]
+    assert blocks[9].lines == ["code here"]
 
 
 def test_without_document_environment_whole_text_is_body():
@@ -65,7 +68,7 @@ def test_croatian_accent_commands():
 
 
 def test_text_commands_dashes_and_quotes():
-    assert latex_to_text(r"a--b --- ``c'' 50\% \ref{x}~d") == 'a–b — "c" 50% d'
+    assert latex_to_text(r"a--b --- ``c'' 50\% \ref{x}~d") == "a–b — “c” 50% (?) d"
 
 
 def test_percent_inside_verbatim_is_not_a_comment():
@@ -86,7 +89,7 @@ def test_trailing_backslash_does_not_crash():
 
 def test_dollar_after_a_line_break_opens_math():
     doc = parse_latex(r"a\\$x$ i \$5")
-    assert doc.blocks[0].inlines == [Text("a "), Math("x"), Text(" i $5")]
+    assert doc.blocks[0].inlines == [Text("a"), LineBreak(), Math("x"), Text(" i $5")]
 
 
 def test_display_math_and_text_after_a_nested_list_stay_in_an_item():

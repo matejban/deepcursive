@@ -29,6 +29,8 @@ def _add_render_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--grid", action="store_true", help="draw the squared-paper grid faintly")
     parser.add_argument("-v", "--verbose", action="store_true",
                         help="report pages, glyph coverage and fallbacks on stderr")
+    parser.add_argument("--strict", action="store_true",
+                        help="exit with code 3 if any content was lost, unknown or written as source text")
 
 
 def _run_render(args: argparse.Namespace) -> int:
@@ -52,6 +54,11 @@ def _run_render(args: argparse.Namespace) -> int:
     if args.verbose:
         report(result)
     print(f"wrote {output} ({len(result.pages)} page{'s' if len(result.pages) != 1 else ''})", file=sys.stderr)
+    if getattr(args, "strict", False) and result.strict_failures:
+        print(f"strict: {len(result.strict_failures)} problem(s):", file=sys.stderr)
+        for issue in result.strict_failures:
+            print(f"  {issue.describe()}", file=sys.stderr)
+        return 3
     return 0
 
 

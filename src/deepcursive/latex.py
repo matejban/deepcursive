@@ -1,62 +1,121 @@
-"""Minimal LaTeX front end (the subset used for lecture notes).
+"""LaTeX front end (the subset used for homework and lecture notes).
 
-Supported: the preamble is ignored (``\\title`` is written by ``\\maketitle``),
-``\\section``/``\\subsection``/``\\subsubsection`` (also starred),
-paragraphs, inline math ``$...$`` and ``\\(...\\)``, display math ``\\[...\\]``,
-``$$...$$`` and the ``equation``/``align``/``gather``/``multline`` family (one
-formula per row), ``itemize``/``enumerate`` with ``\\item`` (nested),
-``verbatim``. Text formatting commands keep their argument (``\\textbf{x}``
--> ``x``), Croatian accent commands become letters (``\\v{c}`` -> ``č``), and
-other environments are unwrapped.
+Supported:
+
+* user macros (``\\newcommand``, ``\\def``, ``\\DeclareMathOperator``...,
+  see :mod:`deepcursive.macros`), expanded before parsing;
+* the title block (``\\title``, ``\\author``, ``\\date``, ``\\maketitle``);
+  the rest of the preamble is ignored (``babel`` with ``croatian`` switches
+  the names "Tablica", "Slika"... to Croatian);
+* numbered and starred ``\\section``/``\\subsection``/``\\subsubsection``,
+  run-in ``\\paragraph``;
+* paragraphs with ``\\textbf``/``\\textit``/``\\emph``/``\\underline``,
+  ``\\footnote``, ``\\\\`` and ``\\newline``, ``\\hspace``, ``~``, dashes,
+  quotes, accents and escaped characters; ``\\ref``/``\\eqref``/``\\cite``
+  are resolved (``(?)`` when the label is unknown);
+* inline math ``$...$`` and ``\\(...\\)``; display math ``\\[...\\]``,
+  ``$$...$$`` and the ``equation``/``align``/``gather``/``multline``/
+  ``eqnarray`` family with equation numbers, ``\\tag`` and ``\\label``;
+* ``itemize``/``enumerate``/``description`` (nested), ``verbatim``,
+  ``quote``, ``center``, theorem-like environments (also ``\\newtheorem``),
+  ``thebibliography``;
+* tables (``tabular``/``array`` with ``\\hline``, ``\\cline``,
+  ``\\multicolumn`` and ``\\caption``) and figures (an empty frame with the
+  caption, :mod:`deepcursive.tables`);
+* ``\\vspace``/``\\bigskip``, ``\\newpage``/``\\clearpage``.
+
+What is not understood is never dropped silently: it is reported as an
+:class:`~deepcursive.document.Issue` (the layout lists them with the page).
 """
 
 from __future__ import annotations
 
+import datetime
 import re
+from dataclasses import dataclass, field
 
+from .displaymath import DISPLAY_ENVS, Numbering, parse_display
 from .document import (
     Block,
     CodeBlock,
     DisplayMath,
     Document,
+    Figure,
+    Footnote,
     Heading,
     Inline,
+    Issue,
+    LineBreak,
     ListBlock,
     ListItem,
     Math,
+    MathRows,
+    Note,
+    PageBreak,
     Paragraph,
     Rule,
+    Space,
+    Table,
     Text,
+    VSpace,
     merge_text,
-    split_display,
+    plain_text,
 )
+from .macros import expand_macros
+from .tables import parse_tabular
 
-_DISPLAY_ENVS = (
-    "equation", "align", "alignat", "gather", "multline", "flalign", "eqnarray",
-    "displaymath", "math",
-)
 _LIST_ENVS = ("itemize", "enumerate", "description")
 _VERBATIM_ENVS = ("verbatim", "lstlisting", "minted")
+_TABULAR_ENVS = ("tabular", "tabularx", "tabulary", "longtable", "array", "supertabular")
+_PICTURE_ENVS = ("tikzpicture", "picture", "pgfpicture", "circuitikz", "axis")
 _SECTION_LEVELS = {
     "part": 1, "chapter": 1, "section": 1, "subsection": 2, "subsubsection": 3,
-    "paragraph": 3, "subparagraph": 3,
 }
+_THEOREMS = {
+    # env: (Croatian, English, numbered)
+    "theorem": ("Teorem", "Theorem", True), "teorem": ("Teorem", "Theorem", True),
+    "lemma": ("Lema", "Lemma", True), "corollary": ("Korolar", "Corollary", True),
+    "proposition": ("Propozicija", "Proposition", True),
+    "definition": ("Definicija", "Definition", True), "definicija": ("Definicija", "Definition", True),
+    "example": ("Primjer", "Example", True), "primjer": ("Primjer", "Example", True),
+    "remark": ("Napomena", "Remark", True), "napomena": ("Napomena", "Remark", True),
+    "exercise": ("Zadatak", "Exercise", True), "zadatak": ("Zadatak", "Exercise", True),
+    "solution": ("Rješenje", "Solution", False), "rjesenje": ("Rješenje", "Solution", False),
+    "proof": ("Dokaz", "Proof", False), "dokaz": ("Dokaz", "Proof", False),
+}
+_NAMES = {
+    "table": ("Tablica", "Table"), "figure": ("Slika", "Figure"),
+    "abstract": ("Sažetak", "Abstract"), "references": ("Literatura", "References"),
+}
+_MONTHS_HR = ("siječnja", "veljače", "ožujka", "travnja", "svibnja", "lipnja", "srpnja",
+              "kolovoza", "rujna", "listopada", "studenoga", "prosinca")
 
-# Commands whose (single, braced) argument is dropped together with them.
-_DROP_WITH_ARG = frozenset(
-    "label ref eqref cite pageref vspace hspace vskip hskip includegraphics "
-    "footnote thanks url bibliography bibliographystyle input include "
-    "setlength addtolength pagestyle thispagestyle newcommand renewcommand "
-    "usepackage documentclass".split()
-)
-# Commands that produce nothing.
+# Commands that produce nothing (layout tuning, font switches...).
 _DROP = frozenset(
-    "maketitle tableofcontents noindent centering raggedright raggedleft newline "
-    "linebreak par smallskip medskip bigskip indent clearpage newpage pagebreak "
-    "hfill vfill quad qquad small large Large LARGE huge Huge normalsize "
-    "footnotesize scriptsize tiny bfseries itshape mdseries rmfamily sffamily "
-    "ttfamily upshape normalfont item".split()
+    "noindent centering raggedright raggedleft linebreak nolinebreak indent hfill vfill hfil "
+    "small large Large LARGE huge Huge normalsize footnotesize scriptsize tiny bfseries itshape "
+    "mdseries rmfamily sffamily ttfamily upshape normalfont slshape scshape em bf it rm sf tt sl sc "
+    "item protect relax smallskip medskip bigskip par strut displaystyle textstyle "
+    "maketitle tableofcontents listoffigures listoftables appendix frenchspacing sloppy fussy "
+    "null leavevmode allowbreak break nobreak onecolumn twocolumn selectfont footnotemark "
+    "printbibliography hline".split()
 )
+# Commands whose arguments are dropped with them (all braced arguments that follow).
+_DROP_WITH_ARGS = {
+    "vspace": 1, "vskip": 0, "hskip": 0, "setlength": 2, "addtolength": 2, "setcounter": 2,
+    "addtocounter": 2, "pagestyle": 1, "thispagestyle": 1, "pagenumbering": 1, "bibliographystyle": 1,
+    "color": 1, "phantom": 1, "vphantom": 1, "hyphenation": 1, "geometry": 1, "graphicspath": 1,
+    "usetikzlibrary": 1, "linespread": 1, "fontsize": 2, "enlargethispage": 1, "nocite": 1,
+    "newtheorem": 2, "theoremstyle": 1, "numberwithin": 2, "captionsetup": 1, "hypersetup": 1,
+    "newcounter": 1, "renewcommand": 0, "usepackage": 1, "documentclass": 1, "label": 1,
+}
+_STYLE_CMDS = {"textbf": "b", "textit": "i", "emph": "i", "textsl": "i", "underline": "u", "uline": "u"}
+_PLAIN_CMDS = frozenset(
+    "texttt textrm textsf textup textnormal mbox text textsc textmd hbox fbox framebox "
+    "makebox textsuperscript textsubscript ensuremath".split()
+)
+_DECLARATIONS = {"bfseries": "b", "bf": "b", "itshape": "i", "it": "i", "em": "i", "slshape": "i",
+                 "sl": "i"}
 _ACCENTS = {
     ("v", "c"): "č", ("v", "C"): "Č", ("v", "s"): "š", ("v", "S"): "Š",
     ("v", "z"): "ž", ("v", "Z"): "Ž", ("'", "c"): "ć", ("'", "C"): "Ć",
@@ -64,11 +123,34 @@ _ACCENTS = {
     ('"', "a"): "ä", ('"', "o"): "ö", ('"', "u"): "ü",
 }
 _SYMBOLS = {
-    "dj": "đ", "DJ": "Đ", "ss": "ß", "ldots": "...", "dots": "...", "LaTeX": "LaTeX",
-    "TeX": "TeX", "textendash": "–", "textemdash": "—", "%": "%", "&": "&", "$": "$",
-    "#": "#", "_": "_", "{": "{", "}": "}", " ": " ", ",": " ", ";": " ", "!": "",
-    "textbackslash": "\\", "S": "§",
+    "dj": "đ", "DJ": "Đ", "ss": "ß", "ldots": "...", "dots": "...", "textellipsis": "...",
+    "LaTeX": "LaTeX", "TeX": "TeX", "textendash": "–", "textemdash": "—", "%": "%", "&": "&",
+    "$": "$", "#": "#", "_": "_", "{": "{", "}": "}", "textbackslash": "\\", "S": "§",
+    "copyright": "©", "textdegree": "°", "degree": "°", "euro": "€", "texteuro": "€",
+    "textasciitilde": "~", "textasciicircum": "^", "textbar": "|", "textless": "<",
+    "textgreater": ">", "-": "", "/": "", "@": "", "checkmark": "✓", "textbullet": "•",
+    "glqq": "„", "grqq": "“", "quotedblbase": "„", "textquotedblleft": "“",
+    "textquotedblright": "”", "aa": "å", "o": "ø", "O": "Ø", "l": "ł", "L": "Ł", "i": "i",
 }
+_TEXT_SPACES = {" ": 0.33, ",": 0.17, ";": 0.28, ":": 0.22, "!": 0.0, "quad": 1.0, "qquad": 2.0,
+                "enspace": 0.5, "thinspace": 0.17, "enskip": 0.5, "space": 0.33}
+
+# Length units in ems of 10 pt text (LaTeX article: \textwidth = 345 pt).
+_UNITS = {"em": 1.0, "ex": 0.43, "pt": 0.1, "bp": 0.1, "mm": 0.2845, "cm": 2.845, "in": 7.227,
+          "pc": 1.2}
+TEXTWIDTH_EM = 34.5
+
+
+def length_em(spec: str) -> float | None:
+    """A LaTeX length (``2cm``, ``0.5\\textwidth``, ``1em``) in ems, or ``None``."""
+    spec = spec.strip()
+    m = re.fullmatch(r"(-?[\d.]*)\s*\\(textwidth|linewidth|columnwidth|hsize)", spec)
+    if m:
+        return float(m.group(1) or 1.0) * TEXTWIDTH_EM
+    m = re.fullmatch(r"(-?[\d.]+)\s*([a-z]{2})(\s*(plus|minus).*)?", spec)
+    if m and m.group(2) in _UNITS:
+        return float(m.group(1)) * _UNITS[m.group(2)]
+    return None
 
 
 # Verbatim material in which "%" is not a comment.
@@ -96,96 +178,80 @@ def _braced(text: str, start: int) -> tuple[str, int] | None:
     if start >= len(text) or text[start] != "{":
         return None
     depth = 0
-    for i in range(start, len(text)):
+    i = start
+    while i < len(text):
         c = text[i]
         if c == "\\":
+            i += 2
             continue
-        if c == "{" and (i == 0 or text[i - 1] != "\\"):
+        if c == "{":
             depth += 1
-        elif c == "}" and text[i - 1] != "\\":
+        elif c == "}":
             depth -= 1
             if depth == 0:
                 return text[start + 1 : i], i + 1
+        i += 1
     return text[start + 1 :], len(text)
 
 
-def latex_to_text(text: str) -> str:
-    """Plain text of a run of LaTeX text (no math inside)."""
-    out: list[str] = []
-    i = 0
-    n = len(text)
-    while i < n:
-        c = text[i]
-        if c == "\\":
-            if i + 1 < n and text[i + 1] == "\\":
-                out.append(" ")
-                i += 2
-                continue
-            m = re.match(r"\\([A-Za-z]+|.)\*?", text[i:])
-            if m is None:
-                i += 1
-                continue
-            name = m.group(1)
-            j = i + m.end()
-            # Accents: \v{c}, \v c, \'c, \'{c}
-            if name in ("v", "'", "`", '"', "^", "~", "c", "u", "H"):
-                k = j
-                while k < n and text[k] == " " and name.isalpha():
-                    k += 1
-                arg = _braced(text, k)
-                letter, end = (arg[0].strip(), arg[1]) if arg else (text[k : k + 1], k + 1)
-                if (name, letter) in _ACCENTS:
-                    out.append(_ACCENTS[(name, letter)])
-                    i = end
-                    continue
-                if name in "'\"`^~" and letter:
-                    out.append(letter)
-                    i = end
-                    continue
-            if name in _SYMBOLS:
-                out.append(_SYMBOLS[name])
-                if name.isalpha():  # a control word swallows the spaces after it
-                    while j < n and text[j] in " \t":
-                        j += 1
-                    if text.startswith("{}", j):
-                        j += 2
-                i = j
-                continue
-            while j < n and text[j] == "[":  # optional arguments
-                close = text.find("]", j)
-                j = close + 1 if close >= 0 else n
-            if name in _DROP_WITH_ARG:
-                arg = _braced(text, j)
-                i = arg[1] if arg else j
-                continue
-            if name in _DROP:
-                i = j
-                continue
-            # Any other command: keep the text of its arguments.
-            i = j
-            continue
-        if c in "{}":
-            i += 1
-            continue
-        if c == "~":
-            out.append(" ")
-            i += 1
-            continue
-        if text.startswith("---", i):
-            out.append("—")
-            i += 3
-            continue
-        if text.startswith("--", i):
-            out.append("–")
-            i += 2
-            continue
-        if text.startswith("``", i) or text.startswith("''", i):
-            out.append('"')
-            i += 2
-            continue
-        out.append(c)
+def _skip_ws(text: str, i: int) -> int:
+    while i < len(text) and text[i] in " \t\n":
         i += 1
-    return re.sub(r"[ \t\r\n]+", " ", "".join(out))
+    return i
+
+
+def _arg(text: str, i: int) -> tuple[str, int] | None:
+    """Braced argument after optional whitespace."""
+    j = _skip_ws(text, i)
+    return _braced(text, j)
+
+
+def _opt(text: str, i: int) -> tuple[str | None, int]:
+    """Optional ``[...]`` argument after optional whitespace."""
+    j = _skip_ws(text, i)
+    if j < len(text) and text[j] == "[":
+        depth = 0
+        k = j + 1
+        while k < len(text):
+            if text[k] == "{":
+                depth += 1
+            elif text[k] == "}":
+                depth -= 1
+            elif text[k] == "]" and depth == 0:
+                return text[j + 1 : k], k + 1
+            k += 1
+    return None, i
+
+
+@dataclass
+class _State:
+    """Document-wide state shared by nested parsers."""
+
+    croatian: bool = False
+    numbering: Numbering = field(default_factory=Numbering)
+    sections: list[int] = field(default_factory=lambda: [0, 0, 0])
+    tables: int = 0
+    figures: int = 0
+    footnotes: int = 0
+    theorems: dict[str, int] = field(default_factory=dict)
+    theorem_names: dict[str, tuple[str, bool]] = field(default_factory=dict)
+    citations: dict[str, str] = field(default_factory=dict)
+    #: What ``\label`` refers to at this point (section, table... number).
+    current_label: str = "?"
+    #: Labels known from the first pass (forward references).
+    known: dict[str, str] = field(default_factory=dict)
+    #: Title, author and date from the preamble.
+    meta: dict = field(default_factory=dict)
+    #: 1 when the title takes the top heading level.
+    section_offset: int = 0
+
+    def name(self, key: str) -> str:
+        hr, en = _NAMES[key]
+        return hr if self.croatian else en
+
+    def ref(self, key: str) -> str | None:
+        key = key.strip()
+        return self.numbering.labels.get(key) or self.known.get(key)
 
 
 # \( ... \), an escaped character (skipped: "\$" is a dollar, "\\" a line
@@ -193,27 +259,336 @@ def latex_to_text(text: str) -> str:
 _INLINE_MATH = re.compile(r"\\\((.+?)\\\)|\\.|\$((?:\\.|[^$\\])+?)\$", re.DOTALL)
 
 
-def parse_inline(text: str) -> list[Inline]:
+class _InlineParser:
+    """Text with inline math -> inline items."""
+
+    def __init__(self, state: _State, issues: list[Issue]):
+        self.state = state
+        self.issues = issues
+
+    def issue(self, kind: str, source: str, reason: str) -> None:
+        self.issues.append(Issue(kind, source, reason))
+
+    def math(self, latex: str) -> str:
+        """Resolve references and drop labels inside a formula."""
+        st = self.state
+
+        def ref(m: re.Match) -> str:
+            value = st.ref(m.group(2))
+            if value is None:
+                return r"\text{(?)}"
+            return r"\text{(%s)}" % value if m.group(1) == "eqref" else r"\text{%s}" % value
+
+        latex = re.sub(r"\\(eqref|ref|autoref|cref)\s*\{([^{}]*)\}", ref, latex)
+        latex = re.sub(r"\\label\s*\{[^{}]*\}", " ", latex)
+        return " ".join(latex.split())
+
+    def parse(self, text: str, style: str = "") -> list[Inline]:
+        out = self._scan(text, style)
+        return _tidy(out)
+
+    def _scan(self, text: str, style: str) -> list[Inline]:
+        out: list[Inline] = []
+        buf: list[str] = []
+
+        def flush() -> None:
+            if buf:
+                out.append(Text("".join(buf), style))
+                buf.clear()
+
+        i = 0
+        n = len(text)
+        while i < n:
+            c = text[i]
+            if c == "$" or text.startswith(r"\(", i):
+                m = _INLINE_MATH.match(text, i)
+                if m and (m.group(1) is not None or m.group(2) is not None):
+                    flush()
+                    latex = self.math((m.group(1) or m.group(2) or "").strip())
+                    if latex:
+                        out.append(Math(latex))
+                    i = m.end()
+                    continue
+                if c == "$":
+                    self.issue("raw", text[i : i + 30], "unmatched $")
+                    buf.append("$")
+                    i += 1
+                    continue
+            if c == "\\":
+                i = self._command(text, i, style, out, buf, flush)
+                continue
+            if c == "{":
+                grp = _braced(text, i)
+                content, end = grp if grp else (text[i + 1 :], n)
+                dm = re.match(r"\s*\\([A-Za-z]+)\b\s*", content)
+                inner = style
+                if dm and dm.group(1) in _DECLARATIONS:
+                    inner = _add_style(style, _DECLARATIONS[dm.group(1)])
+                    content = content[dm.end() :]
+                flush()
+                out.extend(self._scan(content, inner))
+                i = end
+                continue
+            if c == "}":
+                i += 1
+                continue
+            if c == "~":
+                buf.append("\u00a0")
+                i += 1
+                continue
+            if text.startswith("---", i):
+                buf.append("—")
+                i += 3
+                continue
+            if text.startswith("--", i):
+                buf.append("–")
+                i += 2
+                continue
+            if text.startswith("``", i):
+                buf.append("“")
+                i += 2
+                continue
+            if text.startswith("''", i):
+                buf.append("”")
+                i += 2
+                continue
+            if text.startswith(",,", i):
+                buf.append("„")
+                i += 2
+                continue
+            if c == "&":  # alignment tab outside a table: a space
+                buf.append(" ")
+                i += 1
+                continue
+            buf.append(c)
+            i += 1
+        flush()
+        return out
+
+    def _command(self, text, i, style, out, buf, flush) -> int:
+        n = len(text)
+        st = self.state
+        if text.startswith("\\\\", i):
+            flush()
+            out.append(LineBreak())
+            j = i + 2
+            m = re.match(r"\*?(\s*\[[^\]]*\])?", text[j:])
+            return j + (m.end() if m else 0)
+        m = re.match(r"\\([A-Za-z]+|.)(\*?)", text[i:])
+        if m is None:
+            return i + 1
+        name = m.group(1)
+        j = i + m.end()
+        # Accents: \v{c}, \v c, \'c, \'{c}
+        if name in ("v", "'", "`", '"', "^", "~", "c", "u", "H", "=", "."):
+            k = j
+            while k < n and text[k] == " " and name.isalpha():
+                k += 1
+            grp = _braced(text, k)
+            letter, end = (grp[0].strip(), grp[1]) if grp else (text[k : k + 1], k + 1)
+            if (name, letter) in _ACCENTS:
+                buf.append(_ACCENTS[(name, letter)])
+                return end
+            if letter and (name in "'\"`^~=." or len(letter) == 1):
+                buf.append(letter)
+                return end
+        if name in _TEXT_SPACES:
+            flush()
+            em = _TEXT_SPACES[name]
+            if name in (" ", ",", ";", ":", "space"):
+                buf.append(" " if em >= 0.3 else "\u00a0")
+            elif em > 0:
+                out.append(Space(em))
+            return _after_word(text, j) if name.isalpha() else j
+        if name in _SYMBOLS:
+            buf.append(_SYMBOLS[name])
+            return _after_word(text, j) if name.isalpha() else j
+        if name == "today":
+            d = datetime.date.today()
+            buf.append(f"{d.day}. {_MONTHS_HR[d.month - 1]} {d.year}." if st.croatian
+                       else d.strftime("%B %-d, %Y"))
+            return _after_word(text, j)
+        if name == "newline":
+            flush()
+            out.append(LineBreak())
+            return _after_word(text, j)
+        if name in _STYLE_CMDS or name in _PLAIN_CMDS:
+            _, j = _opt(text, j)
+            if name in ("makebox", "framebox"):
+                _, j = _opt(text, j)
+            grp = _arg(text, j)
+            if grp is None:
+                return j
+            flush()
+            inner = _add_style(style, _STYLE_CMDS[name]) if name in _STYLE_CMDS else style
+            if name == "ensuremath":
+                out.append(Math(self.math(grp[0])))
+            else:
+                out.extend(self._scan(grp[0], inner))
+            return grp[1]
+        if name in ("footnote", "thanks"):
+            _, j = _opt(text, j)
+            grp = _arg(text, j)
+            if grp is None:
+                return j
+            flush()
+            st.footnotes += 1
+            out.append(Footnote(st.footnotes, tuple(self.parse(grp[0]))))
+            return grp[1]
+        if name in ("ref", "pageref", "autoref", "cref", "Cref", "eqref"):
+            grp = _arg(text, j)
+            if grp is None:
+                return j
+            value = st.ref(grp[0])
+            if value is None:
+                buf.append("(?)")
+                self.issue("unknown", m.group(0) + "{" + grp[0] + "}", "reference to an unknown label")
+            elif name == "eqref":
+                buf.append(f"({value})")
+            else:
+                buf.append(value)
+            return grp[1]
+        if name == "cite":
+            note, j = _opt(text, j)
+            grp = _arg(text, j)
+            if grp is None:
+                return j
+            keys = [k.strip() for k in grp[0].split(",")]
+            nums = []
+            for k in keys:
+                if k in st.citations:
+                    nums.append(st.citations[k])
+                else:
+                    nums.append("?")
+                    self.issue("unknown", r"\cite{%s}" % k, "citation of an unknown key")
+            buf.append("[" + ", ".join(nums) + (f", {note}" if note else "") + "]")
+            return grp[1]
+        if name == "label":
+            grp = _arg(text, j)
+            if grp is None:
+                return j
+            st.numbering.labels[grp[0].strip()] = st.current_label
+            return grp[1]
+        if name == "url" or name == "path":
+            grp = _arg(text, j)
+            if grp is None:
+                return j
+            buf.append(grp[0])
+            return grp[1]
+        if name == "href":
+            grp = _arg(text, j)
+            grp2 = _arg(text, grp[1]) if grp else None
+            if grp2 is None:
+                return j
+            flush()
+            out.extend(self._scan(grp2[0], style))
+            return grp2[1]
+        if name == "textcolor":
+            grp = _arg(text, j)
+            grp2 = _arg(text, grp[1]) if grp else None
+            if grp2 is None:
+                return j
+            flush()
+            out.extend(self._scan(grp2[0], style))
+            return grp2[1]
+        if name in ("hspace", "hspace*"):
+            grp = _arg(text, j)
+            if grp is None:
+                return j
+            em = length_em(grp[0])
+            flush()
+            if em is not None and em > 0.4:
+                out.append(Space(min(em, 20.0)))
+            elif em is None or em > 0:
+                buf.append(" ")
+            return grp[1]
+        if name in ("input", "include", "bibliography", "includepdf"):
+            grp = _arg(text, j)
+            self.issue("lost", m.group(0) + ("{%s}" % grp[0] if grp else ""), "external file not included")
+            return grp[1] if grp else j
+        if name in _DROP_WITH_ARGS:
+            k = j
+            for _ in range(max(1, _DROP_WITH_ARGS[name])):
+                _, k = _opt(text, k)
+                grp = _arg(text, k)
+                if grp is None:
+                    break
+                k = grp[1]
+            return k
+        if name in _DROP:
+            return _after_word(text, j) if name.isalpha() else j
+        if name == "item":
+            return j
+        # Unknown command: keep the text of its arguments, report it.
+        self.issue("unknown", m.group(0), "unknown command; the text of its arguments is kept")
+        k = j
+        while True:
+            opt, k2 = _opt(text, k)
+            if opt is None:
+                break
+            k = k2
+        flush()
+        while True:
+            grp = _braced(text, k) if k < n and text[k] == "{" else None
+            if grp is None:
+                break
+            out.extend(self._scan(grp[0], style))
+            k = grp[1]
+        return k if k > j else _after_word(text, j) if name.isalpha() else j
+
+
+def _after_word(text: str, j: int) -> int:
+    """A control word swallows the spaces after it (and an empty ``{}``)."""
+    while j < len(text) and text[j] in " \t\n":
+        j += 1
+    if text.startswith("{}", j):
+        j += 2
+    return j
+
+
+def _add_style(style: str, letter: str) -> str:
+    return style if letter in style else "".join(sorted(style + letter))
+
+
+def _tidy(items: list[Inline]) -> list[Inline]:
+    """Collapse whitespace, merge text runs, trim both ends and around line breaks."""
     out: list[Inline] = []
-    pos = 0
-    for m in _INLINE_MATH.finditer(text):
-        if m.group(1) is None and m.group(2) is None:
-            continue  # an escape: stays in the text
-        if m.start() > pos:
-            out.append(Text(latex_to_text(text[pos : m.start()])))
-        latex = (m.group(1) or m.group(2) or "").strip()
-        if latex:
-            out.append(Math(" ".join(latex.split())))
-        pos = m.end()
-    if pos < len(text):
-        out.append(Text(latex_to_text(text[pos:])))
-    inlines = merge_text(out)
-    # Trim the whitespace at both ends of the paragraph.
-    if inlines and isinstance(inlines[0], Text):
-        inlines[0] = Text(inlines[0].text.lstrip())
-    if inlines and isinstance(inlines[-1], Text):
-        inlines[-1] = Text(inlines[-1].text.rstrip())
-    return merge_text(inlines)
+    for item in items:
+        if isinstance(item, Text):
+            text = re.sub(r"[ \t\r\n]+", " ", item.text)
+            item = Text(text, item.style)
+        out.append(item)
+    out = merge_text(out)
+    # No double spaces across style changes.
+    for k in range(1, len(out)):
+        a, b = out[k - 1], out[k]
+        if isinstance(a, Text) and isinstance(b, Text) and a.text.endswith(" ") and b.text.startswith(" "):
+            out[k] = Text(b.text[1:], b.style)
+    # Trim at both ends and next to forced line breaks.
+    for k, item in enumerate(out):
+        if not isinstance(item, Text):
+            continue
+        if k == 0 or isinstance(out[k - 1], LineBreak):
+            item = Text(item.text.lstrip(" "), item.style)
+        if k == len(out) - 1 or isinstance(out[k + 1], LineBreak):
+            item = Text(item.text.rstrip(" "), item.style)
+        out[k] = item
+    out = merge_text(out)
+    while out and isinstance(out[0], (LineBreak, Space)):
+        out.pop(0)
+    while out and isinstance(out[-1], (LineBreak, Space)):
+        out.pop()
+    return out
+
+
+def latex_to_text(text: str) -> str:
+    """Plain text of a run of LaTeX text (math is kept as ``$...$``)."""
+    items = _InlineParser(_State(), []).parse(text)
+    return plain_text(items).replace("\\n", " ").replace("\u00a0", " ")
+
+
+def parse_inline(text: str) -> list[Inline]:
+    return _InlineParser(_State(), []).parse(text)
 
 
 def _env_end(text: str, name: str, start: int) -> tuple[int, int]:
@@ -227,13 +602,16 @@ def _env_end(text: str, name: str, start: int) -> tuple[int, int]:
     return len(text), len(text)
 
 
-def _split_items(body: str) -> list[tuple[str | None, str]]:
+def _split_items(body: str, command: str = "item") -> list[tuple[str | None, str]]:
     """Top-level ``\\item [label]`` pieces of a list environment body."""
     items: list[tuple[str | None, str]] = []
     depth = 0
     pos = None
     label = None
-    for m in re.finditer(r"\\(begin|end)\{[^}]*\}|\\item\b(\s*\[([^\]]*)\])?", body):
+    pattern = r"\\(begin|end)\{[^}]*\}|\\%s\b(\s*\[([^\]]*)\])?" % command
+    if command == "bibitem":
+        pattern = r"\\(begin|end)\{[^}]*\}|\\bibitem\b(\s*\[[^\]]*\])?\s*\{([^{}]*)\}"
+    for m in re.finditer(pattern, body):
         token = m.group(0)
         if token.startswith(r"\begin"):
             depth += 1
@@ -249,27 +627,61 @@ def _split_items(body: str) -> list[tuple[str | None, str]]:
     return items
 
 
+class _Caption:
+    """Internal block: a ``\\caption`` found inside a float."""
+
+    def __init__(self, inlines: list[Inline], number: str):
+        self.inlines = inlines
+        self.number = number
+
+
 class _Parser:
-    def __init__(self, list_level: int = 0) -> None:
-        self.blocks: list[Block] = []
+    def __init__(self, state: _State, list_level: int = 0, *, align: str = "left", indent: int = 0,
+                 float_kind: str | None = None) -> None:
+        self.state = state
+        self.blocks: list = []
         self.paragraph: list[str] = []
-        self.title: str | None = None
-        self.section_offset = 0  # 1 when a title takes the top heading level
         self.list_level = list_level  # level of a list started here
+        self.align = align
+        self.indent = indent
+        self.float_kind = float_kind  # "table"/"figure" inside a float
+
+    # -- helpers -----------------------------------------------------------
+
+    def inline(self, text: str, style: str = "") -> list[Inline]:
+        issues: list[Issue] = []
+        items = _InlineParser(self.state, issues).parse(text, style)
+        self.notes(issues)
+        return items
+
+    def notes(self, issues: list[Issue]) -> None:
+        for issue in issues:
+            self.blocks.append(Note(issue))
+
+    def issue(self, kind: str, source: str, reason: str) -> None:
+        self.blocks.append(Note(Issue(kind, source, reason)))
 
     def flush(self) -> None:
         text = "".join(self.paragraph)
         self.paragraph = []
         for chunk in re.split(r"\n[ \t]*\n", text):
             if chunk.strip():
-                inlines = parse_inline(chunk)
+                inlines = self.inline(chunk)
                 if inlines and any(not isinstance(x, Text) or x.text.strip() for x in inlines):
-                    self.blocks.append(Paragraph(inlines))
+                    self.blocks.append(Paragraph(inlines, self.indent, self.align))
 
-    def display(self, latex: str) -> None:
+    def display(self, body: str, env: str | None) -> None:
         self.flush()
-        for row in split_display(latex):
-            self.blocks.append(DisplayMath(row))
+        st = self.state
+        blocks = parse_display(body, env, st.numbering)
+        for block in blocks:
+            if isinstance(block, DisplayMath):
+                block.latex = _InlineParser(st, []).math(block.latex)
+            elif isinstance(block, MathRows):
+                block.rows = [[_InlineParser(st, []).math(c) for c in row] for row in block.rows]
+        self.blocks.extend(blocks)
+
+    # -- lists ---------------------------------------------------------------
 
     def parse_list(self, env: str, body: str, level: int) -> list[Block]:
         """Blocks of a list environment.
@@ -280,6 +692,7 @@ class _Parser:
         Display math and code inside an item go between the parts of the list.
         """
         out: list[Block] = []
+        notes: list[Block] = []
 
         def add(item: ListItem) -> None:
             if not item.inlines:
@@ -288,90 +701,158 @@ class _Parser:
                 out.append(ListBlock())
             out[-1].items.append(item)
 
-        for n, (label, content) in enumerate(_split_items(body), start=1):
-            if label is not None:
-                marker = latex_to_text(label).strip() or "-"
+        command = "bibitem" if env == "thebibliography" else "item"
+        for n, (label, content) in enumerate(_split_items(body, command), start=1):
+            kind = ""
+            if env == "thebibliography":
+                marker = f"[{n}]"
+                if label is not None:
+                    self.state.citations[label.strip()] = str(n)
+            elif label is not None:
+                if env == "description":
+                    marker = plain_text(self.inline(label)).strip() or "-"
+                    kind = "description"
+                else:
+                    marker = plain_text(self.inline(label)).strip() or "-"
             else:
                 marker = f"{n}." if env == "enumerate" else "-"
-            sub = _Parser(list_level=level + 1)
+            sub = _Parser(self.state, list_level=level + 1)
             sub.run(content)
             first = True
             for block in sub.blocks:
+                if isinstance(block, Note):
+                    notes.append(block)
+                    continue
                 if isinstance(block, Paragraph):
-                    add(ListItem(block.inlines, marker=marker if first else "", level=min(level, 3)))
+                    add(ListItem(block.inlines, marker=marker if first else "", level=min(level, 3),
+                                 kind=kind if first else ""))
                 elif isinstance(block, ListBlock):
                     for item in block.items:
                         add(item)
                 else:
                     out.append(block)
                 first = False
-        return out
+            if first and kind == "description":  # a label without text
+                add(ListItem([Text("")], marker=marker, level=min(level, 3), kind=kind))
+        return notes + out
+
+    # -- floats ----------------------------------------------------------------
+
+    def float_env(self, kind: str, body: str) -> None:
+        """``table``/``figure``: the caption goes to the table or figure inside."""
+        self.flush()
+        sub = _Parser(self.state, self.list_level, align="center", float_kind=kind)
+        sub.run(body)
+        blocks = sub.blocks
+        targets = [b for b in blocks if isinstance(b, (Table, Figure))]
+        captions = [b for b in blocks if isinstance(b, _Caption)]
+        if kind == "figure" and not targets:
+            # A figure without \includegraphics (e.g. only a caption): still a frame.
+            fig = Figure(None, "figure")
+            blocks.insert(0, fig)
+            targets = [fig]
+        out = []
+        for b in blocks:
+            if isinstance(b, _Caption):
+                label = f"{self.state.name(kind)} {b.number}: "
+                cap = [Text(label), *b.inlines]
+                if len(targets) == 1 and isinstance(targets[0], (Table, Figure)) and targets[0].caption is None:
+                    t = targets[0]
+                    t.caption = merge_text(cap)
+                    if isinstance(t, Table):
+                        t.caption_above = blocks.index(b) < blocks.index(t)
+                else:
+                    out.append(Paragraph(merge_text(cap), 0, "center"))
+                continue
+            out.append(b)
+        del captions
+        self.blocks.extend(out)
+
+    def caption(self, text: str) -> None:
+        self.flush()
+        st = self.state
+        kind = self.float_kind or "figure"
+        if kind == "table":
+            st.tables += 1
+            number = str(st.tables)
+        else:
+            st.figures += 1
+            number = str(st.figures)
+        st.current_label = number
+        self.blocks.append(_Caption(self.inline(text), number))
+
+    # -- headings ----------------------------------------------------------------
+
+    def heading(self, cmd: str, starred: bool, arg: str) -> None:
+        self.flush()
+        st = self.state
+        level = _SECTION_LEVELS[cmd]
+        prefix = ""
+        if cmd in ("section", "subsection", "subsubsection") and not starred:
+            idx = level - 1
+            st.sections[idx] += 1
+            for k in range(idx + 1, 3):
+                st.sections[k] = 0
+            number = ".".join(str(x) for x in st.sections[: idx + 1])
+            st.current_label = number
+            prefix = number + ". "
+        inlines = self.inline(arg)
+        if inlines:
+            if prefix:
+                inlines = merge_text([Text(prefix), *inlines])
+            self.blocks.append(Heading(min(level + st_offset(st), 3), inlines))
+
+    def theorem(self, env: str, body: str) -> None:
+        self.flush()
+        st = self.state
+        title, numbered = st.theorem_names.get(env, (None, False))
+        if title is None:
+            hr, en, numbered = _THEOREMS[env]
+            title = hr if st.croatian else en
+        opt, j = _opt(body, 0)
+        body = body[j:] if opt is not None else body
+        label = title
+        if numbered:
+            st.theorems[env] = st.theorems.get(env, 0) + 1
+            label += f" {st.theorems[env]}"
+            st.current_label = str(st.theorems[env])
+        head: list[Inline] = [Text(label + ("" if opt else ". "), "b")]
+        if opt:
+            head += [Text(" (", "b"), *self.inline(opt, "b"), Text("). ", "b")]
+        sub = _Parser(st, self.list_level, align=self.align, indent=self.indent)
+        sub.run(body)
+        style_body = env in ("proof", "dokaz")
+        if style_body:
+            head = [Text(title + ". ", "i")]
+        if sub.blocks and isinstance(sub.blocks[0], Paragraph):
+            sub.blocks[0].inlines = merge_text(head + sub.blocks[0].inlines)
+        else:
+            sub.blocks.insert(0, Paragraph(merge_text(head)))
+        self.blocks.extend(sub.blocks)
+
+    # -- main loop -----------------------------------------------------------------
 
     def run(self, text: str) -> None:
         i = 0
         n = len(text)
+        st = self.state
         while i < n:
             if text.startswith(r"\[", i):
                 end = text.find(r"\]", i + 2)
                 end = n if end < 0 else end
-                self.display(text[i + 2 : end])
+                self.display(text[i + 2 : end], None)
                 i = end + 2
                 continue
             if text.startswith("$$", i):
                 end = text.find("$$", i + 2)
                 end = n if end < 0 else end
-                self.display(text[i + 2 : end])
+                self.display(text[i + 2 : end], None)
                 i = end + 2
                 continue
             if text.startswith("\\", i):
-                m = re.match(r"\\begin\{([A-Za-z]+)(\*?)\}", text[i:])
-                if m:
-                    name = m.group(1)
-                    start = i + m.end()
-                    end, after = _env_end(text, name + m.group(2), start)
-                    body = text[start:end]
-                    if name in _DISPLAY_ENVS:
-                        body = re.sub(r"^\s*\{[^{}]*\}", "", body) if name == "alignat" else body
-                        self.display(body)
-                    elif name in _LIST_ENVS:
-                        self.flush()
-                        self.blocks.extend(self.parse_list(name, body, self.list_level))
-                    elif name in _VERBATIM_ENVS:
-                        self.flush()
-                        lines = body.strip("\n").split("\n")
-                        self.blocks.append(CodeBlock([ln.rstrip() for ln in lines]))
-                    elif name in ("figure", "table", "tabular", "thebibliography", "tikzpicture"):
-                        pass  # not representable in handwriting
-                    else:
-                        self.run(body)  # center, quote, abstract, theorem...: unwrap
-                    i = after
-                    continue
-                m = re.match(r"\\(part|chapter|section|subsection|subsubsection|paragraph|subparagraph)\*?\s*(\[[^\]]*\])?\s*", text[i:])
-                if m:
-                    arg = _braced(text, i + m.end())
-                    if arg is not None:
-                        self.flush()
-                        level = min(_SECTION_LEVELS[m.group(1)] + self.section_offset, 3)
-                        inlines = parse_inline(arg[0])
-                        if inlines:
-                            self.blocks.append(Heading(level, inlines))
-                        i = arg[1]
-                        continue
-                if text.startswith(r"\maketitle", i):
-                    if self.title:
-                        self.flush()
-                        self.blocks.append(Heading(1, parse_inline(self.title)))
-                    i += len(r"\maketitle")
-                    continue
-                if re.match(r"\\(hrule|rule\b)", text[i:]):
-                    self.flush()
-                    self.blocks.append(Rule())
-                    m = re.match(r"\\hrule|\\rule(\{[^}]*\}){0,2}", text[i:])
-                    i += m.end() if m else 1
-                    continue
-                if re.match(r"\\(newpage|clearpage|par)\b", text[i:]):
-                    self.paragraph.append("\n\n")
-                    i += len(re.match(r"\\[a-z]+", text[i:]).group(0))
+                j = self.command(text, i)
+                if j is not None:
+                    i = j
                     continue
                 # Inline material (including \( ... \)) stays in the paragraph.
                 m = re.match(r"\\\(.*?\\\)|\\.[A-Za-z]*", text[i:], re.DOTALL)
@@ -387,26 +868,246 @@ class _Parser:
                     self.paragraph.append(m.group(0))
                     i = m.end()
                     continue
+            if text[i] == "{":
+                # Keep groups whole so that a block command inside ({\bf ...}) stays inline.
+                grp = _braced(text, i)
+                if grp is not None and not re.search(r"\\begin\{|\n[ \t]*\n", grp[0]):
+                    self.paragraph.append(text[i : grp[1]])
+                    i = grp[1]
+                    continue
             self.paragraph.append(text[i])
             i += 1
         self.flush()
 
+    def command(self, text: str, i: int) -> int | None:
+        """Handle a block-level command at ``text[i]``; ``None`` if it is inline material."""
+        st = self.state
+        m = re.match(r"\\begin\{([A-Za-z@]+)(\*?)\}", text[i:])
+        if m:
+            name, star = m.group(1), m.group(2)
+            start = i + m.end()
+            end, after = _env_end(text, name + star, start)
+            body = text[start:end]
+            self.environment(name, star, body)
+            return after
+        m = re.match(r"\\(part|chapter|section|subsection|subsubsection)(\*?)\s*(\[[^\]]*\])?\s*", text[i:])
+        if m:
+            arg = _braced(text, i + m.end())
+            if arg is not None:
+                self.heading(m.group(1), bool(m.group(2)), arg[0])
+                return arg[1]
+        m = re.match(r"\\(paragraph|subparagraph)\*?\s*(\[[^\]]*\])?\s*", text[i:])
+        if m:
+            arg = _braced(text, i + m.end())
+            if arg is not None:
+                self.flush()
+                # Run-in heading: bold text at the start of the paragraph.
+                self.paragraph.append(r"\textbf{%s} " % arg[0])
+                return arg[1]
+        if text.startswith(r"\maketitle", i):
+            self.flush()
+            self.blocks.extend(st_title_blocks(st, self))
+            return i + len(r"\maketitle")
+        m = re.match(r"\\caption\*?\s*(\[[^\]]*\])?\s*", text[i:])
+        if m:
+            arg = _braced(text, i + m.end())
+            if arg is not None:
+                self.caption(arg[0])
+                return arg[1]
+        m = re.match(r"\\includegraphics\*?\s*(\[([^\]]*)\])?\s*", text[i:])
+        if m:
+            arg = _braced(text, i + m.end())
+            if arg is not None:
+                self.flush()
+                width = 0.6
+                w = re.search(r"width\s*=\s*([^,\]]+)", m.group(2) or "")
+                if w:
+                    em = length_em(w.group(1))
+                    if em is not None:
+                        width = max(0.15, min(1.0, em / TEXTWIDTH_EM))
+                self.blocks.append(Figure(None, arg[0].strip(), width))
+                self.blocks.append(Note(Issue("placeholder", r"\includegraphics{%s}" % arg[0].strip(),
+                                              "figure drawn as an empty frame")))
+                return arg[1]
+        if re.match(r"\\(hrule|rule\b)", text[i:]):
+            self.flush()
+            self.blocks.append(Rule())
+            m = re.match(r"\\hrule|\\rule(\[[^\]]*\])?(\{[^}]*\}){0,2}", text[i:])
+            return i + (m.end() if m else 1)
+        m = re.match(r"\\(newpage|clearpage|cleardoublepage|pagebreak)\b", text[i:])
+        if m:
+            self.flush()
+            self.blocks.append(PageBreak())
+            return i + m.end()
+        m = re.match(r"\\(par)\b", text[i:])
+        if m:
+            self.paragraph.append("\n\n")
+            return i + m.end()
+        m = re.match(r"\\(bigskip|medskip|smallskip)\b", text[i:])
+        if m:
+            self.flush()
+            self.blocks.append(VSpace({"bigskip": 1, "medskip": 1, "smallskip": 0}[m.group(1)]))
+            return i + m.end()
+        m = re.match(r"\\vspace\*?\s*", text[i:])
+        if m:
+            arg = _braced(text, i + m.end())
+            if arg is not None:
+                self.flush()
+                em = length_em(arg[0])
+                rows = int(round((em or 1.0) * 10.0 / 16.0)) if em is None or em > 0 else 0
+                if rows > 0:
+                    self.blocks.append(VSpace(min(rows, 10)))
+                return arg[1]
+        return None
+
+    def environment(self, name: str, star: str, body: str) -> None:
+        st = self.state
+        if name in DISPLAY_ENVS:
+            self.display(body, name + star)
+        elif name in _LIST_ENVS or name == "thebibliography":
+            self.flush()
+            if name == "thebibliography":
+                body = re.sub(r"^\s*\{[^{}]*\}", "", body)
+                self.blocks.append(Heading(min(1 + st_offset(st), 3), [Text(st.name("references"))]))
+            self.blocks.extend(self.parse_list(name, body, self.list_level))
+        elif name in _VERBATIM_ENVS:
+            self.flush()
+            body = re.sub(r"^\[[^\]\n]*\]", "", body)  # lstlisting options
+            if name == "minted":
+                body = re.sub(r"^\s*\{[^{}]*\}", "", body)
+            lines = body.strip("\n").split("\n")
+            self.blocks.append(CodeBlock([ln.rstrip() for ln in lines]))
+        elif name in _TABULAR_ENVS:
+            self.flush()
+            issues: list[Issue] = []
+            table = parse_tabular(name, body, self.inline_cell(issues), issues)
+            self.notes(issues)
+            if table is not None:
+                self.blocks.append(table)
+        elif name in ("table", "figure", "wrapfigure", "wraptable", "subfigure"):
+            kind = "table" if "table" in name else "figure"
+            body = re.sub(r"^\s*\[[^\]]*\]", "", body)
+            if name.startswith("wrap"):
+                body = re.sub(r"^\s*\{[^{}]*\}(\{[^{}]*\})?", "", body)
+            if name == "subfigure":
+                body = re.sub(r"^\s*\{[^{}]*\}", "", body)
+            self.float_env(kind, body)
+        elif name in _PICTURE_ENVS:
+            self.flush()
+            self.blocks.append(Figure(None, name, 0.6))
+            self.issue("lost", "\\begin{%s}%s" % (name, body[:40]), "drawing replaced by an empty frame")
+        elif name in ("center", "flushleft", "flushright"):
+            self.flush()
+            align = "center" if name == "center" else self.align
+            sub = _Parser(st, self.list_level, align=align, indent=self.indent, float_kind=self.float_kind)
+            sub.run(body)
+            self.blocks.extend(sub.blocks)
+        elif name in ("quote", "quotation", "verse"):
+            self.flush()
+            sub = _Parser(st, self.list_level, align=self.align, indent=self.indent + 2,
+                          float_kind=self.float_kind)
+            sub.run(body)
+            self.blocks.extend(sub.blocks)
+        elif name == "abstract":
+            self.flush()
+            self.blocks.append(Heading(min(2 + st_offset(st), 3), [Text(st.name("abstract"))]))
+            self.run_sub(body)
+        elif name in st.theorem_names or name in _THEOREMS:
+            self.theorem(name, body)
+        elif name in ("minipage",):
+            body = re.sub(r"^\s*(\[[^\]]*\])*\s*\{[^{}]*\}", "", body)
+            self.run_sub(body)
+        elif name in ("document", "small", "footnotesize", "large", "multicols", "spacing",
+                      "singlespace", "onehalfspace", "doublespace", "frame", "samepage", "sloppypar"):
+            if name in ("multicols", "spacing"):
+                body = re.sub(r"^\s*\{[^{}]*\}", "", body)
+            self.run_sub(body)
+        else:
+            self.issue("unknown", "\\begin{%s}" % name, "unknown environment; its content is kept")
+            self.run_sub(body)
+
+    def run_sub(self, body: str) -> None:
+        """Parse ``body`` with the same settings (paragraph boundaries around it)."""
+        self.flush()
+        sub = _Parser(self.state, self.list_level, align=self.align, indent=self.indent,
+                      float_kind=self.float_kind)
+        sub.run(body)
+        self.blocks.extend(sub.blocks)
+
+    def inline_cell(self, issues: list[Issue]):
+        st = self.state
+
+        def parse(text: str) -> list[Inline]:
+            return _InlineParser(st, issues).parse(text)
+
+        return parse
+
+
+def st_offset(st: _State) -> int:
+    return st.section_offset
+
+
+def st_title_blocks(st: _State, parser: _Parser) -> list[Block]:
+    meta = st.meta
+    blocks: list[Block] = []
+    if meta.get("title"):
+        blocks.append(Heading(1, parser.inline(meta["title"])))
+    for key in ("author", "date"):
+        value = meta.get(key)
+        if value is None:
+            continue
+        value = re.sub(r"\s*\\and\b\s*", ", ", value)
+        inlines = parser.inline(value)
+        if inlines:
+            blocks.append(Paragraph(inlines))
+    return blocks
+
+
+def _preamble(text: str, st: _State) -> dict:
+    """Title, author, date and settings from the whole source."""
+    meta: dict[str, str | None] = {}
+    for key in ("title", "author", "date"):
+        m = re.search(r"\\%s\s*(\[[^\]]*\])?\s*\{" % key, text)
+        if m:
+            arg = _braced(text, m.end() - 1)
+            if arg:
+                meta[key] = arg[0]
+    for m in re.finditer(r"\\usepackage\s*\[([^\]]*)\]\s*\{babel\}", text):
+        if re.search(r"croatian|hrvatski", m.group(1)):
+            st.croatian = True
+    if re.search(r"\\babelprovide.*croatian|\\setmainlanguage\{croatian\}", text):
+        st.croatian = True
+    for m in re.finditer(r"\\newtheorem(\*?)\s*\{([^{}]*)\}\s*(\[[^\]]*\])?\s*\{([^{}]*)\}", text):
+        st.theorem_names[m.group(2).strip()] = (m.group(4).strip(), not m.group(1))
+    return meta
+
+
+def _parse_pass(text: str, meta: dict, known: dict[str, str], base: _State) -> tuple[list[Block], _State]:
+    st = _State(croatian=base.croatian, theorem_names=dict(base.theorem_names), known=known,
+                citations=dict(base.citations), meta=meta)
+    st.section_offset = 1 if meta.get("title") and re.search(r"\\maketitle\b", text) else 0
+    parser = _Parser(st)
+    parser.run(text)
+    return parser.blocks, st
+
 
 def parse_latex(source: str) -> Document:
     text = strip_comments(source.replace("\r\n", "\n").replace("\r", "\n"))
-    parser = _Parser()
-    title = re.search(r"\\title\s*(\[[^\]]*\])?\s*\{", text)
-    if title:
-        arg = _braced(text, title.end() - 1)
-        if arg:
-            parser.title = arg[0]
+    text, macro_issues = expand_macros(text)
+    base = _State()
+    meta = _preamble(text, base)
     begin = re.search(r"\\begin\{document\}", text)
     if begin:
         end = re.search(r"\\end\{document\}", text)
         text = text[begin.end() : end.start() if end else len(text)]
     elif re.search(r"\\documentclass", text):
         text = ""  # a preamble without a body
-    if parser.title and re.search(r"\\maketitle\b", text):
-        parser.section_offset = 1
-    parser.run(text)
-    return Document(parser.blocks)
+    # Two passes: the first one only collects labels and bibliography keys
+    # (\ref may come before \label).
+    _, first = _parse_pass(text, meta, {}, base)
+    base.citations = first.citations
+    blocks, _ = _parse_pass(text, meta, dict(first.numbering.labels), base)
+    # A \caption outside a float: written as a centered line.
+    blocks = [Paragraph(b.inlines, 0, "center") if isinstance(b, _Caption) else b for b in blocks]
+    notes: list[Block] = [Note(issue) for issue in macro_issues]
+    return Document(notes + blocks)

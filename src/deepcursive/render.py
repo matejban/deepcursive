@@ -8,7 +8,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .document import Document
+from .document import Document, Issue
 from .engines.mathtext import MathtextEngine
 from .engines.registry import get_engine
 from .glyphs import Coverage, GlyphWriter, Jitter
@@ -45,6 +45,13 @@ class RenderResult:
     unsupported: list[str] = field(default_factory=list)  # written out as source text
     engine_fallbacks: list[str] = field(default_factory=list)  # done by mathtext instead
     engine_name: str = "mathtext"
+    #: Everything that was not laid out as intended, with its page.
+    issues: list[Issue] = field(default_factory=list)
+
+    @property
+    def strict_failures(self) -> list[Issue]:
+        """Issues after which ``--strict`` fails (content lost or written as source)."""
+        return [i for i in self.issues if i.kind in Issue.STRICT]
 
 
 def render_document(
@@ -79,7 +86,7 @@ def render_document(
     pdf = render_pdf(pages, width=options.page_width, height=options.page_height,
                      grid=GRID_PITCH if grid else None)
     return RenderResult(pages, pdf, writer.coverage, setter.unsupported, setter.engine_fallbacks,
-                        getattr(formula_engine, "name", engine))
+                        getattr(formula_engine, "name", engine), list(getattr(setter, "layout_issues", [])))
 
 
 def render_file(
@@ -111,3 +118,7 @@ def report(result: RenderResult, file=None) -> None:
         print(f"formulas written as source text: {len(result.unsupported)}", file=file)
         for latex in result.unsupported:
             print(f"  {latex}", file=file)
+    if result.issues:
+        print(f"not laid out as intended: {len(result.issues)}", file=file)
+        for issue in result.issues:
+            print(f"  {issue.describe()}", file=file)

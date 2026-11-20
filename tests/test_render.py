@@ -106,3 +106,29 @@ def test_cli_rejects_negative_seed(tmp_path, capsys):
         cli.render_main([str(src), "--seed", "-1"])
     assert exc.value.code == 2
     assert "seed" in capsys.readouterr().err
+
+
+def test_strict_fails_when_content_is_unknown_or_raw(tmp_path, fake_default_bank, capsys):
+    src = tmp_path / "notes.tex"
+    src.write_text(r"Tekst \nepoznato{x} i $\begin{tikzcd} a \end{tikzcd}$.", encoding="utf-8")
+    out = tmp_path / "notes.pdf"
+    assert cli.render_main([str(src), "-o", str(out), "-v"]) == 0  # without --strict: a warning only
+    err = capsys.readouterr().err
+    assert "not laid out as intended: 2" in err and "page 1: unknown" in err and "page 1: raw" in err
+    assert cli.render_main([str(src), "-o", str(out), "--strict"]) == 3
+    assert "strict: 2 problem(s)" in capsys.readouterr().err
+
+
+def test_strict_passes_for_a_clean_document_with_a_figure(tmp_path, fake_default_bank):
+    src = tmp_path / "notes.tex"
+    src.write_text(r"\section{A} Tekst $x^2$.\begin{figure}\includegraphics{a.png}\caption{B}\end{figure}",
+                   encoding="utf-8")
+    out = tmp_path / "notes.pdf"
+    assert cli.render_main([str(src), "-o", str(out), "--strict"]) == 0
+
+
+def test_issues_carry_the_page_they_are_on(synthetic_bank):
+    src = "\n\n".join(["riječ " * 60] * 12) + "\n\n\\nepoznato{x}"
+    result = render_document(parse(src, "latex"), bank=synthetic_bank)
+    assert len(result.pages) >= 2
+    assert [(i.kind, i.page) for i in result.issues] == [("unknown", len(result.pages))]

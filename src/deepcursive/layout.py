@@ -28,13 +28,23 @@ from .document import (
     CodeBlock,
     DisplayMath,
     Document,
+    Figure,
+    Footnote,
     Heading,
     Inline,
+    Issue,
+    LineBreak,
     ListBlock,
     Math,
+    MathRows,
+    Note,
+    PageBreak,
     Paragraph,
     Rule,
+    Space,
+    Table,
     Text,
+    VSpace,
 )
 from .engines.base import FormulaEngine, UnsupportedFormula
 from .glyphs import TEXT_FONT, GlyphWriter, glyph_metrics
@@ -215,16 +225,28 @@ class InkSetter:
         self.warn = warn or (lambda msg: print(f"warning: {msg}", file=sys.stderr))
         self.unsupported: list[str] = []  # formulas written out as source text
         self.engine_fallbacks: list[str] = []  # formulas the main engine refused
+        #: Problems found while setting ink (the layout adds the page).
+        self.issues: list[Issue] = []
 
     # -- text --------------------------------------------------------------
 
-    def word(self, text: str, size: float) -> InkBox:
+    def word(self, text: str, size: float, style: str = "") -> InkBox:
         """One word (no spaces), letter by letter.
 
         Letters are spaced by their ink *profiles* (closest approach within
         horizontal bands), so that e.g. an ``o`` may tuck under the bar of a
         ``T`` while wide handwritten letters never run into each other.
+        Bold (``"b"`` in ``style``) is written with a second, slightly offset
+        pass of the pen.
         """
+        box = self._word(text, size)
+        if "b" in style and box.strokes:
+            dx, dy = 0.032 * size, -0.018 * size
+            off = np.array([dx, dy], dtype=np.float32)
+            box = InkBox(box.strokes + [s + off for s in box.strokes], box.width + dx, box.ascent, box.descent)
+        return box
+
+    def _word(self, text: str, size: float) -> InkBox:
         strokes: list[Stroke] = []
         rng = self.rng
         prev: np.ndarray | None = None  # densified points of the last letter
@@ -293,6 +315,7 @@ class InkSetter:
                 self.engine_fallbacks.append(latex)  # only when the fallback did it
                 return box
         self.unsupported.append(latex)
+        self.issues.append(Issue("raw", latex, "formula the engine cannot lay out, written as source"))
         self.warn(f"cannot lay out formula {latex!r}; writing its source instead")
         words = [self.word(w, size) for w in latex.split()]
         return _hcat(words, [self.opt.word_gap * size] * len(words)) if words else InkBox([], 0, 0, 0)
@@ -307,23 +330,73 @@ class InkSetter:
 class _Word:
     box: InkBox
     space_before: bool  # whitespace separates it from the previous word
+    #: ``(x0, x1, style)`` of the styled parts of the word (underlines).
+    parts: tuple = ()
+    #: Footnotes whose number is in this word.
+    footnotes: tuple = ()
+    #: A forced line break (``\\``): ends the line, has no ink.
+    newline: bool = False
+    #: Gap to the previous word when both are on one line (pieces of a
+    #: formula broken at a relation); ``None``: the normal space.
+    glue: float | None = None
 
 
-def inline_words(inlines: list[Inline], setter: InkSetter, size: float, *, caps: bool = False) -> list[_Word]:
+#: Inline formulas wider than this fraction of the line may be broken at
+#: their top-level relations and binary operators.
+BREAK_INLINE_MATH = 0.5
+
+
+def _math_pieces(latex: str) -> list[str]:
+    """Pieces of an inline formula, broken after relations and binary operators (as TeX does)."""
+    from .displaymath import top_level_breaks
+
+    cuts = [b.end for b in top_level_breaks(latex) if b.kind in ("relation", "binary")]
+    pieces = []
+    start = 0
+    for cut in cuts:
+        piece = latex[start:cut].strip()
+        if piece:
+            pieces.append(piece)
+            start = cut
+    rest = latex[start:].strip()
+    if rest:
+        pieces.append(rest)
+    return pieces if len(pieces) > 1 else [latex]
+
+
+def inline_words(inlines: list[Inline], setter: InkSetter, size: float, *, caps: bool = False,
+                 max_width: float | None = None) -> list[_Word]:
     """Turn inline items into unbreakable words.
 
     Text and formulas not separated by whitespace (``$x$,``) stay one word.
+    An inline formula wider than :data:`BREAK_INLINE_MATH` of ``max_width``
+    is cut after its top-level relations and operators, so that it can be
+    broken across lines.
     """
     words: list[_Word] = []
-    pending: list[InkBox] = []
+    pending: list[tuple[InkBox, str]] = []
+    pending_notes: list[Footnote] = []
     pending_space = False
+    pending_glue: float | None = None
     gap = setter.opt.letter_gap * size
 
     def flush() -> None:
-        nonlocal pending, pending_space
+        nonlocal pending, pending_space, pending_notes, pending_glue
         if pending:
-            words.append(_Word(_hcat(pending, [gap] * (len(pending) - 1)), pending_space))
+            boxes = [b for b, _ in pending]
+            parts = []
+            x = 0.0
+            for k, (b, style) in enumerate(pending):
+                if k:
+                    x += gap
+                if style:
+                    parts.append((x, x + b.width, style))
+                x += b.width
+            words.append(_Word(_hcat(boxes, [gap] * (len(boxes) - 1)), pending_space, tuple(parts),
+                               tuple(pending_notes), glue=pending_glue))
         pending = []
+        pending_notes = []
+        pending_glue = None
 
     space = True
     for item in inlines:
@@ -331,20 +404,54 @@ def inline_words(inlines: list[Inline], setter: InkSetter, size: float, *, caps:
             if space:
                 flush()
                 pending_space = True
-            pending.append(setter.formula(item.latex, size, inline=True))
+            refused = len(setter.unsupported)
+            box = setter.formula(item.latex, size, inline=True)
+            laid_out = len(setter.unsupported) == refused
+            if laid_out and max_width and box.width > BREAK_INLINE_MATH * max_width:
+                pieces = _math_pieces(item.latex)
+                if len(pieces) > 1:
+                    for k, piece in enumerate(pieces):
+                        if k:
+                            flush()
+                            pending_space = True
+                            pending_glue = 0.3 * size
+                        pending.append((setter.formula(piece, size, inline=True), ""))
+                    space = False
+                    continue
+            pending.append((box, ""))
             space = False
             continue
+        if isinstance(item, Footnote):
+            mark = setter.word(str(item.number), 0.62 * size)
+            raised = InkBox([s + np.array([0.0, -0.42 * size], dtype=np.float32) for s in mark.strokes],
+                            mark.width, mark.ascent + 0.42 * size, 0.0)
+            pending.append((raised, ""))
+            pending_notes.append(item)
+            space = False
+            continue
+        if isinstance(item, LineBreak):
+            flush()
+            words.append(_Word(InkBox([], 0.0, 0.0, 0.0), False, newline=True))
+            space = True
+            continue
+        if isinstance(item, Space):
+            flush()
+            width = max(0.0, item.em * size - setter.opt.word_gap * size)
+            words.append(_Word(InkBox([], width, 0.0, 0.0), True))
+            space = True
+            continue
         text = item.text.upper() if caps else item.text
-        for token in re.split(r"(\s+)", text):
+        style = item.style
+        for token in re.split(r"([ \t\r\n]+)", text):
             if not token:
                 continue
-            if token.isspace():
+            if token.isspace() and "\u00a0" not in token:
                 space = True
                 continue
             if space:
                 flush()
                 pending_space = True
-            pending.append(setter.word(token, size))
+            pending.append((setter.word(token, size, style), style.replace("b", "")))
             space = False
     flush()
     if words:
@@ -353,13 +460,23 @@ def inline_words(inlines: list[Inline], setter: InkSetter, size: float, *, caps:
 
 
 def break_lines(words: list[_Word], first_width: float, width: float, space: float) -> list[list[_Word]]:
-    """Greedy line breaking (good enough for handwriting)."""
+    """Greedy line breaking (good enough for handwriting).
+
+    A forced break (``_Word.newline``) ends the line; two in a row leave an
+    empty line.
+    """
     lines: list[list[_Word]] = []
     current: list[_Word] = []
     used = 0.0
     limit = first_width
     for word in words:
-        add = word.box.width + (space if current and word.space_before else 0.0)
+        if getattr(word, "newline", False):
+            lines.append(current)
+            current, used, limit = [], 0.0, width
+            continue
+        glue = getattr(word, "glue", None)
+        gap = glue if glue is not None else space
+        add = word.box.width + (gap if current and word.space_before else 0.0)
         if current and used + add > limit and word.space_before:
             lines.append(current)
             current, used, limit = [], 0.0, width
@@ -368,6 +485,9 @@ def break_lines(words: list[_Word], first_width: float, width: float, space: flo
         used += add
     if current:
         lines.append(current)
+    # A break at the very end of a paragraph leaves no empty line.
+    while lines and not lines[-1]:
+        lines.pop()
     return lines
 
 
@@ -383,12 +503,23 @@ class PageBuilder:
     keeps a small clearance from all the ink above it on the page, compared
     column by column (a superscript only matters where it is, not over the
     whole line; a tall formula is remembered below the lines next to it).
+    A contact over only a few columns (a descender meeting an accent or a
+    tall letter of the next line) does not cost a whole grid row as long
+    as the ink does not actually overlap.
+
+    Footnotes are kept at the bottom of the page of the line that refers to
+    them: their rows are reserved when that line is placed and written when
+    the page is finished.
     """
 
     #: Width of the columns of the ink profiles (pt).
     BIN = 3.0
     #: Vertical clearance between the ink of consecutive lines (pt).
     CLEARANCE = 2.6
+    #: Columns (of the dilated profile) that may stay below the clearance.
+    CONTACT_COLUMNS = 4
+    #: Smallest gap between the pen centerlines of such a contact (pt).
+    CONTACT_GAP = 0.3
 
     def __init__(self, options: LayoutOptions, rng: np.random.Generator):
         self.opt = options
@@ -398,10 +529,22 @@ class PageBuilder:
         self.pending_rows = 0
         self._nbins = int(math.ceil(options.page_width / self.BIN)) + 2
         self._bottom = np.full(self._nbins, -np.inf)  # lowest ink per column (page y)
+        #: Footnote lines waiting for the bottom of the current page.
+        self._notes: list[InkBox] = []
+        self._finished: set[int] = set()
 
     @property
     def at_page_top(self) -> bool:
         return self.row == 0
+
+    @property
+    def last_row(self) -> int:
+        """Last baseline row of the current page (footnotes take rows away)."""
+        return self.opt.last_row - self._note_rows(self._notes)
+
+    @staticmethod
+    def _note_rows(notes: list[InkBox]) -> int:
+        return len(notes) + 1 if notes else 0
 
     def skip(self, rows: int) -> None:
         """Leave ``rows`` blank rows before the next line (not at a page top)."""
@@ -410,35 +553,60 @@ class PageBuilder:
 
     def keep_rows(self, rows: int) -> None:
         """Start a new page unless ``rows`` more lines fit on this one."""
-        if not self.at_page_top and self.row + self.pending_rows + rows > self.opt.last_row:
+        if not self.at_page_top and self.row + self.pending_rows + rows > self.last_row:
             self.new_page()
 
     def new_page(self) -> None:
+        self._write_notes()
         self.pages.append(Page())
         self.row = 0
         self.pending_rows = 0
         self._bottom[:] = -np.inf
+
+    def finish(self) -> list[Page]:
+        """Write the footnotes of the last page; returns the pages."""
+        self._write_notes()
+        return self.pages
+
+    def _write_notes(self) -> None:
+        if not self._notes:
+            return
+        o = self.opt
+        p = o.pitch
+        first = o.last_row - len(self._notes) + 1
+        y_rule = (first - 0.75) * p
+        x0 = o.text_left
+        rule = handdrawn.wobbly_line((x0, y_rule + float(self.rng.normal(0, 0.3))),
+                                     (x0 + 0.3 * o.text_width, y_rule + float(self.rng.normal(0, 0.4))),
+                                     self.rng, wobble=0.004, max_wobble=0.8)
+        page = self.pages[-1]
+        page.strokes.append(rule)
+        for k, box in enumerate(self._notes):
+            y = (first + k) * p
+            page.strokes.extend(box.shifted(x0 + getattr(box, "indent", 0.0), y))
+        self._notes = []
 
     def _columns(self, strokes: list[Stroke]) -> tuple[np.ndarray, np.ndarray]:
         pts = _densify(strokes, 0.5 * self.BIN)
         cols = np.clip((pts[:, 0] / self.BIN).astype(int) + 1, 0, self._nbins - 1)
         return cols, pts[:, 1]
 
-    def _top_profile(self, strokes: list[Stroke]) -> np.ndarray:
+    def _top_profile(self, strokes: list[Stroke], dilate: int = 2) -> np.ndarray:
         top = np.full(self._nbins, np.inf)
         if strokes:
             cols, ys = self._columns(strokes)
             np.minimum.at(top, cols, ys)
             # Keep some clearance sideways too (two columns each way).
-            for _ in range(2):
+            for _ in range(dilate):
                 left = np.concatenate([top[1:], [np.inf]])
                 right = np.concatenate([[np.inf], top[:-1]])
                 top = np.minimum(top, np.minimum(left, right))
         return top
 
-    def _choose_row(self, strokes: list[Stroke], ascent: float, descent: float) -> int | None:
+    def _choose_row(self, strokes: list[Stroke], ascent: float, descent: float, extra_rows: int = 0) -> int | None:
         """Baseline row for a line whose strokes are relative to its baseline."""
         p = self.opt.pitch
+        last = self.opt.last_row - self._note_rows(self._notes) - extra_rows
         if self.at_page_top:
             row = self.opt.first_row
             # Tall content at the top of a page: move the baseline down.
@@ -449,21 +617,44 @@ class PageBuilder:
             top = self._top_profile(strokes)
             both = np.isfinite(top) & np.isfinite(self._bottom)
             if both.any():
-                need = float(np.max(self._bottom[both] - top[both])) + self.CLEARANCE
-                row = max(row, int(math.ceil(need / p - 1e-6)))
-        if row > self.opt.last_row or row * p + descent > self.opt.page_height - 0.5 * p:
+                diff = self._bottom[both] - top[both]
+                need = float(np.max(diff)) + self.CLEARANCE
+                full = max(row, int(math.ceil(need / p - 1e-6)))
+                # A hairline contact over a few columns does not cost a row.
+                raw = self._top_profile(strokes, dilate=0)
+                both_raw = np.isfinite(raw) & np.isfinite(self._bottom)
+                touch = full
+                if both_raw.any():
+                    overlap = float(np.max(self._bottom[both_raw] - raw[both_raw])) + self.CONTACT_GAP
+                    touch = max(row, int(math.ceil(overlap / p - 1e-6)))
+                if touch < full:
+                    tight = int(np.count_nonzero(diff + self.CLEARANCE > touch * p))
+                    row = touch if tight <= self.CONTACT_COLUMNS else full
+                else:
+                    row = full
+        if row > last or row * p + descent > self.opt.page_height - 0.5 * p - self._note_rows(self._notes) * p:
             return None
         return row
 
-    def place(self, box: InkBox, x: float, *, wobble: bool = True) -> tuple[float, float]:
-        """Put a line on the next free baseline; returns ``(x, baseline_y)``."""
+    def place(self, box: InkBox, x: float, *, wobble: bool = True,
+              notes: list[InkBox] | None = None, block: bool = False) -> tuple[float, float]:
+        """Put a line on the next free baseline; returns ``(x, baseline_y)``.
+
+        ``notes`` are footnote lines that must end up on the same page.
+        ``block``: the box is a block (table, figure, display formula) that
+        nothing may be written beside: the next line goes below its lowest
+        ink over the whole width of the page.
+        """
         strokes = box.shifted(x, 0.0)
         if wobble:
             strokes = self._imperfect(strokes, x)
-        row = self._choose_row(strokes, box.ascent, box.descent)
+        notes = notes or []
+        extra = len(notes) + (1 if notes and not self._notes else 0)
+        row = self._choose_row(strokes, box.ascent, box.descent, extra)
         if row is None:
             self.new_page()
-            row = self._choose_row(strokes, box.ascent, box.descent)
+            extra = len(notes) + (1 if notes else 0)
+            row = self._choose_row(strokes, box.ascent, box.descent, extra)
             if row is None:  # taller than a page: put it at the top anyway
                 row = self.opt.first_row
         y = row * self.opt.pitch
@@ -472,6 +663,10 @@ class PageBuilder:
         self.row = row
         self.pending_rows = 0
         self.add_strokes(strokes)
+        self._notes.extend(notes)
+        if block and strokes:
+            low = max(float(s[:, 1].max()) for s in strokes)
+            self._bottom = np.maximum(self._bottom, low)
         return x, y
 
     def _imperfect(self, strokes: list[Stroke], x0: float) -> list[Stroke]:
@@ -521,22 +716,43 @@ class DocumentLayout:
         self.opt = options
         self.rng = rng
         self.pages = PageBuilder(options, rng)
+        #: Issues with the page they are on.
+        self.issues: list[Issue] = []
+
+    def report(self, issue: Issue) -> None:
+        """Record ``issue`` on the current page."""
+        issue.page = len(self.pages.pages)
+        self.issues.append(issue)
+
+    def _collect_setter_issues(self) -> None:
+        while self.setter.issues:
+            self.report(self.setter.issues.pop(0))
 
     def _jitter_x(self) -> float:
         return float(self.rng.normal(0.0, self.opt.margin_jitter)) if self.opt.margin_jitter else 0.0
 
     def _line_box(self, line: list[_Word], space: float, size: float) -> InkBox:
-        """Words of a line, spaced by their ink profiles (like letters)."""
+        """Words of a line, spaced by their ink profiles (like letters).
+
+        Emphasized parts (``i``/``u`` style) are underlined; neighbouring
+        underlined words share one stroke.
+        """
         strokes: list[Stroke] = []
         ascent = descent = 0.0
         prev: np.ndarray | None = None
         right = 0.0
+        spans: list[list[float]] = []  # underline runs [x0, x1]
         for w in line:
             box = w.box
+            glue = getattr(w, "glue", None)
             if prev is None:
-                shift = 0.0
+                shift = right if not box.strokes and right else 0.0
+                if not strokes and not spans:
+                    shift = right
             else:
-                if w.space_before:
+                if glue is not None:
+                    gap = glue
+                elif w.space_before:
                     gap = space * float(np.exp(self.rng.normal(0.0, 0.12)))
                 else:
                     gap = self.opt.letter_gap * size
@@ -551,28 +767,79 @@ class DocumentLayout:
             pts = box.points(size)
             if len(pts):
                 prev = pts + off
+            for x0, x1, style in getattr(w, "parts", ()):
+                if "u" in style or "i" in style:
+                    a, b = shift + x0, shift + x1
+                    if spans and a - spans[-1][1] < 1.6 * space:
+                        spans[-1][1] = b
+                    else:
+                        spans.append([a, b])
             right = shift + box.width
             ascent = max(ascent, box.ascent)
             descent = max(descent, box.descent)
+        for a, b in spans:
+            y = 0.17 * size + float(self.rng.normal(0.0, 0.25))
+            strokes.append(handdrawn.wobbly_line((a - 0.6, y), (b + 0.8, y + float(self.rng.normal(0.0, 0.35))),
+                                                 self.rng, wobble=0.004, max_wobble=0.7))
+            descent = max(descent, y + 1.0)
         return InkBox(strokes, right, ascent, descent)
 
+    def _note_lines(self, notes: tuple, size: float) -> list[InkBox]:
+        """Footnote lines: number, then the text wrapped to the text width."""
+        o = self.opt
+        nsize = 0.82 * size
+        out: list[InkBox] = []
+        space = o.word_gap * nsize
+        for note in notes:
+            mark = self.setter.word(f"{note.number}", 0.62 * nsize)
+            mark = InkBox([s + np.array([0.0, -0.4 * nsize], dtype=np.float32) for s in mark.strokes],
+                          mark.width, mark.ascent + 0.4 * nsize, 0.0)
+            indent = mark.width + 0.35 * nsize
+            words = inline_words(list(note.inlines), self.setter, nsize, max_width=o.text_width - indent)
+            lines = break_lines(words, o.text_width - indent, o.text_width - indent, space) or [[]]
+            for k, line in enumerate(lines):
+                box = self._line_box(line, space, nsize) if line else InkBox([], 0.0, 0.0, 0.0)
+                if box.width > o.text_width - indent:
+                    box = _scaled(box, (o.text_width - indent) / box.width)
+                shifted = InkBox(box.shifted(indent, 0.0) + (mark.strokes if k == 0 else []),
+                                 box.width + indent, box.ascent, box.descent)
+                out.append(shifted)
+        self._collect_setter_issues()
+        return out
+
     def paragraph(self, inlines: list[Inline], size: float, left: float, *, caps: bool = False,
-                  first_left: float | None = None) -> list[tuple[float, float, InkBox, Page]]:
+                  first_left: float | None = None, right: float | None = None,
+                  align: str = "left") -> list[tuple[float, float, InkBox, Page]]:
         """Write inline content as wrapped lines; returns ``(x, baseline, box, page)`` per line."""
-        words = inline_words(inlines, self.setter, size, caps=caps)
-        right = self.opt.text_right
+        right = self.opt.text_right if right is None else right
         first_left = left if first_left is None else first_left
+        words = inline_words(inlines, self.setter, size, caps=caps, max_width=right - left)
+        self._collect_setter_issues()
         space = self.opt.word_gap * size
         placed = []
         for i, line in enumerate(break_lines(words, right - first_left, right - left, space)):
+            if not line:  # an empty line from two forced breaks
+                self.pages.skip(1)
+                continue
             box = self._line_box(line, space, size)
             x0 = first_left if i == 0 else left
             avail = right - x0
             if box.width > avail > 0.0:  # a single word/formula wider than the line
                 box = _scaled(box, avail / box.width)
-            x, y = self.pages.place(box, x0 + self._jitter_x())
+            if align == "center":
+                x0 += 0.5 * (avail - box.width)
+            notes = [n for w in line for n in getattr(w, "footnotes", ())]
+            note_lines = self._note_lines(tuple(notes), size) if notes else None
+            x, y = self.pages.place(box, x0 + self._jitter_x(), notes=note_lines)
             placed.append((x, y, box, self.pages.page))
         return placed
+
+    def caption(self, inlines: list[Inline]) -> None:
+        """A caption under/over a table or figure: centered when it fits on one line."""
+        o = self.opt
+        size = o.font_size * 0.95
+        self.pages.skip(0)
+        self.paragraph(inlines, size, o.text_left + o.pitch, right=o.text_right - o.pitch, align="center")
 
     # -- blocks ------------------------------------------------------------
 
@@ -593,8 +860,11 @@ class DocumentLayout:
             ])
 
     def para(self, block: Paragraph) -> None:
+        o = self.opt
         self.pages.skip(1)
-        self.paragraph(block.inlines, self.opt.font_size, self.opt.text_left)
+        indent = getattr(block, "indent", 0) * o.pitch
+        self.paragraph(block.inlines, o.font_size, o.text_left + indent, right=o.text_right - indent,
+                       align=getattr(block, "align", "left"))
 
     def list_block(self, block: ListBlock) -> None:
         o = self.opt
@@ -606,14 +876,21 @@ class DocumentLayout:
             first_left = None
             marker = None
             text_x = marker_x + o.pitch
+            if getattr(item, "kind", "") == "description":
+                # Bold label at the start of the first line, the rest indented.
+                inlines = [Text(item.marker, "b"), Text(" "), *inlines]
+                first_left = marker_x
+                text_x = marker_x + 1.5 * o.pitch
+                self.paragraph(inlines, size, text_x, first_left=first_left)
+                continue
             if item.marker not in ("-", ""):
                 marker = self.setter.word(item.marker, size)
                 indent = max(o.pitch, math.ceil((marker.width + 0.3 * size) / (0.5 * o.pitch)) * 0.5 * o.pitch)
                 if indent <= 0.4 * (o.text_right - marker_x):
                     text_x = marker_x + indent
                 else:
-                    # A long label (description list): write it as the start of the
-                    # item's first line instead of hanging it in the margin.
+                    # A long label: write it as the start of the item's first
+                    # line instead of hanging it in the margin.
                     inlines = [Text(item.marker + " "), *inlines]
                     first_left = marker_x
                     marker = None
@@ -629,15 +906,28 @@ class DocumentLayout:
                 self.pages.add_strokes(marker.shifted(marker_x + self._jitter_x(), y), page)
 
     def display(self, block: DisplayMath) -> None:
-        o = self.opt
-        size = o.font_size * o.display_scale
-        box = self.setter.formula(block.latex, size, inline=False)
-        if box.width > o.text_width:
-            box = _scaled(box, o.text_width / box.width)
-        self.pages.skip(1)
-        x = o.text_left + 0.5 * (o.text_width - box.width) + float(self.rng.normal(0, 3.0))
-        x = min(max(x, o.text_left), o.text_right - box.width)
-        self.pages.place(box, x, wobble=False)
+        from .displaymath import layout_display
+
+        layout_display(self, block)
+        self._collect_setter_issues()
+
+    def math_rows(self, block: MathRows) -> None:
+        from .displaymath import layout_rows
+
+        layout_rows(self, block)
+        self._collect_setter_issues()
+
+    def table(self, block: Table) -> None:
+        from .tables import layout_table
+
+        layout_table(self, block)
+        self._collect_setter_issues()
+
+    def figure(self, block: Figure) -> None:
+        from .tables import layout_figure
+
+        layout_figure(self, block)
+        self._collect_setter_issues()
 
     def code(self, block: CodeBlock) -> None:
         o = self.opt
@@ -662,21 +952,38 @@ class DocumentLayout:
                      o.text_width * 0.6, 0.3 * o.pitch, 0.0)
         self.pages.place(box, o.text_left + 0.2 * o.text_width, wobble=False)
 
+    def vspace(self, block: VSpace) -> None:
+        self.pages.skip(max(0, block.rows) + 1)
+
+    def page_break(self, block: PageBreak) -> None:
+        if not self.pages.at_page_top:
+            self.pages.new_page()
+
+    def note(self, block: Note) -> None:
+        self.report(block.issue)
+
     def run(self, doc: Document) -> list[Page]:
         handlers = {
             Heading: self.heading,
             Paragraph: self.para,
             ListBlock: self.list_block,
             DisplayMath: self.display,
+            MathRows: self.math_rows,
             CodeBlock: self.code,
             Rule: self.rule,
+            Table: self.table,
+            Figure: self.figure,
+            VSpace: self.vspace,
+            PageBreak: self.page_break,
+            Note: self.note,
         }
         for block in doc.blocks:
             handler = handlers.get(type(block))
             if handler is None:
                 raise TypeError(f"unknown block {type(block).__name__}")
             handler(block)
-        return self.pages.pages
+        self._collect_setter_issues()
+        return self.pages.finish()
 
 
 def _bullet(center: tuple[float, float], size: float, rng: np.random.Generator) -> list[Stroke]:
@@ -696,4 +1003,7 @@ def layout_document(
     """Lay out a document into pages of strokes."""
     options = options or setter.opt
     rng = rng if rng is not None else setter.rng
-    return DocumentLayout(setter, options, rng).run(doc)
+    layout = DocumentLayout(setter, options, rng)
+    pages = layout.run(doc)
+    setter.layout_issues = layout.issues
+    return pages
