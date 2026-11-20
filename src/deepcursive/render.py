@@ -1,0 +1,108 @@
+"""High-level API: markdown / LaTeX source -> handwritten vector PDF."""
+
+from __future__ import annotations
+
+import sys
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import numpy as np
+
+from .document import Document
+from .engines.mathtext import MathtextEngine
+from .engines.registry import get_engine
+from .glyphs import Coverage, GlyphWriter, Jitter
+from .latex import parse_latex
+from .layout import InkSetter, LayoutOptions, layout_document
+from .markdown import parse_markdown
+from .pdf import GRID_PITCH, Page, render_pdf
+from .symbols import SymbolBank, default_bank
+
+INPUT_KINDS = {".md": "markdown", ".markdown": "markdown", ".tex": "latex", ".latex": "latex"}
+
+
+def kind_of(path: str | Path) -> str:
+    """``markdown`` or ``latex`` from the file extension."""
+    suffix = Path(path).suffix.lower()
+    if suffix not in INPUT_KINDS:
+        raise ValueError(f"unknown input type {suffix!r}; expected one of {sorted(INPUT_KINDS)}")
+    return INPUT_KINDS[suffix]
+
+
+def parse(source: str, kind: str) -> Document:
+    if kind == "markdown":
+        return parse_markdown(source)
+    if kind == "latex":
+        return parse_latex(source)
+    raise ValueError(f"unknown input kind {kind!r}")
+
+
+@dataclass
+class RenderResult:
+    pages: list[Page]
+    pdf: bytes
+    coverage: Coverage
+    unsupported: list[str] = field(default_factory=list)  # written out as source text
+    engine_fallbacks: list[str] = field(default_factory=list)  # done by mathtext instead
+    engine_name: str = "mathtext"
+
+
+def render_document(
+    doc: Document,
+    *,
+    engine: str = "mathtext",
+    seed: int = 0,
+    grid: bool = False,
+    bank: SymbolBank | None = None,
+    options: LayoutOptions | None = None,
+    jitter: Jitter | None = None,
+    warn=None,
+) -> RenderResult:
+    """Lay out a parsed document and serialize it to PDF bytes.
+
+    The same ``seed`` (and inputs) always gives byte-identical output. The
+    seed picks the "hand" (which variants of each symbol are used) and drives
+    every random imperfection.
+    """
+    bank = bank if bank is not None else default_bank()
+    writer = GlyphWriter(bank, style_seed=seed, jitter=jitter)
+    fallback = MathtextEngine(bank, writer=writer)
+    formula_engine = fallback if engine == "mathtext" else get_engine(engine, bank=bank, writer=writer)
+    rng = np.random.default_rng([int(seed), 0xD0C])
+    options = options or LayoutOptions()
+    setter = InkSetter(writer, formula_engine, fallback, options, rng, warn=warn)
+    pages = layout_document(doc, setter)
+    pdf = render_pdf(pages, width=options.page_width, height=options.page_height,
+                     grid=GRID_PITCH if grid else None)
+    return RenderResult(pages, pdf, writer.coverage, setter.unsupported, setter.engine_fallbacks,
+                        getattr(formula_engine, "name", engine))
+
+
+def render_file(
+    input_path: str | Path,
+    output_path: str | Path,
+    **kwargs,
+) -> RenderResult:
+    """Render a ``.md`` or ``.tex`` file to a PDF file."""
+    source = Path(input_path).read_text(encoding="utf-8")
+    doc = parse(source, kind_of(input_path))
+    result = render_document(doc, **kwargs)
+    out = Path(output_path)
+    if out.parent and not out.parent.exists():
+        out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_bytes(result.pdf)
+    return result
+
+
+def report(result: RenderResult, file=sys.stderr) -> None:
+    """Human-readable summary for ``--verbose``."""
+    print(f"pages: {len(result.pages)}, formula engine: {result.engine_name}", file=file)
+    print(result.coverage.summary(), file=file)
+    if result.engine_fallbacks:
+        print(f"formulas done by mathtext instead of the engine: {len(result.engine_fallbacks)}", file=file)
+        for latex in result.engine_fallbacks:
+            print(f"  {latex}", file=file)
+    if result.unsupported:
+        print(f"formulas written as source text: {len(result.unsupported)}", file=file)
+        for latex in result.unsupported:
+            print(f"  {latex}", file=file)

@@ -1,0 +1,68 @@
+"""Command line: ``render INPUT -o OUT.pdf`` or ``deepcursive render ...``."""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+
+from .engines.registry import ENGINE_NAMES
+
+
+def _add_render_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("input", type=Path, help="input notes (.md or .tex)")
+    parser.add_argument("-o", "--output", type=Path, help="output PDF (default: INPUT with .pdf)")
+    parser.add_argument("--engine", choices=ENGINE_NAMES, default="mathtext",
+                        help="formula engine (default: mathtext; 'model' falls back to mathtext)")
+    parser.add_argument("--seed", type=int, default=0,
+                        help="seed of the hand and of all imperfections (same seed = same PDF)")
+    parser.add_argument("--grid", action="store_true", help="draw the squared-paper grid faintly")
+    parser.add_argument("-v", "--verbose", action="store_true",
+                        help="report pages, glyph coverage and fallbacks on stderr")
+
+
+def _run_render(args: argparse.Namespace) -> int:
+    from .render import kind_of, render_file, report
+    from .symbols import SymbolBankUnavailable
+
+    try:
+        kind_of(args.input)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    if not args.input.is_file():
+        print(f"error: {args.input} does not exist", file=sys.stderr)
+        return 2
+    output = args.output or args.input.with_suffix(".pdf")
+    try:
+        result = render_file(args.input, output, engine=args.engine, seed=args.seed, grid=args.grid)
+    except SymbolBankUnavailable as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    if args.verbose:
+        report(result)
+    print(f"wrote {output} ({len(result.pages)} page{'s' if len(result.pages) != 1 else ''})", file=sys.stderr)
+    return 0
+
+
+def render_main(argv: list[str] | None = None) -> int:
+    """Entry point of the ``render`` console script."""
+    parser = argparse.ArgumentParser(prog="render", description="Render notes as a handwritten vector PDF.")
+    _add_render_args(parser)
+    return _run_render(parser.parse_args(argv))
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Entry point of the ``deepcursive`` console script."""
+    parser = argparse.ArgumentParser(prog="deepcursive", description="Handwritten notes from markdown/LaTeX.")
+    sub = parser.add_subparsers(dest="command", required=True)
+    _add_render_args(sub.add_parser("render", help="render notes as a handwritten vector PDF"))
+    args = parser.parse_args(argv)
+    if args.command == "render":
+        return _run_render(args)
+    parser.error(f"unknown command {args.command!r}")
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
