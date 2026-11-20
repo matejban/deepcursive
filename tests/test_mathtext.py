@@ -100,3 +100,11 @@ def test_empty_root_index_and_blackboard_letters(synthetic_bank):
     engine.render(r"\mathbb{E}[X]", np.random.default_rng(0))
     kinds = {kind for kind, _ in engine.writer.coverage.how.values()}
     assert "outline" not in kinds  # the private-use STIX glyph maps back to a letter
+
+
+def test_inline_limits_go_beside_big_operators():
+    display = layout_formula(r"\sum_{i=1}^{n} x_i")
+    inline = layout_formula(r"\sum_{i=1}^{n} x_i", inline=True)
+    assert inline.height + inline.depth < display.height + display.depth
+    s, i = _glyph(inline, "∑"), _glyph(inline, "i")
+    assert i.x > s.box()[2] - 0.05  # the lower limit is to the right of the sum

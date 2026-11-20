@@ -700,7 +700,7 @@ class GlyphWriter:
         x0, y0, x1, y1 = base
         w, h = x1 - x0, y1 - y0
         cx = 0.5 * (x0 + x1) + float(rng.normal(0.02, 0.012)) * unit
-        gap = (0.075 + float(rng.normal(0.0, 0.008))) * unit
+        gap = (0.16 + float(rng.normal(0.0, 0.012))) * unit  # visible gap despite the pen width
         top = y0 - gap
 
         def above(width: float, height: float, shift: float = 0.0) -> handdrawn.Box:
@@ -708,7 +708,7 @@ class GlyphWriter:
                     cx + (shift + 0.5 * width) * unit, top)
 
         if mark == "caron":
-            return handdrawn.shape("caron", above(0.30, 0.15), rng, unit=unit)
+            return handdrawn.shape("caron", above(0.32, 0.17), rng, unit=unit)
         if mark == "circumflex":
             return handdrawn.shape("circumflex", above(0.30, 0.15), rng, unit=unit)
         if mark == "acute":

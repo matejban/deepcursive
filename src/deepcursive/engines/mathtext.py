@@ -111,6 +111,10 @@ _INNER_ENV = re.compile(
 _DELIM_PAIRS = {"(": ")", "[": "]", "|": "|", r"\{": r"\}", r"\|": r"\|", r"\langle": r"\rangle"}
 
 _CONTROL_WORD = re.compile(r"\\([A-Za-z]+)\*?")
+_BIG_OPERATOR = re.compile(
+    r"\\(sum|prod|coprod|bigcup|bigcap|bigoplus|bigotimes|bigvee|bigwedge|"
+    r"lim|limsup|liminf|max|min|sup|inf|argmax|argmin)(?![A-Za-z])(?=\s*[_^])"
+)
 
 
 def _stack_rows(cells: list[str]) -> str:
@@ -210,6 +214,10 @@ def normalize_latex(latex: str, *, inline: bool = False) -> str:
         return match.group(0).rstrip("*") if name == "operatorname" else match.group(0)
 
     text = _CONTROL_WORD.sub(replace, text)
+    if inline:
+        # In running text, limits go beside big operators, as TeX does in text
+        # style (mathtext only places them over/under a bare operator).
+        text = _BIG_OPERATOR.sub(r"{\\\1}", text)
     if not text.strip():
         raise UnsupportedFormula("empty formula")
     return text

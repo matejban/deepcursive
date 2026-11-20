@@ -130,3 +130,20 @@ def test_formula_falls_back_to_mathtext_when_engine_refuses(synthetic_bank):
     assert picky.calls == 2
     assert setter.engine_fallbacks == ["a+b"]
     assert setter.unsupported == [] and warnings == []
+
+
+def test_superscript_line_packs_by_ink_not_by_box(synthetic_bank):
+    """Plain text after a line with a tall formula in its middle still fits the next row
+    when the tall part is elsewhere horizontally."""
+    setter, _ = _setter(synthetic_bank, **QUIET)
+    opt = setter.opt
+    layout = DocumentLayout(setter, opt, setter.rng)
+    tall = layout.setter.formula(r"\frac{a}{b}", opt.font_size, inline=True)
+    layout.pages.place(tall, opt.text_right - tall.width)  # tall ink at the right edge
+    first = layout.pages.row
+    layout.pages.place(layout.setter.word("riječ", opt.font_size), opt.text_left)
+    assert layout.pages.row == first + 1
+    layout.pages.place(tall, opt.text_left)
+    third = layout.pages.row
+    layout.pages.place(layout.setter.word("riječ", opt.font_size), opt.text_left)
+    assert layout.pages.row >= third + 2  # directly below the fraction: needs another row

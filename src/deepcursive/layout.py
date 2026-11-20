@@ -375,15 +375,26 @@ def break_lines(words: list[_Word], first_width: float, width: float, space: flo
 
 
 class PageBuilder:
-    """Places lines on grid rows and starts new pages when needed."""
+    """Places lines on grid rows and starts new pages when needed.
+
+    The next baseline is the first grid line at which the new line's ink
+    keeps a small clearance from the ink above it, compared column by column
+    (a superscript only matters where it is, not over the whole line).
+    """
+
+    #: Width of the columns of the ink profiles (pt).
+    BIN = 3.0
+    #: Vertical clearance between the ink of consecutive lines (pt).
+    CLEARANCE = 2.6
 
     def __init__(self, options: LayoutOptions, rng: np.random.Generator):
         self.opt = options
         self.rng = rng
         self.pages: list[Page] = [Page()]
         self.row = 0
-        self.bottom = 0.0
         self.pending_rows = 0
+        self._nbins = int(math.ceil(options.page_width / self.BIN)) + 2
+        self._bottom = np.full(self._nbins, -np.inf)  # lowest ink per column (page y)
 
     @property
     def at_page_top(self) -> bool:
@@ -402,10 +413,26 @@ class PageBuilder:
     def new_page(self) -> None:
         self.pages.append(Page())
         self.row = 0
-        self.bottom = 0.0
         self.pending_rows = 0
+        self._bottom[:] = -np.inf
 
-    def _fits_rows(self, ascent: float, descent: float) -> int | None:
+    def _columns(self, strokes: list[Stroke]) -> tuple[np.ndarray, np.ndarray]:
+        pts = _densify(strokes, 0.5 * self.BIN)
+        cols = np.clip((pts[:, 0] / self.BIN).astype(int) + 1, 0, self._nbins - 1)
+        return cols, pts[:, 1]
+
+    def _top_profile(self, strokes: list[Stroke]) -> np.ndarray:
+        top = np.full(self._nbins, np.inf)
+        if strokes:
+            cols, ys = self._columns(strokes)
+            np.minimum.at(top, cols, ys)
+            # Keep some clearance sideways too (two columns each way).
+            for _ in range(2):
+                top = np.minimum(top, np.minimum(np.roll(top, 1), np.roll(top, -1)))
+        return top
+
+    def _choose_row(self, strokes: list[Stroke], ascent: float, descent: float) -> int | None:
+        """Baseline row for a line whose strokes are relative to its baseline."""
         p = self.opt.pitch
         if self.at_page_top:
             row = self.opt.first_row
@@ -414,29 +441,33 @@ class PageBuilder:
                 row += 1
         else:
             row = self.row + 1 + self.pending_rows
-            while row * p - ascent < self.bottom + 0.12 * p:
-                row += 1
-        last = self.opt.last_row
-        if row > last or row * p + descent > self.opt.page_height - 0.5 * p:
+            top = self._top_profile(strokes)
+            both = np.isfinite(top) & np.isfinite(self._bottom)
+            if both.any():
+                need = float(np.max(self._bottom[both] - top[both])) + self.CLEARANCE
+                row = max(row, int(math.ceil(need / p - 1e-6)))
+        if row > self.opt.last_row or row * p + descent > self.opt.page_height - 0.5 * p:
             return None
         return row
 
     def place(self, box: InkBox, x: float, *, wobble: bool = True) -> tuple[float, float]:
         """Put a line on the next free baseline; returns ``(x, baseline_y)``."""
-        row = self._fits_rows(box.ascent, box.descent)
+        strokes = box.shifted(x, 0.0)
+        if wobble:
+            strokes = self._imperfect(strokes, x)
+        row = self._choose_row(strokes, box.ascent, box.descent)
         if row is None:
             self.new_page()
-            row = self._fits_rows(box.ascent, box.descent)
+            row = self._choose_row(strokes, box.ascent, box.descent)
             if row is None:  # taller than a page: put it at the top anyway
                 row = self.opt.first_row
         y = row * self.opt.pitch
-        strokes = box.shifted(x, y)
-        if wobble:
-            strokes = self._imperfect(strokes, x)
-        self.pages[-1].strokes.extend(strokes)
+        off = np.array([0.0, y], dtype=np.float32)
+        strokes = [s + off for s in strokes]
+        self._bottom[:] = -np.inf
         self.row = row
-        self.bottom = y + box.descent
         self.pending_rows = 0
+        self.add_strokes(strokes)
         return x, y
 
     def _imperfect(self, strokes: list[Stroke], x0: float) -> list[Stroke]:
@@ -455,7 +486,11 @@ class PageBuilder:
         return out
 
     def add_strokes(self, strokes: list[Stroke]) -> None:
+        """Add ink to the current page (it counts as part of the last line)."""
         self.pages[-1].strokes.extend(strokes)
+        if strokes:
+            cols, ys = self._columns(strokes)
+            np.maximum.at(self._bottom, cols, ys)
 
 
 # --------------------------------------------------------------------------
@@ -539,7 +574,6 @@ class DocumentLayout:
                                       (x + box.width + 4.0, uy + float(self.rng.normal(0, 0.8))),
                                       self.rng, wobble=0.004, max_wobble=1.2)
             ])
-            self.pages.bottom = max(self.pages.bottom, uy + 1.0)
 
     def para(self, block: Paragraph) -> None:
         self.pages.skip(1)
