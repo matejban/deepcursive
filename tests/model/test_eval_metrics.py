@@ -12,6 +12,8 @@ from deepcursive.eval.metrics import (
     compute_subset_metrics,
     content_tags,
     evaluate_pilot_gate,
+    is_model_system,
+    penalized_unsupported_score,
     score_formula,
     token_edit_ops,
 )
@@ -174,3 +176,23 @@ def test_aggregate_empty():
     assert m.cer is None
     assert m.mean_cer is None
     assert m.exprate is None
+
+
+def test_is_model_system_and_penalized_unsupported_score():
+    assert is_model_system("model") is True
+    assert is_model_system("model_best_of_4") is True
+    assert is_model_system("human") is False
+    assert is_model_system("mathtext") is False
+
+    sc = penalized_unsupported_score("u1", "q2", r"\frac{a}{b}")
+    assert sc.ref_tokens == 7
+    assert sc.edits == 7
+    assert sc.substitutions == 0
+    assert sc.deletions == 7
+    assert sc.insertions == 0
+    assert sc.cer == pytest.approx(1.0)
+    assert sc.exact is False
+    assert sc.finished is False
+    assert sc.pred_raw == ""
+    assert sc.pred_canon == ""
+    assert sc.content_tags == ("has_frac",)

@@ -116,6 +116,40 @@ class SampleScore:
         return data
 
 
+def is_model_system(system_name: str) -> bool:
+    """Return True for neural model system keys (``model``, ``model_best_of_N``)."""
+    return system_name == "model" or system_name.startswith("model_")
+
+
+def penalized_unsupported_score(
+    sample_id: str,
+    quartile: str,
+    ref_latex: str,
+) -> SampleScore:
+    """Score an unsupported model formula as unfinished with CER=1 (all deletions)."""
+    ref_canon = canonicalize(ref_latex)
+    ref_toks = tokenize(ref_canon)
+    n_toks = len(ref_toks)
+    return SampleScore(
+        sample_id=sample_id,
+        quartile=quartile,
+        content_tags=content_tags(ref_canon),
+        ref_raw=ref_latex,
+        ref_canon=ref_canon,
+        pred_raw="",
+        pred_canon="",
+        ref_tokens=n_toks,
+        edits=n_toks,
+        substitutions=0,
+        deletions=n_toks,
+        insertions=0,
+        cer=1.0,
+        exact=False,
+        finished=False,
+        best_sample_index=None,
+    )
+
+
 def score_formula(
     sample_id: str,
     quartile: str,

@@ -728,8 +728,14 @@ def test_pilot_report_cli_step_progression_table(tmp_path: Path):
     assert steps[0]["short_finished_rate"] == pytest.approx(0.5)
     assert steps[1]["short_cer"] == pytest.approx(3 / 8)
     assert steps[2]["short_cer"] == pytest.approx(0.0)
+    assert steps[2]["short_finished_rate"] == pytest.approx(1.0)
     assert steps[2]["supported"] == 5 and steps[2]["total"] == 6
-    assert steps[2]["all_exprate"] == pytest.approx(1.0)
+    assert steps[2]["support_rate"] == pytest.approx(5 / 6)
+    # Unsupported long formula l1 ("a+b+c+d", 7 tokens) counts as CER=1 (7 deletions) & unfinished!
+    # Total ref tokens = 1 + 1 + 3 + 3 + 5 + 7 = 20 -> all_cer = 7/20, all_finished = 5/6, all_exprate = 5/6
+    assert steps[2]["all_cer"] == pytest.approx(7 / 20)
+    assert steps[2]["all_finished_rate"] == pytest.approx(5 / 6)
+    assert steps[2]["all_exprate"] == pytest.approx(5 / 6)
 
     md = (out_dir / "pilot_report.md").read_text(encoding="utf-8")
     assert "## CER po koracima" in md
@@ -762,3 +768,198 @@ def test_pilot_report_handles_older_minimal_sample_schema(tmp_path: Path):
     assert h["shuffled_control"]["short"]["shuffled_cer"] is not None
     md = format_pilot_report_markdown(report)
     assert "| `human` |" in md
+
+
+def test_pilot_report_human_mismatched_ids_or_quartiles_fails(tmp_path: Path):
+    cli = _load_pilot_script()
+    model_samples = [
+        _make_sample_dict("a", "q1", "x", "x", finished=True),
+        _make_sample_dict("b", "q1", "y", "y", finished=True),
+        _make_sample_dict("c", "q2", "a+b", "a+b", finished=True),
+        _make_sample_dict("d", "q2", "1+2", "1+2", finished=True),
+    ]
+    human_different_id = [
+        _make_sample_dict("a", "q1", "x", "x"),
+        _make_sample_dict("b", "q1", "y", "y"),
+        _make_sample_dict("c", "q2", "a+b", "a+b"),
+        _make_sample_dict("DIFFERENT", "q2", "1+2", "1+2"),
+    ]
+    human_different_quartile = [
+        _make_sample_dict("a", "q1", "x", "x"),
+        _make_sample_dict("b", "q1", "y", "y"),
+        _make_sample_dict("c", "q2", "a+b", "a+b"),
+        _make_sample_dict("d", "q3", "1+2", "1+2"),  # wrong quartile
+    ]
+    p_model = _write_results_json(tmp_path / "m.json", {"model": model_samples})
+    p_h_id = _write_results_json(tmp_path / "h_id.json", {"human": human_different_id})
+    p_h_q = _write_results_json(tmp_path / "h_q.json", {"human": human_different_quartile})
+
+    with pytest.raises(ValueError, match="Formula set mismatch"):
+        build_pilot_report(final_path=p_model, human_path=p_h_id, data_root=tmp_path / "no_mw", n_boot=50)
+
+    rc = cli.main(
+        [
+            "--final", str(p_model),
+            "--human", str(p_h_id),
+            "--out", str(tmp_path / "out_err"),
+            "--data-root", str(tmp_path / "no_mw"),
+            "--bootstrap", "50",
+            "--gate",
+        ]
+    )
+    assert rc == 2
+
+    with pytest.raises(ValueError, match="Quartile mismatch"):
+        build_pilot_report(final_path=p_model, human_path=p_h_q, data_root=tmp_path / "no_mw", n_boot=50)
+
+
+def test_pilot_report_rescores_from_raw_ignoring_stale_precomputed_fields(tmp_path: Path):
+    """pilot_report must recompute canonicalization, edits, CER, and finished strictly from raw fields."""
+    # Craft a results.json mimicking an older worktree with stale/wrong cached fields:
+    # - s0: \mathcal{L} vs L (stale cached edits=0, exact=True; current latexnorm keeps \mathcal{L} != L -> 3 edits!)
+    # - s1: \overset{ab}{c} vs \overset{a}{bc} (stale cached edits=0, exact=True; current keeps braces -> 2 edits!)
+    # - s2: x+1 vs \kern2pt x+1 (stale cached pred_canon="ptx+1", edits=2, exact=False; current drops \kern2pt -> 0 edits!)
+    # - s3: unsupported minimal record (no ref_canon/edits/finished in JSON -> penalized as 3 deletions & unfinished!)
+    stale_model_samples = [
+        {
+            "id": "s0",
+            "quartile": "q1",
+            "supported": True,
+            "ref_raw": r"\mathcal{L}",
+            "ref_canon": "L",
+            "pred_raw": "L",
+            "pred_canon": "L",
+            "ref_tokens": 1,
+            "edits": 0,
+            "exact": True,
+            "finished": True,
+        },
+        {
+            "id": "s1",
+            "quartile": "q1",
+            "supported": True,
+            "ref_raw": r"\overset{ab}{c}",
+            "ref_canon": r"\overset abc",
+            "pred_raw": r"\overset{a}{bc}",
+            "pred_canon": r"\overset abc",
+            "ref_tokens": 4,
+            "edits": 0,
+            "exact": True,
+            "finished": True,
+        },
+        {
+            "id": "s2",
+            "quartile": "q2",
+            "supported": True,
+            "ref_raw": "x+1",
+            "ref_canon": "x+1",
+            "pred_raw": r"\kern2pt x+1",
+            "pred_canon": "ptx+1",
+            "ref_tokens": 3,
+            "edits": 2,
+            "exact": False,
+            "finished": True,
+        },
+        {
+            "id": "s3",
+            "quartile": "q2",
+            "supported": False,
+            "unsupported_reason": "unknown_tokens: \\foo",
+            "ref_raw": "a+b",
+        },
+    ]
+    stale_human_samples = [
+        {
+            "id": "s0",
+            "quartile": "q1",
+            "supported": True,
+            "ref_raw": r"\mathcal{L}",
+            "ref_canon": "L",
+            "pred_raw": r"\mathcal{L}",
+            "pred_canon": "L",
+            "ref_tokens": 1,
+            "edits": 99,  # blatantly bogus stale value, must be ignored!
+            "exact": False,
+        },
+        {
+            "id": "s1",
+            "quartile": "q1",
+            "supported": True,
+            "ref_raw": r"\overset{ab}{c}",
+            "ref_canon": "bogus",
+            "pred_raw": r"\overset{ab}{c}",
+            "pred_canon": "bogus",
+            "ref_tokens": 99,
+            "edits": 99,
+            "exact": False,
+        },
+        {
+            "id": "s2",
+            "quartile": "q2",
+            "supported": True,
+            "ref_raw": "x+1",
+            "ref_canon": "x+1",
+            "pred_raw": r"\mkern3mu x+1",
+            "pred_canon": "mux+1",
+            "ref_tokens": 3,
+            "edits": 2,
+            "exact": False,
+        },
+        {
+            "id": "s3",
+            "quartile": "q2",
+            "supported": True,
+            "ref_raw": "a+b",
+            "ref_canon": "a+b",
+            "pred_raw": "a+b",
+            "pred_canon": "a+b",
+            "ref_tokens": 3,
+            "edits": 5,
+            "exact": False,
+        },
+    ]
+    p = _write_results_json(
+        tmp_path / "stale.json",
+        {"human": stale_human_samples, "model": stale_model_samples},
+    )
+    report, gate = build_pilot_report(
+        final_path=p,
+        steps=[(12000, p)],
+        data_root=tmp_path / "no_mw",
+        n_boot=100,
+        seed=0,
+    )
+
+    # Expected fresh scores from current latexnorm:
+    # s0: \mathcal{L} = [\mathcal, {, L, }] (4 tok) vs [L] -> 3 deletions
+    # s1: \overset{ab}{c} = [\overset, {, a, b, }, {, c, }] (8 tok) vs [\overset, {, a, }, {, b, c, }] -> 2 edits (del b, ins b)
+    # s2: x+1 (3 tok) vs x+1 (after dropping \kern2pt) -> 0 edits, exact=True
+    # s3: unsupported a+b (3 tok) -> penalized as 3 deletions, exact=False, finished=False
+    # Total ref_tokens = 4 + 8 + 3 + 3 = 18; model edits = 3 + 2 + 0 + 3 = 8; model exact = 1/4
+    h = report["final"]["systems"]["human"]
+    m = report["final"]["systems"]["model"]
+    assert h["metrics"]["short"]["ref_tokens"] == 18
+    assert h["metrics"]["short"]["edits"] == 0
+    assert h["metrics"]["short"]["cer"] == pytest.approx(0.0)
+    assert h["metrics"]["short"]["exprate"] == pytest.approx(1.0)
+
+    assert m["metrics"]["short"]["ref_tokens"] == 18
+    assert m["metrics"]["short"]["edits"] == 8
+    assert m["metrics"]["short"]["cer"] == pytest.approx(8 / 18)
+    assert m["metrics"]["short"]["exprate"] == pytest.approx(1 / 4)
+    assert m["finished"]["short"]["done"] == 3
+    assert m["finished"]["short"]["total"] == 4
+    assert m["finished"]["short"]["rate"] == pytest.approx(0.75)
+    assert m["support"]["short"]["rate"] == pytest.approx(0.75)
+
+    # Step summary also rescored identically from raw
+    step_row = report["steps"][0]
+    assert step_row["short_cer"] == pytest.approx(8 / 18)
+    assert step_row["short_finished_rate"] == pytest.approx(0.75)
+    assert step_row["support_rate"] == pytest.approx(0.75)
+
+    assert gate is not None
+    assert gate.human_short_cer == pytest.approx(0.0)
+    assert gate.model_short_cer == pytest.approx(8 / 18)
+    assert gate.short_finished_rate == pytest.approx(0.75)
+    assert gate.outcome == "partial_fail"

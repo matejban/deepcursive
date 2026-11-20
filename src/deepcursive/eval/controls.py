@@ -29,6 +29,7 @@ from .metrics import (
     OUTCOME_LABELS_HR,
     PilotGateDecision,
     evaluate_pilot_gate,
+    is_model_system,
     token_edit_ops,
 )
 from .sets import QUARTILES, SHORT_QUARTILES
@@ -53,7 +54,7 @@ _RAW_LABEL_RE = re.compile(
 
 @dataclass(frozen=True)
 class SampleRecord:
-    """Validated per-formula evaluation record loaded from ``results.json``."""
+    """Validated per-formula evaluation record rescored from raw fields."""
 
     sample_id: str
     quartile: str
@@ -65,6 +66,16 @@ class SampleRecord:
     edits: int = 0
     exact: bool = False
     finished: bool | None = None
+    pred_raw: str | None = None
+    substitutions: int = 0
+    deletions: int = 0
+    insertions: int = 0
+    penalized: bool = False
+
+    @property
+    def in_metrics(self) -> bool:
+        """Whether this sample contributes to CER, finished rate, controls, and bootstrap."""
+        return self.supported or self.penalized
 
 
 def load_results_json(path: str | Path) -> dict[str, Any]:
@@ -85,16 +96,27 @@ def extract_system_samples(
     system_data: dict[str, Any],
     *,
     system_name: str = "",
+    penalize_unsupported: bool | None = None,
 ) -> list[SampleRecord]:
-    """Parse and validate sample records for one system from ``results.json``.
+    """Parse and rescore sample records for one system strictly from raw fields.
 
-    Rely only on fields written by ``eval_legibility.py`` (including older
-    revisions): ``id``, ``quartile``, ``supported``, ``ref_raw``, ``ref_canon``,
-    ``pred_canon``, ``ref_tokens``, ``edits``, ``exact``, and ``finished``.
+    Canonicalization, tokenization, edit ops (substitutions/deletions/insertions),
+    exact match, and EOS completion are always recomputed from ``ref_raw``,
+    ``pred_raw``, ``supported``, and ``finished`` using the current
+    :func:`deepcursive.latexnorm.canonicalize`, ignoring any cached ``ref_canon``,
+    ``pred_canon``, ``ref_tokens``, ``edits``, or ``exact`` stored in ``results.json``.
+
+    When ``penalize_unsupported`` is True (default for ``model`` / ``model_*``),
+    unsupported formulas are retained in metrics as unfinished (``finished=False``)
+    with CER = 1 (all reference tokens counted as deletions, ``pred_canon=""``).
     """
     raw_samples = system_data.get("samples")
     if not isinstance(raw_samples, list):
         raise ValueError(f"System {system_name!r}: missing or invalid 'samples' list")
+
+    should_penalize = (
+        is_model_system(system_name) if penalize_unsupported is None else bool(penalize_unsupported)
+    )
 
     records: list[SampleRecord] = []
     for idx, entry in enumerate(raw_samples):
@@ -108,49 +130,72 @@ def extract_system_samples(
             raise ValueError(f"System {system_name!r}: sample {sid!r} missing string 'quartile'")
 
         supported = bool(entry.get("supported", True))
-        ref_raw = entry.get("ref_raw")
-        if ref_raw is None:
-            ref_raw = entry.get("ref_canon") or ""
+        if "ref_raw" in entry and entry["ref_raw"] is not None:
+            ref_raw = entry["ref_raw"]
+        else:
+            ref_raw = entry.get("ref_canon")
+            if ref_raw is None:
+                ref_raw = ""
         if not isinstance(ref_raw, str):
             raise ValueError(f"System {system_name!r}: sample {sid!r} has non-string 'ref_raw'")
 
+        ref_canon = canonicalize(ref_raw)
+        ref_toks = tokenize(ref_canon)
+        ref_tokens = len(ref_toks)
+
         if not supported:
-            records.append(
-                SampleRecord(
-                    sample_id=sid,
-                    quartile=quartile,
-                    supported=False,
-                    ref_raw=ref_raw,
+            if should_penalize:
+                records.append(
+                    SampleRecord(
+                        sample_id=sid,
+                        quartile=quartile,
+                        supported=False,
+                        ref_raw=ref_raw,
+                        ref_canon=ref_canon,
+                        pred_canon="",
+                        ref_tokens=ref_tokens,
+                        edits=ref_tokens,
+                        exact=False,
+                        finished=False,
+                        pred_raw="",
+                        substitutions=0,
+                        deletions=ref_tokens,
+                        insertions=0,
+                        penalized=True,
+                    )
                 )
-            )
+            else:
+                records.append(
+                    SampleRecord(
+                        sample_id=sid,
+                        quartile=quartile,
+                        supported=False,
+                        ref_raw=ref_raw,
+                        ref_canon=ref_canon,
+                        ref_tokens=ref_tokens,
+                    )
+                )
             continue
 
-        ref_canon = entry.get("ref_canon")
-        if ref_canon is None:
-            ref_canon = canonicalize(ref_raw)
-        pred_canon = entry.get("pred_canon")
-        if pred_canon is None:
-            pred_raw = entry.get("pred_raw")
-            if pred_raw is None:
-                raise ValueError(
-                    f"System {system_name!r}: supported sample {sid!r} missing 'pred_canon'/'pred_raw'"
-                )
-            pred_canon = canonicalize(str(pred_raw))
-
-        ref_tokens = entry.get("ref_tokens")
-        edits = entry.get("edits")
-        if ref_tokens is None or edits is None:
-            r_toks = tokenize(ref_canon)
-            p_toks = tokenize(pred_canon)
-            ops = token_edit_ops(r_toks, p_toks)
-            ref_tokens = len(r_toks)
-            edits = ops.distance
+        if "pred_raw" in entry and entry["pred_raw"] is not None:
+            pred_raw_val = entry["pred_raw"]
+            if not isinstance(pred_raw_val, str):
+                raise ValueError(f"System {system_name!r}: sample {sid!r} has non-string 'pred_raw'")
+            pred_source = pred_raw_val
+        elif "pred_canon" in entry and entry["pred_canon"] is not None:
+            pred_canon_val = entry["pred_canon"]
+            if not isinstance(pred_canon_val, str):
+                raise ValueError(f"System {system_name!r}: sample {sid!r} has non-string 'pred_canon'")
+            pred_raw_val = None
+            pred_source = pred_canon_val
         else:
-            ref_tokens = int(ref_tokens)
-            edits = int(edits)
+            raise ValueError(
+                f"System {system_name!r}: supported sample {sid!r} missing 'pred_raw'/'pred_canon'"
+            )
 
-        exact = entry.get("exact")
-        exact_bool = (edits == 0) if exact is None else bool(exact)
+        pred_canon = canonicalize(pred_source)
+        pred_toks = tokenize(pred_canon)
+        ops = token_edit_ops(ref_toks, pred_toks)
 
         finished_raw = entry.get("finished")
         finished = None if finished_raw is None else bool(finished_raw)
@@ -161,15 +206,62 @@ def extract_system_samples(
                 quartile=quartile,
                 supported=True,
                 ref_raw=ref_raw,
-                ref_canon=str(ref_canon),
-                pred_canon=str(pred_canon),
+                ref_canon=ref_canon,
+                pred_canon=pred_canon,
                 ref_tokens=ref_tokens,
-                edits=edits,
-                exact=exact_bool,
+                edits=ops.distance,
+                exact=(ops.distance == 0),
                 finished=finished,
+                pred_raw=pred_raw_val,
+                substitutions=ops.substitutions,
+                deletions=ops.deletions,
+                insertions=ops.insertions,
+                penalized=False,
             )
         )
     return records
+
+
+def validate_matching_formula_ids(
+    records_a: Sequence[SampleRecord],
+    records_b: Sequence[SampleRecord],
+    *,
+    label_a: str,
+    label_b: str,
+) -> None:
+    """Verify two sample lists cover the exact same set of formula IDs and quartiles."""
+    map_a: dict[str, str] = {}
+    for r in records_a:
+        if r.sample_id in map_a:
+            raise ValueError(f"{label_a}: duplicate sample id {r.sample_id!r}")
+        map_a[r.sample_id] = r.quartile
+    map_b: dict[str, str] = {}
+    for r in records_b:
+        if r.sample_id in map_b:
+            raise ValueError(f"{label_b}: duplicate sample id {r.sample_id!r}")
+        map_b[r.sample_id] = r.quartile
+
+    only_a = sorted(map_a.keys() - map_b.keys())
+    only_b = sorted(map_b.keys() - map_a.keys())
+    if only_a or only_b:
+        parts: list[str] = []
+        if only_a:
+            preview = ", ".join(only_a[:5])
+            parts.append(f"{len(only_a)} only in {label_a} (e.g. {preview})")
+        if only_b:
+            preview = ", ".join(only_b[:5])
+            parts.append(f"{len(only_b)} only in {label_b} (e.g. {preview})")
+        raise ValueError(
+            f"Formula set mismatch between {label_a} ({len(map_a)}) and {label_b} ({len(map_b)}): "
+            + "; ".join(parts)
+        )
+
+    q_mismatch = [sid for sid in sorted(map_a) if map_a[sid] != map_b[sid]]
+    if q_mismatch:
+        preview = ", ".join(f"{sid} ({map_a[sid]} vs {map_b[sid]})" for sid in q_mismatch[:5])
+        raise ValueError(
+            f"Quartile mismatch between {label_a} and {label_b} on {len(q_mismatch)} formula(s): {preview}"
+        )
 
 
 def extract_supported_samples(
@@ -209,7 +301,7 @@ def extract_eval_formulas(results: dict[str, Any]) -> list[tuple[str, str, str]]
 
 @dataclass(frozen=True)
 class BasicMetrics:
-    """Micro-CER and ExpRate over a list of supported samples."""
+    """Micro-CER, error breakdown, and ExpRate over a list of scored samples."""
 
     count: int
     ref_tokens: int
@@ -217,18 +309,34 @@ class BasicMetrics:
     cer: float | None
     exact: int
     exprate: float | None
+    substitutions: int = 0
+    deletions: int = 0
+    insertions: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
 
 def compute_basic_metrics(samples: Sequence[SampleRecord]) -> BasicMetrics:
-    """Compute micro-CER and ExpRate over supported ``samples``."""
+    """Compute micro-CER, S/D/I counts, and ExpRate over scored ``samples``."""
     n = len(samples)
     if n == 0:
-        return BasicMetrics(count=0, ref_tokens=0, edits=0, cer=None, exact=0, exprate=None)
+        return BasicMetrics(
+            count=0,
+            ref_tokens=0,
+            edits=0,
+            cer=None,
+            exact=0,
+            exprate=None,
+            substitutions=0,
+            deletions=0,
+            insertions=0,
+        )
     ref_tokens = sum(s.ref_tokens for s in samples)
     edits = sum(s.edits for s in samples)
+    subs = sum(s.substitutions for s in samples)
+    dels = sum(s.deletions for s in samples)
+    ins = sum(s.insertions for s in samples)
     exact = sum(1 for s in samples if s.exact)
     cer = 0.0 if (ref_tokens == 0 and edits == 0) else edits / max(ref_tokens, 1)
     return BasicMetrics(
@@ -238,6 +346,9 @@ def compute_basic_metrics(samples: Sequence[SampleRecord]) -> BasicMetrics:
         cer=cer,
         exact=exact,
         exprate=exact / n,
+        substitutions=subs,
+        deletions=dels,
+        insertions=ins,
     )
 
 
@@ -379,12 +490,12 @@ def evaluate_shuffled_control(
     ``np.random.default_rng(seed)``. A quartile with fewer than 2 samples
     cannot be deranged and is recorded in ``skipped_quartiles``.
     """
-    supported = [s for s in samples if s.supported]
+    scored = [s for s in samples if s.in_metrics]
     rng = np.random.default_rng(seed)
     by_q: dict[str, ShuffledSubsetResult] = {}
 
-    for q in _ordered_quartiles(supported):
-        group = sorted((s for s in supported if s.quartile == q), key=lambda s: s.sample_id)
+    for q in _ordered_quartiles(scored):
+        group = sorted((s for s in scored if s.quartile == q), key=lambda s: s.sample_id)
         m = len(group)
         actual_edits = sum(s.edits for s in group)
         ref_tokens = sum(s.ref_tokens for s in group)
@@ -518,15 +629,15 @@ def bootstrap_cer(
     """Compute formula-level percentile bootstrap CI for micro-CER."""
     if n_boot < 1:
         raise ValueError(f"n_boot must be >= 1, got {n_boot}")
-    supported = sorted((s for s in samples if s.supported), key=lambda s: s.sample_id)
-    n = len(supported)
+    scored = sorted((s for s in samples if s.in_metrics), key=lambda s: s.sample_id)
+    n = len(scored)
     if n == 0:
         return BootstrapCI(
             count=0, cer=None, ci_low=None, ci_high=None, n_boot=n_boot, seed=seed, alpha=alpha
         )
 
-    edits = np.asarray([s.edits for s in supported], dtype=np.int64)
-    tokens = np.asarray([s.ref_tokens for s in supported], dtype=np.int64)
+    edits = np.asarray([s.edits for s in scored], dtype=np.int64)
+    tokens = np.asarray([s.ref_tokens for s in scored], dtype=np.int64)
     point = _micro_cer_from_arrays(edits, tokens)
     rng = np.random.default_rng(seed)
     boot = _bootstrap_micro_cer_replicates(edits, tokens, n_boot, rng)
@@ -555,8 +666,8 @@ def bootstrap_cer_diff(
     """Compute paired formula-level bootstrap CI for ``CER(b) - CER(a)`` on intersection."""
     if n_boot < 1:
         raise ValueError(f"n_boot must be >= 1, got {n_boot}")
-    map_a = {s.sample_id: s for s in samples_a if s.supported}
-    map_b = {s.sample_id: s for s in samples_b if s.supported}
+    map_a = {s.sample_id: s for s in samples_a if s.in_metrics}
+    map_b = {s.sample_id: s for s in samples_b if s.in_metrics}
     common_ids = sorted(map_a.keys() & map_b.keys())
     m = len(common_ids)
     if m == 0:
@@ -905,8 +1016,8 @@ def evaluate_seen_unseen(
     samples: Sequence[SampleRecord],
     train_canon_labels: frozenset[str] | set[str],
 ) -> SeenUnseenResult:
-    """Split supported formulas into seen vs unseen canonical labels in MathWriting ``train``."""
-    supported = [s for s in samples if s.supported]
+    """Split scored formulas into seen vs unseen canonical labels in MathWriting ``train``."""
+    scored = [s for s in samples if s.in_metrics]
 
     def _split(items: Sequence[SampleRecord]) -> SeenUnseenSplit:
         seen_items: list[SampleRecord] = []
@@ -921,7 +1032,7 @@ def evaluate_seen_unseen(
             unseen=compute_basic_metrics(unseen_items),
         )
 
-    return SeenUnseenResult(all=_split(supported), short=_split(filter_short(supported)))
+    return SeenUnseenResult(all=_split(scored), short=_split(filter_short(scored)))
 
 
 # ---------------------------------------------------------------------------
@@ -1010,7 +1121,7 @@ def evaluate_synthetic_only_tokens(
 
 @dataclass(frozen=True)
 class StepSummary:
-    """Metrics extracted from one checkpoint step's ``results.json``."""
+    """Metrics extracted from one checkpoint step's ``results.json`` (rescored from raw)."""
 
     step: int
     path: str
@@ -1023,6 +1134,10 @@ class StepSummary:
     all_finished_rate: float | None
     short_exprate: float | None
     all_exprate: float | None
+    support_rate: float = 0.0
+    short_supported: int = 0
+    short_total: int = 0
+    short_support_rate: float = 0.0
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -1034,7 +1149,7 @@ def summarize_step(
     *,
     system: str = "model",
 ) -> StepSummary:
-    """Extract step-level metrics from one ``results.json`` file."""
+    """Extract and rescore step-level metrics from one ``results.json`` file."""
     data = load_results_json(results_path)
     systems = data["systems"]
     if system not in systems:
@@ -1050,25 +1165,35 @@ def summarize_step(
         )
 
     all_records = extract_system_samples(sdata, system_name=system)
-    supported = [r for r in all_records if r.supported]
-    short_supported = filter_short(supported)
-    all_m = compute_basic_metrics(supported)
-    short_m = compute_basic_metrics(short_supported)
-    _, _, all_fin = compute_finished_stats(supported)
-    _, _, short_fin = compute_finished_stats(short_supported)
+    supported_count = sum(1 for r in all_records if r.supported)
+    total_count = len(all_records)
+    short_all = filter_short(all_records)
+    short_supported = sum(1 for r in short_all if r.supported)
+    short_total = len(short_all)
+
+    scored = [r for r in all_records if r.in_metrics]
+    short_scored = filter_short(scored)
+    all_m = compute_basic_metrics(scored)
+    short_m = compute_basic_metrics(short_scored)
+    _, _, all_fin = compute_finished_stats(scored)
+    _, _, short_fin = compute_finished_stats(short_scored)
 
     return StepSummary(
         step=step,
         path=str(results_path),
         system=system,
-        supported=len(supported),
-        total=len(all_records),
+        supported=supported_count,
+        total=total_count,
         short_cer=short_m.cer,
         all_cer=all_m.cer,
         short_finished_rate=short_fin,
         all_finished_rate=all_fin,
         short_exprate=short_m.exprate,
         all_exprate=all_m.exprate,
+        support_rate=(supported_count / total_count) if total_count > 0 else 0.0,
+        short_supported=short_supported,
+        short_total=short_total,
+        short_support_rate=(short_supported / short_total) if short_total > 0 else 0.0,
     )
 
 
@@ -1087,9 +1212,20 @@ def evaluate_pilot_gate_from_records(
     seed: int = 0,
     shuffled_model: ShuffledControlResult | None = None,
 ) -> tuple[PilotGateDecision, ShuffledControlResult]:
-    """Compute U, M, short EOS completion, shuffled control, and unified gate decision."""
-    human_short = filter_short([r for r in human_records if r.supported])
-    model_short = filter_short([r for r in model_records if r.supported])
+    """Compute U, M, short EOS completion, shuffled control, and unified gate decision.
+
+    Requires ``human_records`` and ``model_records`` to cover the exact same
+    set of formula IDs and quartiles. Unsupported model formulas must already
+    be penalized (as done by :func:`extract_system_samples` for ``model``).
+    """
+    validate_matching_formula_ids(
+        human_records,
+        model_records,
+        label_a="human",
+        label_b="model",
+    )
+    human_short = filter_short([r for r in human_records if r.in_metrics])
+    model_short = filter_short([r for r in model_records if r.in_metrics])
     u_short = compute_basic_metrics(human_short).cer
     m_short = compute_basic_metrics(model_short).cer
     _, _, short_fin = compute_finished_stats(model_short)
@@ -1109,8 +1245,12 @@ def evaluate_pilot_gate_from_systems(
     seed: int = 0,
 ) -> tuple[PilotGateDecision, ShuffledControlResult]:
     """Evaluate the unified pilot gate directly from ``results['systems']`` dicts."""
-    human_records = extract_system_samples(human_system, system_name="human")
-    model_records = extract_system_samples(model_system, system_name="model")
+    human_records = extract_system_samples(
+        human_system, system_name="human", penalize_unsupported=False
+    )
+    model_records = extract_system_samples(
+        model_system, system_name="model", penalize_unsupported=True
+    )
     return evaluate_pilot_gate_from_records(human_records, model_records, seed=seed)
 
 
@@ -1164,41 +1304,80 @@ def build_pilot_report(
         if isinstance(sdata, dict):
             systems_raw[name] = sdata
 
+    all_records_by_sys: dict[str, list[SampleRecord]] = {}
+    for name, sdata in systems_raw.items():
+        if not sdata.get("available", True):
+            continue
+        all_records_by_sys[name] = extract_system_samples(sdata, system_name=name)
+
     if human_path is not None:
         human_results = load_results_json(human_path)
         hdata = human_results["systems"].get("human")
         if not isinstance(hdata, dict) or not hdata.get("available", True):
             raise ValueError(f"--human file {human_path} does not contain an available 'human' system")
+        human_records = extract_system_samples(
+            hdata, system_name="human", penalize_unsupported=False
+        )
+        if not all_records_by_sys:
+            raise ValueError(
+                f"--final file {final_path} contains no available systems to match against --human {human_path}"
+            )
+        for other_name, other_records in all_records_by_sys.items():
+            validate_matching_formula_ids(
+                human_records,
+                other_records,
+                label_a=f"--human ({human_path})",
+                label_b=f"--final:{other_name} ({final_path})",
+            )
         systems_raw["human"] = hdata
+        all_records_by_sys["human"] = human_records
 
-    avail_samples: dict[str, list[SampleRecord]] = {}
-    all_records_by_sys: dict[str, list[SampleRecord]] = {}
-    for name, sdata in systems_raw.items():
-        if not sdata.get("available", True):
-            continue
-        parsed = extract_system_samples(sdata, system_name=name)
-        all_records_by_sys[name] = parsed
-        avail_samples[name] = [r for r in parsed if r.supported]
+    scored_samples: dict[str, list[SampleRecord]] = {
+        name: [r for r in parsed if r.in_metrics]
+        for name, parsed in all_records_by_sys.items()
+    }
 
-    # Per-system basic metrics, finished rates, shuffled controls, bootstrap CIs
+    # Per-system basic metrics, support rates, finished rates, shuffled controls, bootstrap CIs
     per_system: dict[str, dict[str, Any]] = {}
     shuffled_by_sys: dict[str, ShuffledControlResult] = {}
-    for name, supported in avail_samples.items():
-        short_supported = filter_short(supported)
-        all_m = compute_basic_metrics(supported)
-        short_m = compute_basic_metrics(short_supported)
-        all_fin_done, all_fin_tot, all_fin_rate = compute_finished_stats(supported)
-        short_fin_done, short_fin_tot, short_fin_rate = compute_finished_stats(short_supported)
+    for name, scored in scored_samples.items():
+        parsed = all_records_by_sys[name]
+        short_all = filter_short(parsed)
+        short_scored = filter_short(scored)
 
-        shuf = evaluate_shuffled_control(supported, seed=seed)
+        total_all = len(parsed)
+        supported_all = sum(1 for r in parsed if r.supported)
+        total_short = len(short_all)
+        supported_short = sum(1 for r in short_all if r.supported)
+
+        all_m = compute_basic_metrics(scored)
+        short_m = compute_basic_metrics(short_scored)
+        all_fin_done, all_fin_tot, all_fin_rate = compute_finished_stats(scored)
+        short_fin_done, short_fin_tot, short_fin_rate = compute_finished_stats(short_scored)
+
+        shuf = evaluate_shuffled_control(scored, seed=seed)
         shuffled_by_sys[name] = shuf
 
-        boot_all = bootstrap_cer(supported, n_boot=n_boot, seed=seed)
-        boot_short = bootstrap_cer(short_supported, n_boot=n_boot, seed=seed)
+        boot_all = bootstrap_cer(scored, n_boot=n_boot, seed=seed)
+        boot_short = bootstrap_cer(short_scored, n_boot=n_boot, seed=seed)
 
         per_system[name] = {
-            "total": len(all_records_by_sys[name]),
-            "supported": len(supported),
+            "total": total_all,
+            "supported": supported_all,
+            "unsupported": total_all - supported_all,
+            "support_rate": (supported_all / total_all) if total_all > 0 else 0.0,
+            "support": {
+                "all": {
+                    "supported": supported_all,
+                    "total": total_all,
+                    "rate": (supported_all / total_all) if total_all > 0 else 0.0,
+                },
+                "short": {
+                    "supported": supported_short,
+                    "total": total_short,
+                    "rate": (supported_short / total_short) if total_short > 0 else 0.0,
+                },
+            },
             "same_judge_selection": bool(systems_raw[name].get("same_judge_selection", False)),
             "metrics": {
                 "all": all_m.to_dict(),
@@ -1215,11 +1394,11 @@ def build_pilot_report(
             "shuffled_control": shuf.to_dict(),
         }
 
-    # Paired bootstrap diff: model - human on intersection
+    # Paired bootstrap diff: model - human (same basis when model penalizes unsupported)
     model_minus_human: dict[str, Any] | None = None
-    if "human" in avail_samples and "model" in avail_samples:
-        h_all = avail_samples["human"]
-        m_all = avail_samples["model"]
+    if "human" in scored_samples and "model" in scored_samples:
+        h_all = scored_samples["human"]
+        m_all = scored_samples["model"]
         diff_all = bootstrap_cer_diff(
             h_all, m_all, name_a="human", name_b="model", n_boot=n_boot, seed=seed
         )
@@ -1240,8 +1419,8 @@ def build_pilot_report(
     train_idx = load_or_build_train_index(data_root=data_root, cache_dir=cache_dir)
     if train_idx.available:
         seen_unseen_systems = {
-            name: evaluate_seen_unseen(supported, train_idx.canonical_labels).to_dict()
-            for name, supported in avail_samples.items()
+            name: evaluate_seen_unseen(scored, train_idx.canonical_labels).to_dict()
+            for name, scored in scored_samples.items()
         }
         seen_unseen_section: dict[str, Any] = {
             "available": True,
@@ -1369,8 +1548,11 @@ def format_pilot_report_markdown(report: dict[str, Any]) -> str:
             ]
         )
         for row in steps:
+            sup_rate = row.get("support_rate")
+            if sup_rate is None and row.get("total"):
+                sup_rate = row["supported"] / row["total"]
             lines.append(
-                f"| {row['step']} | {row['supported']}/{row['total']} | "
+                f"| {row['step']} | {row['supported']}/{row['total']} ({_fmt_pct(sup_rate)}) | "
                 f"{_fmt_f(row['short_cer'])} | {_fmt_f(row['all_cer'])} | "
                 f"{_fmt_pct(row['short_finished_rate'])} | {_fmt_pct(row['all_finished_rate'])} | "
                 f"{_fmt_pct(row['short_exprate'])} | {_fmt_pct(row['all_exprate'])} |"
@@ -1383,23 +1565,33 @@ def format_pilot_report_markdown(report: dict[str, Any]) -> str:
     systems: dict[str, dict[str, Any]] = final["systems"]
     subset_names = (("short", "kratke (q1+q2)"), ("all", "sve"))
 
-    # Bootstrap CIs + basic metrics
+    # Bootstrap CIs + basic metrics + support rate
     lines.extend(
         [
             "",
             "## Intervali pouzdanosti za CER (bootstrap 95 %)",
             "",
-            "| Sustav | Podskup | n | CER | 95 % IP | ExpRate | Završenost |",
-            "|---|---|---:|---:|---|---:|---:|",
+            "| Sustav | Podskup | n | Podržano | CER | 95 % IP | ExpRate | Završenost |",
+            "|---|---|---:|---:|---:|---|---:|---:|",
         ]
     )
     for sys_name, sdata in systems.items():
+        support_info = sdata.get("support") or {}
         for key, label in subset_names:
             m = sdata["metrics"][key]
             b = sdata["bootstrap"][key]
             fin = sdata["finished"][key]["rate"]
+            sup = support_info.get(key)
+            if sup is not None:
+                sup_str = f"{sup['supported']}/{sup['total']} ({_fmt_pct(sup['rate'])})"
+            elif key == "all":
+                tot = sdata.get("total", 0)
+                supp = sdata.get("supported", 0)
+                sup_str = f"{supp}/{tot} ({_fmt_pct(supp / tot if tot else None)})"
+            else:
+                sup_str = "—"
             lines.append(
-                f"| `{sys_name}` | {label} | {m['count']} | {_fmt_f(m['cer'])} | "
+                f"| `{sys_name}` | {label} | {m['count']} | {sup_str} | {_fmt_f(m['cer'])} | "
                 f"{_fmt_ci(b['ci_low'], b['ci_high'])} | {_fmt_pct(m['exprate'])} | {_fmt_pct(fin)} |"
             )
 
@@ -1509,6 +1701,17 @@ def format_pilot_report_markdown(report: dict[str, Any]) -> str:
                 "## Prošireni uvjet za nastavak pilota",
                 "",
                 f"- Ishod: **{gate['outcome_hr']}** (`{gate['outcome']}`)",
+            ]
+        )
+        model_sup_short = (systems.get("model") or {}).get("support", {}).get("short")
+        if model_sup_short is not None:
+            lines.append(
+                f"- Podržane kratke formule (`model`): "
+                f"{model_sup_short['supported']}/{model_sup_short['total']} "
+                f"({_fmt_pct(model_sup_short['rate'])}; nepodržane se broje kao nezavršene s CER = 1)"
+            )
+        lines.extend(
+            [
                 "",
                 "| Uvjet | Izmjereno | Prag | Ispunjen |",
                 "|---|---:|---:|---|",

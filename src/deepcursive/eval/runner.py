@@ -21,9 +21,11 @@ from .metrics import (
     SampleScore,
     compare_systems_on_intersection,
     compute_subset_metrics,
+    is_model_system,
+    penalized_unsupported_score,
     score_formula,
 )
-from .sets import EvalSet, load_eval_set
+from .sets import SHORT_QUARTILES, EvalSet, load_eval_set
 from .systems import (
     EvalFormula,
     FormulaSystem,
@@ -170,12 +172,16 @@ def _build_system_report(
     unsupported_by_id: dict[str, str],
     finished_count: int | None,
     finished_denom: int | None,
+    short_finished_count: int | None = None,
+    short_finished_denom: int | None = None,
     elapsed_seconds: float,
     same_judge_selection: bool = False,
+    penalize_unsupported: bool = False,
     extra_meta: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], list[SampleScore]]:
     total = len(formulas)
     supported_scores: list[SampleScore] = []
+    metric_scores: list[SampleScore] = []
     sample_records: list[dict[str, Any]] = []
     reason_counts: Counter[str] = Counter()
 
@@ -183,18 +189,28 @@ def _build_system_report(
         if item.sample_id in unsupported_by_id:
             reason = unsupported_by_id[item.sample_id]
             reason_counts[reason] += 1
-            sample_records.append(
-                {
-                    "id": item.sample_id,
-                    "quartile": item.quartile,
-                    "supported": False,
-                    "unsupported_reason": reason,
-                    "ref_raw": item.label,
-                }
-            )
+            if penalize_unsupported:
+                pen = penalized_unsupported_score(item.sample_id, item.quartile, item.label)
+                metric_scores.append(pen)
+                rec = pen.to_dict()
+                rec["id"] = rec.pop("sample_id")
+                rec["supported"] = False
+                rec["unsupported_reason"] = reason
+                sample_records.append(rec)
+            else:
+                sample_records.append(
+                    {
+                        "id": item.sample_id,
+                        "quartile": item.quartile,
+                        "supported": False,
+                        "unsupported_reason": reason,
+                        "ref_raw": item.label,
+                    }
+                )
         else:
             sc = scores_by_id[item.sample_id]
             supported_scores.append(sc)
+            metric_scores.append(sc)
             rec = sc.to_dict()
             rec["id"] = rec.pop("sample_id")
             rec["supported"] = True
@@ -203,11 +219,18 @@ def _build_system_report(
 
     supported_n = len(supported_scores)
     unsupported_n = total - supported_n
-    subsets = compute_subset_metrics(supported_scores)
+    short_total = sum(1 for item in formulas if item.quartile in SHORT_QUARTILES)
+    short_supported = sum(1 for sc in supported_scores if sc.quartile in SHORT_QUARTILES)
+    subsets = compute_subset_metrics(metric_scores)
     finished_rate = (
         None
         if finished_count is None or not finished_denom
         else finished_count / finished_denom
+    )
+    short_finished_rate = (
+        None
+        if short_finished_count is None or not short_finished_denom
+        else short_finished_count / short_finished_denom
     )
 
     report: dict[str, Any] = {
@@ -217,10 +240,16 @@ def _build_system_report(
         "supported": supported_n,
         "unsupported": unsupported_n,
         "support_rate": (supported_n / total) if total > 0 else 0.0,
+        "short_total": short_total,
+        "short_supported": short_supported,
+        "short_support_rate": (short_supported / short_total) if short_total > 0 else 0.0,
         "unsupported_reasons": dict(reason_counts),
         "finished": finished_count,
         "finished_total": finished_denom,
         "finished_rate": finished_rate,
+        "short_finished": short_finished_count,
+        "short_finished_total": short_finished_denom,
+        "short_finished_rate": short_finished_rate,
         "same_judge_selection": same_judge_selection,
         "elapsed_seconds": round(elapsed_seconds, 3),
         "subsets": {k: v.to_dict() for k, v in subsets.items()},
@@ -316,9 +345,12 @@ def _evaluate_one_system(
         extra_meta["checkpoint"] = str(system.checkpoint_path)
         extra_meta["checkpoint_meta"] = system.checkpoint_meta
 
+    penalize_model = is_model_system(system.name)
+
     # Primary N = 1 report (sample k = 0)
     n1_scores_by_id: dict[str, SampleScore] = {}
     n1_finished_flags: list[bool] = []
+    n1_short_finished_flags: list[bool] = []
     for f_idx, cands in per_formula_scores.items():
         first = cands[0]
         if eff_samples > 1:
@@ -344,17 +376,31 @@ def _evaluate_one_system(
         n1_scores_by_id[first.sample_id] = first
         if first.finished is not None:
             n1_finished_flags.append(first.finished)
+            if first.quartile in SHORT_QUARTILES:
+                n1_short_finished_flags.append(first.finished)
+
+    if penalize_model:
+        for item in formulas:
+            if item.sample_id in unsupported_by_id:
+                n1_finished_flags.append(False)
+                if item.quartile in SHORT_QUARTILES:
+                    n1_short_finished_flags.append(False)
 
     n1_fin_count = sum(n1_finished_flags) if n1_finished_flags else None
     n1_fin_total = len(n1_finished_flags) if n1_finished_flags else None
+    n1_short_fin_count = sum(n1_short_finished_flags) if n1_short_finished_flags else None
+    n1_short_fin_total = len(n1_short_finished_flags) if n1_short_finished_flags else None
     n1_report, n1_scores = _build_system_report(
         formulas=formulas,
         scores_by_id=n1_scores_by_id,
         unsupported_by_id=unsupported_by_id,
         finished_count=n1_fin_count,
         finished_denom=n1_fin_total,
+        short_finished_count=n1_short_fin_count,
+        short_finished_denom=n1_short_fin_total,
         elapsed_seconds=total_elapsed,
         same_judge_selection=False,
+        penalize_unsupported=penalize_model,
         extra_meta=extra_meta,
     )
 
@@ -366,18 +412,31 @@ def _evaluate_one_system(
         best_name = f"{system.name}_best_of_{eff_samples}"
         best_scores_by_id: dict[str, SampleScore] = {}
         all_finished_flags: list[bool] = []
+        all_short_finished_flags: list[bool] = []
         selected_finished_flags: list[bool] = []
         for f_idx, cands in per_formula_scores.items():
             for c in cands:
                 if c.finished is not None:
                     all_finished_flags.append(c.finished)
+                    if c.quartile in SHORT_QUARTILES:
+                        all_short_finished_flags.append(c.finished)
             best = min(cands, key=lambda sc: (sc.edits, sc.best_sample_index or 0))
             best_scores_by_id[best.sample_id] = best
             if best.finished is not None:
                 selected_finished_flags.append(best.finished)
 
+        if penalize_model:
+            for item in formulas:
+                if item.sample_id in unsupported_by_id:
+                    all_finished_flags.extend([False] * eff_samples)
+                    selected_finished_flags.append(False)
+                    if item.quartile in SHORT_QUARTILES:
+                        all_short_finished_flags.extend([False] * eff_samples)
+
         all_fin_count = sum(all_finished_flags) if all_finished_flags else None
         all_fin_total = len(all_finished_flags) if all_finished_flags else None
+        all_short_fin_count = sum(all_short_finished_flags) if all_short_finished_flags else None
+        all_short_fin_total = len(all_short_finished_flags) if all_short_finished_flags else None
         best_extra = dict(extra_meta)
         best_extra["num_samples"] = eff_samples
         if selected_finished_flags:
@@ -390,8 +449,11 @@ def _evaluate_one_system(
             unsupported_by_id=unsupported_by_id,
             finished_count=all_fin_count,
             finished_denom=all_fin_total,
+            short_finished_count=all_short_fin_count,
+            short_finished_denom=all_short_fin_total,
             elapsed_seconds=total_elapsed,
             same_judge_selection=True,
+            penalize_unsupported=penalize_model,
             extra_meta=best_extra,
         )
         reports[best_name] = best_report

@@ -29,6 +29,7 @@ from .controls import (
     load_results_json,
     random_derangement,
     summarize_step,
+    validate_matching_formula_ids,
 )
 from .judges import (
     FakeJudge,
@@ -52,6 +53,8 @@ from .metrics import (
     compute_subset_metrics,
     content_tags,
     evaluate_pilot_gate,
+    is_model_system,
+    penalized_unsupported_score,
     score_formula,
     token_edit_ops,
 )
@@ -144,16 +147,19 @@ __all__ = [
     "format_eval_set",
     "format_pilot_report_markdown",
     "format_summary_markdown",
+    "is_model_system",
     "load_eval_formulas",
     "load_eval_set",
     "load_or_build_synthetic_tokens",
     "load_or_build_train_index",
     "load_results_json",
     "load_raster_config",
+    "penalized_unsupported_score",
     "random_derangement",
     "run_evaluation",
     "score_formula",
     "summarize_step",
     "token_edit_ops",
+    "validate_matching_formula_ids",
     "write_eval_set",
 ]

@@ -214,15 +214,23 @@ def test_eval_legibility_end_to_end_with_fake_judge_and_multisample(
         assert mathtext["supported"] == 0 and mathtext["unsupported"] == 8
         assert mathtext["unavailable_reason"] is not None
 
-    # Model N=1 and best-of-2 both reported; f7 counted unsupported
+    # Model N=1 and best-of-2 both reported; f7 (q4, 20 tokens) is unsupported and
+    # penalized as unfinished + CER=1 (all 20 tokens are deletions) rather than dropped.
     model_n1 = data["systems"]["model"]
     model_b2 = data["systems"]["model_best_of_2"]
     assert model_n1["supported"] == 7 and model_n1["unsupported"] == 1
+    assert model_n1["support_rate"] == pytest.approx(7 / 8)
+    assert model_n1["short_supported"] == 4 and model_n1["short_total"] == 4
     assert model_n1["same_judge_selection"] is False
     assert model_b2["same_judge_selection"] is True
-    assert model_b2["subsets"]["all"]["cer"] == 0.0
-    assert model_n1["subsets"]["all"]["cer"] > 0.0
-    assert model_n1["finished_rate"] == pytest.approx(1.0)
+    assert model_n1["subsets"]["all"]["count"] == 8
+    assert model_b2["subsets"]["all"]["count"] == 8
+    assert model_b2["subsets"]["short"]["cer"] == 0.0
+    assert model_b2["subsets"]["all"]["deletions"] == 20
+    assert model_b2["subsets"]["all"]["cer"] > 0.0
+    assert model_n1["subsets"]["all"]["cer"] > model_b2["subsets"]["all"]["cer"]
+    assert model_n1["finished_rate"] == pytest.approx(7 / 8)
+    assert model_n1["short_finished_rate"] == pytest.approx(1.0)
 
     # Pairwise intersection computed on the 7 shared formulas
     hm_pair = next(p for p in data["pairwise"] if p["system_a"] == "human" and p["system_b"] == "model")
@@ -465,3 +473,78 @@ def test_eval_legibility_and_pilot_report_gates_agree_on_shuffled_control_and_sh
     assert eval_gate_b == pilot_gate_b
     assert eval_gate_b["outcome"] == "pass"
     assert eval_gate_b["short_finished_rate"] == pytest.approx(1.0)
+
+
+def test_unsupported_short_formula_penalized_consistently_in_eval_and_pilot_report(
+    tmp_path: Path,
+):
+    """Unsupported model formula in short subset counts as unfinished & CER=1 (all deletions)."""
+    from deepcursive.eval.sets import load_eval_set
+
+    eval_cli = _load_eval_script()
+    pilot_cli = _load_pilot_script()
+    root, set_path, entries = _make_fake_dataset_and_set(tmp_path)
+    # Exclude f3 ("\sqrt{x}+1", q2, 6 tokens) from vocab so model rejects a SHORT formula!
+    ckpt = _make_checkpoint(
+        tmp_path / "no_sqrt.pt",
+        [lbl for sid, lbl in entries if sid != "f3"],
+        force_eos=True,
+    )
+    id_to_label = dict(entries)
+    ordered_ids = [it.sample_id for it in load_eval_set(set_path).items]
+    human_preds = [id_to_label[sid] for sid in ordered_ids]
+    # Model generates exact predictions for every formula it supports (all except f3).
+    model_preds = [id_to_label[sid] for sid in ordered_ids if sid != "f3"]
+
+    out_eval = tmp_path / "eval_unsup"
+    rc_eval = eval_cli.main(
+        [
+            "--set", str(set_path), "--systems", "human", "model",
+            "--checkpoint", str(ckpt), "--out", str(out_eval),
+            "--data-root", str(root), "--device", "cpu", "--max-ink-len", "16", "--gate",
+        ],
+        judge=FakeJudge(human_preds + model_preds, name="fake-unsup"),
+    )
+    out_pilot = tmp_path / "pilot_unsup"
+    rc_pilot = pilot_cli.main(
+        [
+            "--final", str(out_eval / "results.json"),
+            "--out", str(out_pilot),
+            "--data-root", str(tmp_path / "no_mw"),
+            "--bootstrap", "100", "--gate",
+        ]
+    )
+
+    eval_data = json.loads((out_eval / "results.json").read_text(encoding="utf-8"))
+    pilot_data = json.loads((out_pilot / "pilot_report.json").read_text(encoding="utf-8"))
+    pilot_md = (out_pilot / "pilot_report.md").read_text(encoding="utf-8")
+
+    # 4 short formulas: total ref tokens = 1 + 3 + 7 + 6 = 17; f3 (6 tokens) is unsupported -> 6 deletions!
+    # U = 0.0 on all 4 short formulas; M = 6/17 = 0.3529 on all 4 short formulas; short finished = 3/4 = 0.75
+    assert rc_eval == rc_pilot == 1
+    assert eval_data["gate"] == pilot_data["gate"]
+    gate = eval_data["gate"]
+    assert gate["outcome"] == "partial_fail"
+    assert gate["human_short_cer"] == pytest.approx(0.0)
+    assert gate["model_short_cer"] == pytest.approx(6 / 17)
+    assert gate["short_finished_rate"] == pytest.approx(3 / 4)
+    assert set(gate["failed_conditions"]) == {"model_cer", "finished_rate"}
+
+    # Model subset counts and support rates agree across both reports
+    m_eval = eval_data["systems"]["model"]
+    m_pilot = pilot_data["final"]["systems"]["model"]
+    assert m_eval["supported"] == 7 and m_eval["total"] == 8
+    assert m_eval["short_supported"] == 3 and m_eval["short_total"] == 4
+    assert m_eval["subsets"]["short"]["count"] == 4
+    assert m_eval["subsets"]["short"]["deletions"] == 6
+    assert m_eval["subsets"]["short"]["cer"] == pytest.approx(6 / 17)
+    assert m_pilot["support"]["short"]["supported"] == 3
+    assert m_pilot["support"]["short"]["total"] == 4
+    assert m_pilot["support"]["short"]["rate"] == pytest.approx(0.75)
+    assert m_pilot["metrics"]["short"]["deletions"] == 6
+    assert m_pilot["metrics"]["short"]["cer"] == pytest.approx(6 / 17)
+    assert pilot_data["final"]["model_minus_human"]["short"]["count"] == 4
+    assert pilot_data["final"]["model_minus_human"]["short"]["delta"] == pytest.approx(6 / 17)
+    # Markdown prints support share
+    assert "3/4 (75.0 %)" in pilot_md
+    assert "7/8 (87.5 %)" in pilot_md

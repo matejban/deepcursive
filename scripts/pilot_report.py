@@ -183,8 +183,10 @@ def main(argv: list[str] | None = None) -> int:
             a_cer = "—" if row["all_cer"] is None else f"{row['all_cer']:.4f}"
             s_fin = "—" if row["short_finished_rate"] is None else f"{100.0 * row['short_finished_rate']:.1f}%"
             a_exp = "—" if row["all_exprate"] is None else f"{100.0 * row['all_exprate']:.1f}%"
+            sup_pct = f"{100.0 * row['support_rate']:.1f}%" if row.get("total") else "—"
             print(
-                f"  step={row['step']}: CER(kratke)={s_cer}, CER(sve)={a_cer}, "
+                f"  step={row['step']}: podržano={row['supported']}/{row['total']} ({sup_pct}), "
+                f"CER(kratke)={s_cer}, CER(sve)={a_cer}, "
                 f"završenost(kratke)={s_fin}, ExpRate(sve)={a_exp}"
             )
 
