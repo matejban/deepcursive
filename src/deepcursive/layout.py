@@ -83,6 +83,11 @@ class LayoutOptions:
     inline_slant: float = 0.5
     #: Vertical clearance between the ink of consecutive lines (pt).
     clearance: float = 2.6
+    #: Smallest distance of consecutive baselines, in rows (lines with
+    #: little ink may otherwise follow each other on the next row).
+    min_line_rows: int = 1
+    #: Footnote text size relative to body text.
+    note_scale: float = 0.82
     #: Blank rows added to every gap between blocks.
     extra_skip: int = 0
     #: Headings in capitals (``False``: as written).
@@ -139,6 +144,8 @@ LAYOUT_PRESETS: dict[str, LayoutOptions] = {
         word_gap=0.75,
         slant=8.5,
         clearance=6.0,
+        min_line_rows=2,
+        note_scale=0.72,
         extra_skip=1,
         heading_caps=False,
         blank_before_item=True,
@@ -728,7 +735,7 @@ class PageBuilder:
             while row * p - ascent < (self.opt.first_row - 1.2) * p:
                 row += 1
         else:
-            row = self.row + 1 + self.pending_rows
+            row = self.row + max(1 + self.pending_rows, self.opt.min_line_rows)
             top = self._top_profile(strokes)
             both = np.isfinite(top) & np.isfinite(self._bottom)
             if both.any():
@@ -919,7 +926,7 @@ class DocumentLayout:
     def _note_lines(self, notes: tuple, size: float) -> list[InkBox]:
         """Footnote lines: number, then the text wrapped to the text width."""
         o = self.opt
-        nsize = 0.82 * size
+        nsize = o.note_scale * size
         out: list[InkBox] = []
         space = o.word_gap * nsize
         for note in notes:

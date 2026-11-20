@@ -456,7 +456,7 @@ def layout_table(dl: DocumentLayout, table: Table) -> None:
             _, prev_lines, _, prev_desc = rows_out[r - 1]
             prev_bottom = baselines[-1] + (prev_lines - 1) * pitch + prev_desc
             has_rule = table.hrules[r] > 0 or r in table.clines
-            need = (2 * clearance + 0.8 * (table.hrules[r] > 1) * 2.5) if has_rule else 2.6 / scale
+            need = (2 * clearance + 0.8 * (table.hrules[r] > 1) * 2.5) if has_rule else o.clearance / scale
             y = baselines[-1] + (prev_lines - 1) * pitch + pitch
             while (y - asc) - prev_bottom < need:
                 y += pitch

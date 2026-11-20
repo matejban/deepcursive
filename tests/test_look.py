@@ -164,6 +164,8 @@ def test_presets_have_the_numbers_of_the_two_looks():
     assert airy.slant == 8.5 and airy.inline_slant == 0.5
     assert airy.shear == pytest.approx(0.1495, abs=1e-3)
     assert airy.clearance == 6.0 and airy.extra_skip == 1
+    assert (compact.min_line_rows, compact.note_scale) == (1, 0.82)
+    assert (airy.min_line_rows, airy.note_scale) == (2, 0.72)
     assert not airy.heading_caps and airy.blank_before_item
 
 
@@ -305,3 +307,62 @@ def test_wide_display_formula_report_uses_the_letter_size(synthetic_bank):
         _fit(dl, InkBox([], 100.0, 1.0, 1.0), 0.66 * 100.0, "x")
         assert bool(dl.issues) is reported
     assert MIN_DISPLAY_SCALE == 0.72
+
+
+# -- spacing of lines, table rows and footnotes ----------------------------------
+
+
+def _baselines(bank, opt, doc) -> list[float]:
+    setter = _setter(bank, opt)
+    dl = DocumentLayout(setter, opt, setter.rng)
+    ys = []
+    orig = dl.pages.place
+
+    def spy(*a, **kw):
+        res = orig(*a, **kw)
+        ys.append(res[1])
+        return res
+
+    dl.pages.place = spy
+    dl.run(doc)
+    return ys
+
+
+def test_lines_with_little_ink_keep_the_minimum_line_distance(synthetic_bank):
+    doc = Document([Paragraph([Text("ooo " * 60)])])  # no ascenders or descenders
+    base = LayoutOptions(**QUIET)
+    assert set(np.round(np.diff(_baselines(synthetic_bank, base, doc)) / base.pitch)) == {1.0}
+    two = replace(base, min_line_rows=2)
+    assert set(np.round(np.diff(_baselines(synthetic_bank, two, doc)) / base.pitch)) == {2.0}
+
+
+def test_minimum_line_distance_does_not_add_to_block_gaps(synthetic_bank):
+    doc = Document([Paragraph([Text("ooo")]), Paragraph([Text("ooo")])])
+    base = LayoutOptions(**QUIET)
+    gap = np.diff(_baselines(synthetic_bank, base, doc))
+    assert np.allclose(np.diff(_baselines(synthetic_bank, replace(base, min_line_rows=2), doc)), gap)
+
+
+def test_footnote_size_comes_from_the_options(synthetic_bank):
+    from deepcursive.document import Footnote
+
+    note = Footnote(1, [Text("lll")])
+    heights = []
+    for scale in (0.82, 0.5):
+        opt = LayoutOptions(note_scale=scale, **QUIET)
+        setter = _setter(synthetic_bank, opt)
+        (line,) = DocumentLayout(setter, opt, setter.rng)._note_lines((note,), 16.0)
+        pts = _pts(line.strokes)
+        heights.append(float(np.ptp(pts[:, 1])))
+    assert heights[1] / heights[0] == pytest.approx(0.5 / 0.82, rel=0.05)
+
+
+def test_table_rows_without_a_rule_keep_the_layout_clearance(synthetic_bank):
+    doc = parse(r"\begin{tabular}{ll} a & b \\ lll & ggg \\ lll & ggg \end{tabular}", "latex")
+    spans = []
+    for clearance in (2.6, 12.0):
+        setter = _setter(synthetic_bank, LayoutOptions(clearance=clearance, **QUIET))
+        pages = layout_document(doc, setter)
+        pts = _pts(pages[0].strokes)
+        spans.append(float(np.ptp(pts[:, 1])))
+    assert spans[1] > spans[0]
