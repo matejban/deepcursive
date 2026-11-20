@@ -12,7 +12,8 @@ Supported definitions (anywhere in the source, also in the preamble):
 Definitions are removed from the text and macros are expanded in document
 order (a redefinition applies from where it stands), in text and in math
 alike. Verbatim material is left alone. An expansion that does not end
-(``\\def\\a{\\a}``) stops after :data:`MAX_EXPANSIONS` and is reported.
+(``\\def\\a{\\a}``) stops after :data:`MAX_EXPANSIONS`; what it produced is
+left out and reported.
 """
 
 from __future__ import annotations
@@ -41,6 +42,10 @@ class Macro:
     nargs: int
     body: str
     default: str | None = None  # default of the optional first argument
+    #: ``\\let`` to a command that is not a macro: the body is written out
+    #: as it is and not expanded again (a later ``\\renewcommand`` of the
+    #: original does not change it).
+    literal: bool = False
 
 
 @dataclass
@@ -128,14 +133,31 @@ def _name(text: str, i: int) -> tuple[str, int] | None:
     return (m.group(1), m.end()) if m else None
 
 
-def _substitute(body: str, args: list[str]) -> str:
-    def sub(m: re.Match) -> str:
-        if m.group(0) == "##":
-            return "#"
-        k = int(m.group(1)) - 1
-        return args[k] if 0 <= k < len(args) else ""
+_ENDS_IN_WORD = re.compile(r"\\[A-Za-z@]+$")
 
-    return re.sub(r"##|#([1-9])", sub, body)
+
+def _join(out: list[str], piece: str) -> None:
+    """Append ``piece``; a control word at the end of ``out`` stays apart from a letter."""
+    if piece and piece[0].isalpha() and out and _ENDS_IN_WORD.search(out[-1]):
+        out.append(" ")
+    if piece:
+        out.append(piece)
+
+
+def _substitute(body: str, args: list[str]) -> str:
+    """``body`` with ``#1``..``#9`` replaced (``\\a#1`` with ``x`` gives ``\\a x``, not ``\\ax``)."""
+    out: list[str] = []
+    pos = 0
+    for m in re.finditer(r"##|#([1-9])", body):
+        _join(out, body[pos : m.start()])
+        if m.group(0) == "##":
+            _join(out, "#")
+        else:
+            k = int(m.group(1)) - 1
+            _join(out, args[k] if 0 <= k < len(args) else "")
+        pos = m.end()
+    _join(out, body[pos:])
+    return "".join(out)
 
 
 class MacroExpander:
@@ -176,7 +198,7 @@ class MacroExpander:
             m = _CONTROL.match(text, j)
             if m is None:
                 return None
-            params = re.match(r"((?:#[1-9])*)\s*\{", text[m.end() :])
+            params = re.match(r"\s*((?:#[1-9]\s*)*)\{", text[m.end() :])
             if params is None:
                 self.issues.append(Issue("unknown", text[i - 4 : i + 40],
                                          "\\def with delimited parameters is not supported"))
@@ -184,7 +206,7 @@ class MacroExpander:
             body = _group(text, m.end() + params.end() - 1)
             if body is None:
                 return None
-            self.macros[m.group(1)] = Macro(len(params.group(1)) // 2, body[0])
+            self.macros[m.group(1)] = Macro(params.group(1).count("#"), body[0])
             return body[1]
         if cmd == "DeclareMathOperator":
             name = _name(text, j)
@@ -223,7 +245,7 @@ class MacroExpander:
             if target is not None:
                 self.macros[m.group(1)] = target
             else:
-                self.macros[m.group(1)] = Macro(0, "\\" + m.group(2) + " ")
+                self.macros[m.group(1)] = Macro(0, "\\" + m.group(2) + " ", literal=True)
             return j + m.end()
         return None
 
@@ -259,73 +281,113 @@ class MacroExpander:
 
     def _expand(self, text: str) -> str:
         out: list[str] = []
+        out_len = 0
         rest = text
-        while rest:
-            m = _TOKEN.search(rest)
+        pos = 0
+        # The first ``gen`` characters of ``rest[pos:]`` were produced by
+        # expansion (not source text); ``chain_out`` is the length of the
+        # output when the current run of expansions started, so that a
+        # runaway expansion can be taken back as a whole.
+        gen = 0
+        chain_out = 0
+
+        def emit(piece: str) -> None:
+            nonlocal out_len
+            if piece:
+                out.append(piece)
+                out_len += len(piece)
+
+        def advance(to: int) -> None:
+            nonlocal pos, gen
+            emit(rest[pos:to])
+            gen = max(0, gen - (to - pos))
+            pos = to
+
+        def replace(end: int, body: str) -> None:
+            """Replace ``rest[pos:end]`` by ``body`` (to be expanded again)."""
+            nonlocal rest, pos, gen, chain_out
+            if gen == 0:
+                chain_out = out_len
+            gen = len(body) + max(0, gen - (end - pos))
+            rest = body + rest[end:]
+            pos = 0
+
+        def runaway(what: str, reason: str) -> None:
+            """Drop everything the current run of expansions produced."""
+            nonlocal out, out_len, rest, pos, gen
+            joined = "".join(out)[:chain_out]
+            out, out_len = [joined], len(joined)
+            rest = rest[pos + gen :]
+            pos = gen = 0
+            if not self.gave_up:
+                self.gave_up = True
+                self.issues.append(Issue("lost", what, reason + "; its expansion is left out"))
+
+        while pos < len(rest):
+            m = _TOKEN.search(rest, pos)
             if m is None:
-                out.append(rest)
+                advance(len(rest))
                 break
-            out.append(rest[: m.start()])
+            advance(m.start())
             name = m.group(1)
             if name is None:  # control symbol (\\, \{, \%...): copy it
-                out.append(m.group(0))
-                rest = rest[m.end() :]
+                advance(m.end())
                 continue
             if name in _DEFINERS or name in ("def", "DeclareMathOperator", "newenvironment",
                                              "renewenvironment", "let"):
                 after = self._define(rest, m.end(), name)
                 if after is None:
-                    out.append(m.group(0))
-                    rest = rest[m.end() :]
+                    advance(m.end())
                 else:
-                    rest = rest[after:]
+                    gen = max(0, gen - (after - pos))
+                    pos = after
                 continue
-            if name in ("begin", "end") and self.envs:
+            if name in ("begin", "end") and self.envs and not self.gave_up:
                 grp = _group(rest, m.end())
                 env = self.envs.get(grp[0].strip()) if grp else None
-                if env is not None and not self.gave_up and self._count(m.group(0)):
+                if env is not None:
+                    if not self._count(m.group(0)):
+                        runaway(m.group(0), "environment expansion does not end (recursive environment?)")
+                        continue
                     if name == "begin":
                         parsed = self._read_args(rest, grp[1], env.nargs, env.default)
                         if parsed is not None:
-                            rest = _substitute(env.begin, parsed[0]) + rest[parsed[1] :]
+                            replace(parsed[1], _substitute(env.begin, parsed[0]))
                             continue
                     else:
-                        rest = env.end + rest[grp[1] :]
+                        replace(grp[1], env.end)
                         continue
             macro = self.macros.get(name)
             if macro is None or self.gave_up:
-                out.append(m.group(0))
-                rest = rest[m.end() :]
+                advance(m.end())
+                continue
+            if macro.literal:  # \let to a primitive: written as it is
+                emit(macro.body)
+                gen = max(0, gen - (m.end() - pos))
+                pos = m.end()
                 continue
             parsed = self._read_args(rest, m.end(), macro.nargs, macro.default)
             if parsed is None:
                 self.issues.append(Issue("raw", rest[m.start() : m.start() + 40],
                                          f"missing argument of macro \\{name}"))
-                out.append(m.group(0))
-                rest = rest[m.end() :]
+                advance(m.end())
                 continue
             if not self._count(m.group(0)):
-                out.append(rest)
-                break
+                runaway(m.group(0), "macro expansion does not end (recursive macro?)")
+                continue
             args, j = parsed
             body = _substitute(macro.body, args)
             # A control word followed by a letter must stay separated from it.
             if re.search(r"\\[A-Za-z@]+$", body) and j < len(rest) and rest[j].isalpha():
                 body += " "
-            rest = body + rest[j:]
-            if len(rest) + sum(map(len, out)) > MAX_LENGTH:
-                self.gave_up = True
-                self.issues.append(Issue("raw", m.group(0), "macro expansion grows without end"))
+            replace(j, body)
+            if out_len + len(rest) > MAX_LENGTH:
+                runaway(m.group(0), "macro expansion grows without end")
         return "".join(out)
 
     def _count(self, what: str) -> bool:
         self.expansions += 1
-        if self.expansions > MAX_EXPANSIONS:
-            if not self.gave_up:
-                self.gave_up = True
-                self.issues.append(Issue("raw", what, "macro expansion does not end (recursive macro?)"))
-            return False
-        return True
+        return self.expansions <= MAX_EXPANSIONS
 
 
 def expand_macros(text: str) -> tuple[str, list[Issue]]:

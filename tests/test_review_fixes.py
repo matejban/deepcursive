@@ -79,3 +79,47 @@ def test_brackets_after_a_matrix_row_break_are_kept():
 
     assert "[0, 1]" in _matrix_body("pmatrix", r"a \\ [0, 1]")
     assert "[2pt]" not in _matrix_body("pmatrix", r"a \\[2pt] b")
+
+
+# -- 3. macro expansion ---------------------------------------------------------
+
+
+def test_argument_letters_stay_apart_from_control_words_of_the_body():
+    from deepcursive.macros import expand_macros
+
+    text, _ = expand_macros(r"\newcommand{\a}{\alpha}\newcommand{\b}[1]{\a#1} $\b{x}$")
+    assert r"\alpha x" in text
+    text, _ = expand_macros(r"\newcommand{\eval}[1]{#1t} $\eval{\omega}$")
+    assert r"\omega t" in text
+    text, _ = expand_macros(r"\newcommand{\p}[1]{#1_1} $\p{x}$ $\p{\beta}$")
+    assert "$x_1$" in text and r"$\beta_1$" in text
+
+
+def test_let_to_a_primitive_keeps_the_old_meaning():
+    from deepcursive.macros import expand_macros
+
+    text, issues = expand_macros(r"\let\oldphi\phi \renewcommand{\phi}{\varphi} $\oldphi \neq \phi$")
+    assert not issues
+    assert r"\phi" in text.replace(r"\varphi", "") and r"\varphi" in text
+    text, issues = expand_macros(r"\let\oldsum\sum \renewcommand{\sum}{\oldsum\limits} $\sum_i$")
+    assert not issues
+    assert text.split() == ["$\\sum", "\\limits_i$"]
+
+
+def test_recursive_macro_is_cut_off_quickly_and_leaves_no_tail():
+    import time
+
+    from deepcursive.macros import expand_macros
+
+    t = time.perf_counter()
+    text, issues = expand_macros(r"Prije \def\a{x\a} \a kraj")
+    assert time.perf_counter() - t < 0.5
+    assert len(issues) == 1 and issues[0].kind == "lost"
+    assert "x" not in text and text.split() == ["Prije", "kraj"]
+
+
+def test_def_with_spaces_before_the_parameters():
+    from deepcursive.macros import expand_macros
+
+    text, issues = expand_macros(r"\def\foo #1#2{(#2,#1)} \foo ab")
+    assert not issues and text.strip() == "(b,a)"

@@ -49,8 +49,10 @@ def test_control_word_body_stays_separated_from_letters():
 
 def test_recursion_is_guarded():
     text, issues = expand_macros(r"\def\a{x\a} \a kraj")
-    assert issues and issues[0].kind == "raw"
+    # The runaway expansion is left out (and reported), not written 20,000 times.
+    assert issues and issues[0].kind == "lost"
     assert "kraj" in text
+    assert len(text) < 20 and "x" not in text
 
 
 def test_verbatim_is_not_expanded():
