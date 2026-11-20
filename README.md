@@ -56,7 +56,7 @@ deepcursive render INPUT -o OUT.pdf ...
 
 Markdown: `#`/`##`/`###` headings, paragraphs, `-`/`*`/`1.` lists (nested),
 inline `$...$` and `\(...\)`, display `$$...$$` and `\[...\]`, fenced code,
-`---`; `**bold**`/`*italic*` markers are dropped.
+`---`; `**bold**`/`*italic*` markers are dropped, `` `code` `` is written literally.
 
 LaTeX: the preamble is ignored (`\title` + `\maketitle` become a heading),
 `\section`/`\subsection`/`\subsubsection`, paragraphs, `$...$`, `\(...\)`,
