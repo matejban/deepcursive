@@ -12,9 +12,10 @@ strokes extracted from the filled-in export are only the user's handwriting.
 Registration: filled squares in the four page corners, one small square at
 the left end of every row (on its baseline), and a strip of 21 bit squares
 at the bottom that encodes the page number (6 bits), the template id
-(10 bits) and a 5-bit check (:func:`decode_page_code`). ``build-style`` uses them to undo any scaling or offset the
-tablet applied, to recognise pages even when some are missing or reordered,
-and to refuse a filled template that does not belong to the JSON it is given.
+(10 bits) and a 5-bit check (:func:`decode_page_code`). ``build-style``
+uses them to undo any scaling, offset or 90-degree turn the tablet applied,
+to recognise pages even when some are missing or reordered, and to refuse a
+filled template that does not belong to the JSON it is given.
 
 The list of symbols is what the renderer asks the symbol bank for (see
 :func:`deepcursive.glyphs.exact_labels`): letters, digits, punctuation,
