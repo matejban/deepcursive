@@ -546,3 +546,54 @@ def test_export_with_19_byte_xref_rows(small, tmp_path, monkeypatch):
                         lambda self: pytest.fail("xref table not read"))
     bank, rep = build_style(export, tpl, "x", out_dir=tmp_path / "x")
     _assert_recovered(bank, filled)
+
+
+def test_single_stroke_short_symbols_stay_in_their_cell():
+    tpl = build_template()
+    cells_p4 = tpl.cells_on(3)  # page 4: row 7 is ',', row 8 is '+'
+    assert cells_p4[48].label == "," and cells_p4[56].label == "+"
+    # Repro 1: comma reaching baseline + 6.2 pt (still well inside its own cell) above '+'
+    comma = np.array([[90.0, 310.0], [89.0, 316.2]])
+    plus = np.array([[85.0, 346.0], [95.0, 346.0]])
+    per_cell, stray = assign_strokes([comma, plus], cells_p4)
+    assert per_cell == {48: [0], 56: [1]} and stray == []
+
+    # Period, small 'c' and small 'o' as single-stroke short symbols in cell 48 also stay put.
+    for sym in (
+        np.array([[90.0, 316.5]]),
+        np.array([[92.0, 311.5], [88.0, 313.5], [92.0, 316.5]]),
+        np.array([[90.0, 311.5], [87.5, 314.0], [90.0, 316.5], [92.5, 314.0], [90.0, 311.5]]),
+    ):
+        per_cell, stray = assign_strokes([sym, plus], cells_p4)
+        assert per_cell == {48: [0], 56: [1]} and stray == []
+
+    # Repro 2: 1-stroke dash 95% in col 0 and 5% in col 1 must stay in col 0.
+    c0, c1 = cells_p4[0], cells_p4[1]
+    dash = np.array([[c0.x1 - 5.7, c0.baseline - 3.0], [c0.x1 + 0.3, c0.baseline - 3.0]])
+    neighbour_far = np.array([[c1.x0 + 15.0, c1.baseline - 3.0], [c1.x0 + 25.0, c1.baseline - 3.0]])
+    neighbour_near = np.array([[c1.x0 + 2.0, c1.baseline - 3.0], [c1.x0 + 10.0, c1.baseline - 3.0]])
+    for nb in (neighbour_far, neighbour_near):
+        per_cell, stray = assign_strokes([dash, nb], [c0, c1])
+        assert per_cell == {0: [0], 1: [1]} and stray == []
+
+
+def test_caron_above_row_zero_attaches_to_cell_below():
+    tpl = build_template()
+    # Repro 3: caron written just above y0=44 of row 0 ('č' on page 3, 'Ž' on page 10).
+    for page_idx, expected_label in ((2, "č"), (9, "Ž")):
+        cells = tpl.cells_on(page_idx)
+        c0 = cells[0]
+        assert c0.row == 0 and c0.label == expected_label
+        caron = np.array([[c0.x0 + 18.0, 42.5], [c0.x0 + 20.0, 43.8], [c0.x0 + 22.0, 42.5]])
+        base = np.array([[c0.x0 + 22.0, 46.0], [c0.x0 + 17.0, 50.0], [c0.x0 + 22.0, 54.0]])
+        per_cell, stray = assign_strokes([caron, base], cells)
+        assert per_cell == {0: [0, 1]} and stray == []
+
+        # A stray scribble in the top margin far from the cell ink (or above an empty cell) stays stray.
+        far_mark = np.array([[c0.x0 + 18.0, 38.0], [c0.x0 + 20.0, 39.5]])
+        low_base = np.array([[c0.x0 + 18.0, 62.0], [c0.x0 + 22.0, 70.0]])
+        per_cell, stray = assign_strokes([far_mark, low_base], cells)
+        assert per_cell == {0: [1]} and stray == [0]
+        per_cell, stray = assign_strokes([caron], cells)
+        assert per_cell == {} and stray == [0]
+

@@ -342,21 +342,18 @@ def assign_strokes(
         owner.append(best if score.sum() >= 0.5 and score[best] > 0.0 else -1)
         shares.append(score)
     # Dots and accents that went over a border of their cell. A short stroke
-    # near the top border of the cell below, or reaching into the cell
-    # beside, goes to whichever of these cells has the other ink nearest to
-    # it: the dot of an i is next to its stem, far from the letter in the
-    # cell above.
+    # near the top border of the cell below (including above row 0), or
+    # reaching into the cell beside, goes to whichever of these cells has the
+    # other ink nearest to it within a finite distance threshold. A lone short
+    # stroke (comma, period, dash, c, o) stays in its own cell unless it sits
+    # right over the top border of the cell below and closely adjoins its ink.
     pts_all = [np.asarray(p, dtype=np.float64) for p in strokes]
-    short = []
-    for i, pts in enumerate(pts_all):
-        o = owner[i]
-        ext = np.ptp(pts, axis=0).max() if len(pts) else 0.0
-        short.append(o >= 0 and ext <= 0.8 * cells[o].x_height)
     members: dict[int, list[int]] = {}
     for i, o in enumerate(owner):
         if o >= 0:
             members.setdefault(o, []).append(i)
     index = {(c.page, c.row, c.col): i for i, c in enumerate(cells)}
+    top_cells = [i for i, c in enumerate(cells) if (c.page, c.row - 1, c.col) not in index]
 
     def gap(i: int, j: int) -> float:
         others = [pts_all[k] for k in members.get(j, []) if k != i]
@@ -368,25 +365,53 @@ def assign_strokes(
 
     moved = list(owner)
     for i, pts in enumerate(pts_all):
-        if not short[i]:
+        if len(pts) == 0:
             continue
-        o = owner[i]
-        c = cells[o]
+        ext = float(np.ptp(pts, axis=0).max())
         (x0, y0), (x1, y1) = pts.min(axis=0), pts.max(axis=0)
-        options = [o]
+        cx = 0.5 * (x0 + x1)
+        o = owner[i]
+        if o < 0:
+            best_j, best_g = -1, float("inf")
+            for j in top_cells:
+                d = cells[j]
+                if ext > 0.8 * d.x_height or not (d.x0 <= cx < d.x1):
+                    continue
+                if d.y0 - 0.2 * (d.y1 - d.y0) <= y1 <= d.y0 + 0.5 * d.x_height:
+                    g = gap(i, j)
+                    if g <= d.x_height and g < best_g:
+                        best_j, best_g = j, g
+            if best_j >= 0:
+                moved[i] = best_j
+            continue
+        c = cells[o]
+        if ext > 0.8 * c.x_height:
+            continue
+        has_other = len(members.get(o, [])) > 1
+        best_j = o
+        best_g = gap(i, o) if has_other else float("inf")
         j = index.get((c.page, c.row + 1, c.col))
         if j is not None:
             d = cells[j]
-            if d.y0 - 0.2 * (d.y1 - d.y0) <= y1 <= d.y0 + 0.5 * d.x_height and d.x0 <= 0.5 * (x0 + x1) < d.x1:
-                options.append(j)
-        for dc in (-1, 1):
-            j = index.get((c.page, c.row, c.col + dc))
-            if j is not None and shares[i][j] > 0.0:
-                options.append(j)
-        if len(options) > 1:
-            gaps = [gap(i, j) for j in options]
-            if np.isfinite(min(gaps)):
-                moved[i] = options[int(np.argmin(gaps))]
+            if d.x0 <= cx < d.x1:
+                if has_other:
+                    near_top = d.y0 - 0.2 * (d.y1 - d.y0) <= y1 <= d.y0 + 0.5 * d.x_height
+                    max_g = d.x_height
+                else:
+                    near_top = y0 > c.baseline and d.y0 - 0.5 * d.x_height <= y1 <= d.y0 + 0.5 * d.x_height
+                    max_g = 0.8 * d.x_height
+                if near_top:
+                    g = gap(i, j)
+                    if g <= max_g and g < best_g:
+                        best_j, best_g = j, g
+        if has_other:
+            for dc in (-1, 1):
+                j = index.get((c.page, c.row, c.col + dc))
+                if j is not None and shares[i][j] > 0.0:
+                    g = gap(i, j)
+                    if g <= cells[j].x_height and g < best_g:
+                        best_j, best_g = j, g
+        moved[i] = best_j
     owner = moved
     per_cell: dict[int, list[int]] = {}
     stray: list[int] = []
