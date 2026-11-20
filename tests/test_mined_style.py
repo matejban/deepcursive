@@ -1,0 +1,149 @@
+"""Style pack from mined symbols: format, review sheets and style-prune."""
+
+from __future__ import annotations
+
+import json
+
+import numpy as np
+import pytest
+
+from deepcursive.cli import main
+from deepcursive.mined_style import (
+    build_mined_pack,
+    label_slug,
+    mine_alignments,
+    parse_reject,
+    prune_style,
+    rank_variants,
+    read_mined,
+    write_review,
+)
+from deepcursive.styles import load_pack, load_style
+from deepcursive.symbol_mining import ShapeReference, symbol_from_strokes
+from notes_sim import write_formula
+
+FORMULAS = [r"x_i=a+b", r"y=ax+b", r"p(x)=1-p", r"H(x)=x+1", r"\alpha+x=y", r"a+b=b+a"]
+
+
+@pytest.fixture()
+def data_dir(tmp_path, monkeypatch):
+    monkeypatch.setenv("DEEPCURSIVE_DATA", str(tmp_path / "data"))
+    return tmp_path / "data"
+
+
+@pytest.fixture()
+def mined(synthetic_bank, tmp_path):
+    rng = np.random.default_rng(0)
+    formulas = []
+    for k in range(4):
+        for j, latex in enumerate(FORMULAS):
+            sim = write_formula(latex, synthetic_bank, rng, origin=(40.0, 60.0 + 40 * j))
+            formulas.append({"id": f"p{k + 1:02d}-c{j:03d}", "page": k + 1, "bbox": [0, 0, 1, 1],
+                             "latex": latex, "strokes": sim.strokes})
+    out = tmp_path / "mine"
+    res = mine_alignments(formulas, out, reference=synthetic_bank,
+                          shape_reference=ShapeReference(synthetic_bank))
+    assert res["formulas"] == len(formulas)
+    return out / "mined.jsonl"
+
+
+def test_mined_records(mined):
+    recs = read_mined(mined)
+    assert len(recs) > 50
+    r = recs[0]
+    assert set(r) >= {"id", "formula", "page", "label", "latex", "status", "strokes", "cost", "shape_rank"}
+    assert ":" not in r["id"]  # a ':' in a source would read as a habit variant in StyleWriter
+    summary = json.loads((mined.parent / "alignment.json").read_text())
+    assert summary["summary"]["status"].get("full", 0) >= len(FORMULAS)
+
+
+def test_pack_has_the_build_style_format(mined, data_dir):
+    rep = build_mined_pack(mined, "mine")
+    d = data_dir / "styles" / "mine"
+    assert {p.name for p in d.iterdir()} >= {"bank.npz", "meta.json", "report.json", "variants.json"}
+    meta = json.loads((d / "meta.json").read_text())
+    assert meta["kind"] == "personal" and meta["name"] == "mine"
+    bank = load_pack("mine")
+    assert len(bank) == meta["variants"] == rep["variants"]
+    assert {"x", "a", "b", "=", "+"} <= set(bank.labels())
+    info = json.loads((d / "variants.json").read_text())
+    assert len(info) == len(bank)
+    for lab in bank.labels():
+        nums = [v["number"] for v in info if v["label"] == lab]
+        assert nums == list(range(1, len(nums) + 1))  # numbered in sheet order
+        flagged = [v["flags"] != [] for v in info if v["label"] == lab]
+        assert flagged == sorted(flagged)  # flagged ones last
+    writer = load_style("mine", warn=lambda m: None)
+    assert writer.origin_of("x") == "mine"
+
+
+def test_rank_variants_flags_outliers(synthetic_bank):
+    recs, syms = [], []
+    for k in range(6):
+        v = synthetic_bank.variants("x")[k % 2]
+        syms.append(v)
+        recs.append({"status": "full", "shape_rank": 1})
+    odd = synthetic_bank.variants(r"\alpha")[0]
+    syms.append(odd)
+    recs.append({"status": "partial", "shape_rank": 30, "shape_top": [r"\alpha"]})
+    ranks = rank_variants(recs, syms)
+    assert not any(r["flags"] for r in ranks[:6])
+    assert ranks[6]["flags"] and ranks[6]["excluded"]
+    assert ranks[6]["score"] > max(r["score"] for r in ranks[:6])
+
+
+def test_review_sheets_and_prune(mined, data_dir, tmp_path, capsys):
+    build_mined_pack(mined, "mine")
+    review = tmp_path / "review"
+    index = write_review("mine", review)
+    bank = load_pack("mine")
+    for lab in bank.labels():
+        assert (review / f"{label_slug(lab)}.png").is_file()
+    html = index.read_text()
+    assert "style-prune mine" in html and "x" in html
+    reject = review / "reject.txt"
+    assert reject.read_text().startswith("#")
+    n_x = len(bank.variants("x"))
+    reject.write_text(reject.read_text() + "x:1\nx:2\n=:1\n# comment\n")
+    assert main(["style-prune", "mine", "--reject", str(reject)]) == 0
+    after = load_pack("mine")
+    assert len(after.variants("x")) == n_x - 2
+    assert len(after) == len(bank) - 3
+    info = json.loads((data_dir / "styles" / "mine" / "variants.json").read_text())
+    assert {v["number"] for v in info if v["label"] == "x"} == set(range(3, n_x + 1))  # numbers kept
+    rep = json.loads((data_dir / "styles" / "mine" / "report.json").read_text())
+    assert len(rep["pruned"]) == 3
+    # Again with the same list: nothing more is removed, the numbers are reported.
+    res = prune_style("mine", reject)
+    assert res["removed"] == 0 and res["unknown"] == ["=:1", "x:1", "x:2"]
+    assert len(load_pack("mine")) == len(after)
+
+
+def test_prune_cli_errors(mined, data_dir, tmp_path):
+    build_mined_pack(mined, "mine")
+    bad = tmp_path / "bad.txt"
+    bad.write_text("x-1\n")
+    assert main(["style-prune", "mine", "--reject", str(bad)]) == 2
+    assert main(["style-prune", "mine", "--reject", str(tmp_path / "missing.txt")]) == 2
+    assert main(["style-prune", "nope", "--reject", str(bad)]) == 2
+
+
+def test_parse_reject():
+    text = "# c\n\nx:12\n\\alpha:3\n::2\n  (:1 \n"
+    assert parse_reject(text) == [("x", 12), (r"\alpha", 3), (":", 2), ("(", 1)]
+    with pytest.raises(ValueError):
+        parse_reject("x\n")
+
+
+def test_label_slugs_are_unique_on_case_insensitive_file_systems(synthetic_bank):
+    labels = synthetic_bank.labels()
+    slugs = [label_slug(lab).lower() for lab in labels]
+    assert len(set(slugs)) == len(labels)
+    assert label_slug("X") != label_slug("x")
+    assert "/" not in "".join(label_slug(lab) for lab in labels)
+
+
+def test_symbol_from_strokes():
+    sym = symbol_from_strokes([np.array([[0, 0], [10, 0]]), np.array([[0, 4], [10, 4]])], "=")
+    assert sym.label == "=" and len(sym.strokes) == 2
+    assert symbol_from_strokes([], "x") is None

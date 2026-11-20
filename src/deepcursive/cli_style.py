@@ -32,6 +32,10 @@ def add_commands(sub) -> None:
 
     sub.add_parser("styles", help="list installed style packs")
 
+    p = sub.add_parser("style-prune", help="drop variants listed as symbol:number from a style pack")
+    p.add_argument("name", help="style pack name")
+    p.add_argument("--reject", type=Path, required=True, help="text file with symbol:number lines")
+
 
 def _run_template(args: argparse.Namespace) -> int:
     from .template import stats, write_template
@@ -101,9 +105,30 @@ def _run_styles(args: argparse.Namespace) -> int:
     return 0
 
 
+def _run_style_prune(args: argparse.Namespace) -> int:
+    from .mined_style import prune_style
+    from .styles import StyleError
+
+    if not args.reject.is_file():
+        print(f"error: {args.reject} does not exist", file=sys.stderr)
+        return 2
+    try:
+        res = prune_style(args.name, args.reject)
+    except (StyleError, OSError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    print(f"style '{args.name}': removed {res['removed']} variants, now {res['symbols']} symbols, "
+          f"{res['variants']} variants", file=sys.stderr)
+    if res["unknown"]:
+        print(f"warning: not in the pack (already removed or mistyped): {' '.join(res['unknown'])}",
+              file=sys.stderr)
+    return 0
+
+
 COMMANDS = {
     "template": _run_template,
     "extract": _run_extract,
     "build-style": _run_build_style,
     "styles": _run_styles,
+    "style-prune": _run_style_prune,
 }

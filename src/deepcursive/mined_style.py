@@ -1,0 +1,434 @@
+"""A style pack from symbols mined out of real notes, and its review loop.
+
+* :func:`mine_alignments` aligns every recognized formula
+  (:func:`deepcursive.symbol_mining.align_formula`) and writes the accepted
+  symbols to ``mined.jsonl`` (strokes in page points, with where they came
+  from and how well they matched).
+* :func:`build_mined_pack` turns ``mined.jsonl`` into a style pack in the
+  format of ``build-style`` (``bank.npz``, ``meta.json``, ``report.json``,
+  ``variants.json`` under ``<data>/styles/NAME``). Variants of one symbol
+  are sorted most typical first; suspicious ones are flagged and sorted last,
+  clear outliers are left out (and listed in the report).
+* :func:`write_review` writes contact sheets (``<symbol>.png``: every variant
+  in a numbered grid), ``index.html`` and an empty ``reject.txt``.
+* :func:`prune_style` (``deepcursive style-prune NAME --reject reject.txt``)
+  removes the variants the owner listed as ``symbol:number``. Numbers are
+  stable: they are stored with each variant and never reused, so pruning
+  twice with the same list is harmless.
+"""
+
+from __future__ import annotations
+
+import html
+import json
+import math
+import unicodedata
+from collections import Counter, defaultdict
+from collections.abc import Sequence
+from pathlib import Path
+
+import numpy as np
+
+from .symbols import BANK_VERSION, Symbol, SymbolBank, shape_descriptor, style_dir
+from .symbol_mining import ShapeReference, align_formula, symbol_from_strokes
+
+MINED_FORMAT = "deepcursive-mined-symbols"
+
+
+# ==========================================================================
+# Mining
+# ==========================================================================
+
+
+def _reference():
+    from .symbols import SymbolBankUnavailable, default_bank
+
+    try:
+        return default_bank()
+    except SymbolBankUnavailable:
+        return None
+
+
+def mine_alignments(formulas: Sequence[dict], out_dir: Path, *, reference=None, judge_name: str = "texteller",
+                    shape_reference: ShapeReference | None = None) -> dict:
+    """Align recognized formulas and write ``mined.jsonl`` and ``alignment.json``.
+
+    ``formulas``: dicts with ``id``, ``page``, ``bbox``, ``latex`` and
+    ``strokes`` (point arrays, writing order) and optionally ``unit``.
+    """
+    from .latexnorm import canonicalize
+
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    if reference is None:
+        reference = _reference()
+    if shape_reference is None and reference is not None:
+        shape_reference = ShapeReference(reference)
+    summary = []
+    status = Counter()
+    n_sym = 0
+    with (out_dir / "mined.jsonl").open("w", encoding="utf-8") as fh:
+        for f in formulas:
+            latex = (f["latex"] or "").strip()
+            try:
+                canon = canonicalize(latex)
+            except Exception:  # noqa: BLE001 - recognizer garbage
+                canon = ""
+            al = None
+            for candidate in dict.fromkeys(x for x in (latex, canon) if x):
+                al = align_formula(f["strokes"], candidate, reference=reference, unit=f.get("unit"))
+                if al.status != "rejected" or "layout" not in al.reason:
+                    break
+            if al is None:
+                summary.append({"id": f["id"], "latex": latex, "status": "rejected", "reason": "nothing read"})
+                status["rejected"] += 1
+                continue
+            status[al.status] += 1
+            acc = al.accepted
+            summary.append({"id": f["id"], "page": f["page"], "latex": latex, "canonical": canon,
+                            "status": al.status, "reason": al.reason, "items": len(al.items),
+                            "written": len(al.clusters), "accepted": len(acc),
+                            "dropped": [{"label": m.label, "why": m.reasons} for m in al.matches
+                                        if m.kind == "glyph" and m.label and not m.accepted]})
+            for m in acc:
+                strokes = [np.asarray(f["strokes"][k], dtype=np.float64) for k in m.strokes]
+                rec = {
+                    "id": f"{f['id']}-s{m.item:02d}",
+                    "formula": f["id"], "page": f["page"], "label": m.label, "latex": latex,
+                    "status": al.status, "cost": round(m.cost, 3), "loo": round(m.loo, 3),
+                    "margin": round(m.margin, 3), "size_ratio": round(m.size_ratio, 3),
+                    "em_pt": round(al.em, 3), "baseline_y": round(m.baseline_y, 2),
+                    "strokes": [np.round(s, 2).tolist() for s in strokes], "judge": judge_name,
+                }
+                if shape_reference is not None:
+                    sym = symbol_from_strokes(strokes, m.label)
+                    if sym is not None:
+                        rank, top = shape_reference.rank(sym, m.label)
+                        rec["shape_rank"], rec["shape_top"] = rank, top
+                fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+                n_sym += 1
+    result = {"formulas": len(formulas), "status": dict(status), "symbols": n_sym}
+    (out_dir / "alignment.json").write_text(
+        json.dumps({"summary": result, "formulas": summary}, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
+    return result
+
+
+# ==========================================================================
+# Pack
+# ==========================================================================
+
+
+def read_mined(path: Path) -> list[dict]:
+    return [json.loads(line) for line in Path(path).read_text(encoding="utf-8").splitlines() if line.strip()]
+
+
+def _typicality(symbols: Sequence[Symbol]) -> np.ndarray:
+    """Median shape distance to the other variants, relative to the label's median."""
+    n = len(symbols)
+    if n < 3:
+        return np.ones(n)
+    desc = np.stack([shape_descriptor(s) for s in symbols])
+    dist = np.sqrt(np.maximum(2.0 - 2.0 * desc @ desc.T, 0.0))
+    np.fill_diagonal(dist, np.nan)
+    med = np.nanmedian(dist, axis=1)
+    return med / max(float(np.median(med)), 1e-6)
+
+
+def rank_variants(records: Sequence[dict], symbols: Sequence[Symbol]) -> list[dict]:
+    """Score, flags and exclusion of every variant of one label (``records`` aligned with ``symbols``)."""
+    n = len(records)
+    typ = _typicality(symbols)
+    counts = Counter(len(s.strokes) for s in symbols)
+    mode = counts.most_common(1)[0][0] if counts else 0
+    sizes = np.array([s.source_size for s in symbols])
+    med_size = float(np.median(sizes)) if n else 0.0
+    out = []
+    for k in range(n):
+        r, s = records[k], symbols[k]
+        flags, score = [], float(typ[k])
+        if n >= 4 and typ[k] > 1.5:
+            flags.append(f"unlike the others (x{typ[k]:.1f})")
+            score += 1.0
+        rank = r.get("shape_rank", 0)
+        if rank and rank > 5:
+            flags.append(f"shape closer to {', '.join(r.get('shape_top', [])[:3])}")
+            score += 0.8
+        if r.get("status") == "partial":
+            flags.append("formula only partly matched")
+            score += 0.3
+        if n >= 4 and len(s.strokes) != mode and counts[len(s.strokes)] <= max(1, 0.2 * n):
+            flags.append(f"{len(s.strokes)} strokes (usual {mode})")
+            score += 0.4
+        if n >= 4 and med_size > 0 and not 0.5 <= s.source_size / med_size <= 2.0:
+            flags.append(f"size x{s.source_size / med_size:.1f}")
+            score += 0.6
+        # Left out: unlike its own siblings AND unlike the label among other writers.
+        excluded = n >= 4 and typ[k] > 1.8 and bool(rank and rank > 10)
+        out.append({"score": round(score, 3), "flags": flags, "excluded": excluded})
+    return out
+
+
+def label_slug(label: str) -> str:
+    """File name for a label, safe on case-insensitive file systems."""
+    if label.startswith("\\") and label[1:].isalpha():
+        name = label[1:]
+        return ("cap-" + name) if name[0].isupper() else name
+    if len(label) == 1:
+        ch = label
+        if ch.isascii() and ch.isalpha():
+            return ("cap-" + ch) if ch.isupper() else ch
+        if ch.isdigit():
+            return "digit-" + ch
+        name = unicodedata.name(ch, f"U+{ord(ch):04X}").lower()
+        return "".join(c if c.isalnum() else "-" for c in name)
+    safe = "".join(c if c.isalnum() else "-" for c in label.strip("\\"))
+    return "sym-" + safe.strip("-") + f"-{sum(map(ord, label)) % 997}"
+
+
+def build_mined_pack(mined: Path | Sequence[dict], name: str, *, out_dir: Path | None = None,
+                     report_dir: Path | None = None, overwrite: bool = True, min_variants: int = 1) -> dict:
+    """Write the style pack ``name`` from mined symbols. Returns the report."""
+    from .styles import StyleError, check_style_name
+
+    check_style_name(name)
+    records = read_mined(mined) if isinstance(mined, (str, Path)) else list(mined)
+    out = Path(out_dir) if out_dir is not None else style_dir(name)
+    if (out / "bank.npz").exists() and not overwrite:
+        raise StyleError(f"style '{name}' already exists in {out}")
+    by_label: dict[str, list[tuple[dict, Symbol]]] = defaultdict(list)
+    for r in records:
+        sym = symbol_from_strokes([np.asarray(s) for s in r["strokes"]], r["label"], source=r["id"])
+        if sym is not None:
+            by_label[r["label"]].append((r, sym))
+    symbols: dict[str, list[Symbol]] = {}
+    variant_info, excluded = [], []
+    for label in sorted(by_label):
+        pairs = by_label[label]
+        ranks = rank_variants([p[0] for p in pairs], [p[1] for p in pairs])
+        order = sorted(range(len(pairs)), key=lambda k: (bool(ranks[k]["flags"]), ranks[k]["score"]))
+        number = 0
+        kept = []
+        for k in order:
+            r, sym = pairs[k]
+            info = ranks[k]
+            if info["excluded"]:
+                excluded.append({"label": label, "source": r["id"], "flags": info["flags"]})
+                continue
+            number += 1
+            kept.append(sym)
+            pts = np.concatenate([np.asarray(s) for s in r["strokes"]])
+            ymin = float(pts[:, 1].min())
+            size = max(sym.source_size, 1e-6)
+            variant_info.append({
+                "label": label, "number": number, "source": r["id"], "strokes": len(sym.strokes),
+                "size_pt": round(size, 3), "baseline": round((r["baseline_y"] - ymin) / size, 4),
+                "em_pt": r.get("em_pt"), "page": r["page"], "latex": r["latex"], "status": r["status"],
+                "score": info["score"], "flags": info["flags"],
+            })
+        if len(kept) >= min_variants:
+            symbols[label] = kept
+        else:
+            variant_info = [v for v in variant_info if v["label"] != label]
+    bank = SymbolBank(symbols, name=name)
+    out.mkdir(parents=True, exist_ok=True)
+    bank.save(out / "bank.npz")
+    meta = {
+        "version": BANK_VERSION, "kind": "personal", "name": name, "source": "mined from notes",
+        "symbols": len(bank.labels()), "variants": len(bank),
+        "source_size_unit": "pt",
+        "license": "personal handwriting of the pack's author; not derived from MathWriting",
+    }
+    report = {
+        "name": name, "symbols": len(bank.labels()), "variants": len(bank),
+        "per_symbol": {lab: len(bank.variants(lab)) for lab in bank.labels()},
+        "flagged": sum(1 for v in variant_info if v["flags"]),
+        "excluded": excluded, "pruned": [],
+    }
+    (out / "meta.json").write_text(json.dumps(meta, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    (out / "report.json").write_text(json.dumps(report, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
+    (out / "variants.json").write_text(json.dumps(variant_info, indent=1, ensure_ascii=False) + "\n",
+                                       encoding="utf-8")
+    if report_dir is not None:
+        Path(report_dir).mkdir(parents=True, exist_ok=True)
+        (Path(report_dir) / "pack_report.json").write_text(
+            json.dumps(report, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
+    return report
+
+
+# ==========================================================================
+# Review
+# ==========================================================================
+
+
+def _load_variants(name: str) -> tuple[Path, SymbolBank, list[dict]]:
+    from .styles import load_pack
+
+    d = style_dir(name)
+    bank = load_pack(name)
+    info = json.loads((d / "variants.json").read_text(encoding="utf-8"))
+    return d, bank, info
+
+
+def _draw_symbol(sym: Symbol, size: int):
+    from PIL import Image, ImageDraw
+
+    im = Image.new("L", (size, size), 255)
+    d = ImageDraw.Draw(im)
+    pad = 0.12 * size
+    scale = size - 2 * pad
+    ox = pad + 0.5 * (1 - sym.width) * scale
+    oy = pad + 0.5 * (1 - sym.height) * scale
+    for s in sym.strokes:
+        pts = [(ox + float(x) * scale, oy + float(y) * scale) for x, y in s]
+        if len(pts) == 1:
+            x, y = pts[0]
+            d.ellipse([x - 2, y - 2, x + 2, y + 2], fill=0)
+        else:
+            d.line(pts, fill=0, width=max(2, size // 40), joint="curve")
+    return im
+
+
+def contact_sheet(variants: Sequence[tuple[int, Symbol, list[str]]], title: str, *, cell: int = 96,
+                  cols: int = 10):
+    """Numbered grid of variants; flagged ones get an orange frame."""
+    from PIL import Image, ImageDraw
+
+    rows = max(1, math.ceil(len(variants) / cols))
+    head = 26
+    sheet = Image.new("RGB", (cols * cell, head + rows * (cell + 16)), "white")
+    d = ImageDraw.Draw(sheet)
+    d.text((6, 6), title, fill=(0, 0, 0))
+    for k, (number, sym, flags) in enumerate(variants):
+        r, c = divmod(k, cols)
+        x, y = c * cell, head + r * (cell + 16)
+        sheet.paste(_draw_symbol(sym, cell - 6).convert("RGB"), (x + 3, y + 3))
+        color = (230, 120, 0) if flags else (200, 200, 200)
+        d.rectangle([x + 1, y + 1, x + cell - 2, y + cell - 2], outline=color, width=3 if flags else 1)
+        d.text((x + 4, y + cell + 1), f"{number}" + (" !" if flags else ""), fill=color if flags else (0, 0, 0))
+    return sheet
+
+
+_REJECT_HELP = """\
+# Variants to drop from the style pack, one per line as  symbol:number
+# (symbol exactly as in the title of its contact sheet, number under the picture), e.g.
+#   x:12
+#   \\alpha:3
+#   ::2          (the colon symbol, variant 2)
+# Lines starting with # are ignored. Then run:
+#   deepcursive style-prune {name} --reject {path}
+"""
+
+
+def write_review(name: str, out_dir: Path, *, cell: int = 96) -> Path:
+    """Contact sheets, ``index.html`` and ``reject.txt`` for pack ``name``."""
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    _, bank, info = _load_variants(name)
+    by_source = {}
+    for lab in bank.labels():
+        for v in bank.variants(lab):
+            by_source[v.source] = v
+    groups: dict[str, list[dict]] = defaultdict(list)
+    for v in info:
+        if v["source"] in by_source:
+            groups[v["label"]].append(v)
+    entries = []
+    for label in sorted(groups, key=lambda lab: (-len(groups[lab]), lab)):
+        vs = sorted(groups[label], key=lambda v: v["number"])
+        slug = label_slug(label)
+        sheet = contact_sheet([(v["number"], by_source[v["source"]], v["flags"]) for v in vs],
+                              f"{label}   ({len(vs)} variants, flagged: {sum(1 for v in vs if v['flags'])})",
+                              cell=cell)
+        sheet.save(out_dir / f"{slug}.png")
+        entries.append((label, slug, vs))
+    reject = out_dir / "reject.txt"
+    if not reject.exists():
+        reject.write_text(_REJECT_HELP.format(name=name, path=reject), encoding="utf-8")
+    parts = [
+        "<!doctype html><meta charset='utf-8'><title>Style review: %s</title>" % html.escape(name),
+        "<style>body{font-family:sans-serif;margin:20px} h2{margin:28px 0 4px} "
+        "img{max-width:100%;border:1px solid #ddd} .f{color:#c60;font-size:12px}</style>",
+        f"<h1>Style '{html.escape(name)}': {len(bank.labels())} symbols, {len(bank)} variants</h1>",
+        "<p>Every symbol has a numbered grid of the variants found in the notes, most typical first. "
+        "Orange frames and <b>!</b> mark variants flagged automatically (they come last). "
+        "Write every wrong one into <code>reject.txt</code> as <code>symbol:number</code> "
+        "(e.g. <code>x:12</code>), then run <code>deepcursive style-prune %s --reject %s</code>.</p>"
+        % (html.escape(name), html.escape(str(reject))),
+        "<p>" + " ".join(f"<a href='#{html.escape(s)}'>{html.escape(lab)}</a>" for lab, s, _ in entries) + "</p>",
+    ]
+    for label, slug, vs in entries:
+        flagged = [v for v in vs if v["flags"]]
+        parts.append(f"<h2 id='{html.escape(slug)}'>{html.escape(label)} "
+                     f"<small>({len(vs)})</small></h2><img src='{html.escape(slug)}.png'>")
+        if flagged:
+            parts.append("<div class='f'>" + "<br>".join(
+                f"{v['number']}: {html.escape('; '.join(v['flags']))}" for v in flagged) + "</div>")
+    (out_dir / "index.html").write_text("\n".join(parts) + "\n", encoding="utf-8")
+    return out_dir / "index.html"
+
+
+# ==========================================================================
+# Prune
+# ==========================================================================
+
+
+def parse_reject(text: str) -> list[tuple[str, int]]:
+    """``symbol:number`` pairs (``#`` comments and blank lines ignored)."""
+    out = []
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        label, sep, num = line.rpartition(":")
+        if not sep or not label or not num.strip().isdigit():
+            raise ValueError(f"bad line in reject list: {raw!r} (expected symbol:number)")
+        out.append((label.strip(), int(num)))
+    return out
+
+
+def prune_style(name: str, reject: Path | str) -> dict:
+    """Drop the variants listed in the file ``reject`` from pack ``name``."""
+    from .styles import StyleError
+
+    try:
+        pairs = parse_reject(Path(reject).read_text(encoding="utf-8"))
+    except ValueError as exc:
+        raise StyleError(str(exc)) from None
+    return prune_variants(name, pairs)
+
+
+def prune_variants(name: str, pairs: Sequence[tuple[str, int]]) -> dict:
+    """Drop ``(label, number)`` variants from pack ``name``. Returns what was done."""
+    d, bank, info = _load_variants(name)
+    wanted = set(pairs)
+    known = {(v["label"], v["number"]): v["source"] for v in info}
+    drop_sources = {known[p] for p in wanted if p in known}
+    unknown = sorted(f"{lab}:{n}" for lab, n in wanted if (lab, n) not in known)
+    symbols = {}
+    for lab in bank.labels():
+        kept = [v for v in bank.variants(lab) if v.source not in drop_sources]
+        if kept:
+            symbols[lab] = kept
+    new_bank = SymbolBank(symbols, name=name)
+    new_bank.save(d / "bank.npz")
+    removed = [v for v in info if v["source"] in drop_sources]
+    info = [v for v in info if v["source"] not in drop_sources]
+    (d / "variants.json").write_text(json.dumps(info, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
+    meta = json.loads((d / "meta.json").read_text(encoding="utf-8"))
+    meta["symbols"], meta["variants"] = len(new_bank.labels()), len(new_bank)
+    (d / "meta.json").write_text(json.dumps(meta, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    rep_path = d / "report.json"
+    rep = json.loads(rep_path.read_text(encoding="utf-8")) if rep_path.is_file() else {}
+    rep.setdefault("pruned", []).extend({"label": v["label"], "number": v["number"], "source": v["source"]}
+                                        for v in removed)
+    rep["symbols"], rep["variants"] = len(new_bank.labels()), len(new_bank)
+    rep["per_symbol"] = {lab: len(new_bank.variants(lab)) for lab in new_bank.labels()}
+    rep_path.write_text(json.dumps(rep, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
+    return {"removed": len(removed), "unknown": unknown, "symbols": len(new_bank.labels()),
+            "variants": len(new_bank)}
+
+
+__all__ = [
+    "build_mined_pack", "contact_sheet", "label_slug", "mine_alignments", "parse_reject", "prune_style", "prune_variants",
+    "rank_variants", "read_mined", "write_review",
+]
