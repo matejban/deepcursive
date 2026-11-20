@@ -5,8 +5,13 @@ Supported: ``#``/``##``/``###`` headings, paragraphs, ``-``/``*``/``+`` and
 display math ``$$...$$`` and ``\\[...\\]`` (also with ``align``/``aligned``
 inside: rows line up, numbered environments get numbers), pipe tables
 (``| a | b |`` with a ``|---|:---:|`` row), fenced code blocks, ``---``
-rules. ``**bold**`` is written with a heavier pen, ``*italic*`` is
-underlined; links are reduced to their text. Inline code (`` `code` ``) is
+rules, setext headings (``===``/``---`` under a line), hard line breaks
+(two trailing spaces, a trailing ``\\``, ``<br>``) and display
+environments (``\\begin{align}``...) without ``$$`` around them.
+``**bold**`` is written with a heavier pen, ``*italic*`` is underlined;
+links are reduced to their text. An image on its own line becomes an empty
+frame with its alt text as the caption (reported); images inside text and
+``~~strikethrough~~`` are reported as not drawn. Inline code (`` `code` ``) is
 written literally: no math or emphasis is looked for inside it.
 """
 
@@ -19,9 +24,11 @@ from .document import (
     Block,
     CodeBlock,
     Document,
+    Figure,
     Heading,
     Inline,
     Issue,
+    LineBreak,
     ListBlock,
     ListItem,
     Math,
@@ -116,8 +123,46 @@ def _styled(text: str, spans) -> list[Inline]:
     return out
 
 
+# A hard line break (two trailing spaces, a trailing backslash, <br>).
+_BR = chr(0xF0010)
+_IMAGE = re.compile(r"!\[([^\]]*)\]\(([^)]*)\)")
+
+
+def _line_breaks(items: list[Inline]) -> list[Inline]:
+    out: list[Inline] = []
+    for item in items:
+        if isinstance(item, Text) and _BR in item.text:
+            parts = item.text.split(_BR)
+            for k, piece in enumerate(parts):
+                if k:
+                    out.append(LineBreak())
+                    piece = piece.lstrip(" ")
+                if k < len(parts) - 1:
+                    piece = piece.rstrip(" ")
+                if piece:
+                    out.append(Text(piece, item.style))
+        elif isinstance(item, Math) and _BR in item.latex:
+            out.append(Math(item.latex.replace(_BR, " ")))
+        else:
+            out.append(item)
+    while out and isinstance(out[-1], LineBreak):
+        out.pop()
+    return out
+
+
+def inline_issues(text: str) -> list[Issue]:
+    """What markdown inline text holds that is not drawn (images, strikethrough)."""
+    text, _ = _protect_code(text)
+    issues = [Issue("placeholder" if m.start() == 0 and m.end() == len(text.strip()) else "lost", m.group(0),
+                    "image not drawn; its alt text is written") for m in _IMAGE.finditer(text.strip())]
+    issues += [Issue("lost", m.group(0), "strikethrough is not drawn") for m in re.finditer(r"~~(.+?)~~", text)]
+    return issues
+
+
 def parse_inline(text: str) -> list[Inline]:
     """Split a run of markdown text into plain text and inline math."""
+    text = re.sub(r"\s*<!--.*?-->", "", text, flags=re.DOTALL).strip(" ")  # HTML comments
+    text = re.sub(r"<br\s*/?>", _BR, text, flags=re.IGNORECASE)
     text, spans = _protect_code(text)
     out: list[Inline] = []
     pos = 0
@@ -130,7 +175,7 @@ def parse_inline(text: str) -> list[Inline]:
         pos = match.end()
     if pos < len(text):
         out.extend(_styled(_strip_markup(text[pos:]), spans))
-    return merge_text(out)
+    return _line_breaks(merge_text(out))
 
 
 def _display_blocks(body: str, numbering: Numbering) -> list[Block]:
@@ -151,15 +196,24 @@ def parse_markdown(source: str) -> Document:
 
     def flush_paragraph() -> None:
         if paragraph:
-            inlines = parse_inline(" ".join(paragraph))
-            if inlines:
-                blocks.append(Paragraph(inlines))
+            text = " ".join(paragraph)
+            image = _IMAGE.fullmatch(text.strip())
+            if image:  # a picture on its own: an empty frame with the alt text as caption
+                caption = parse_inline(image.group(1))
+                blocks.append(Figure(caption or None, image.group(2).split()[0] if image.group(2).split() else ""))
+            else:
+                inlines = parse_inline(text)
+                if inlines:
+                    blocks.append(Paragraph(inlines))
+            blocks.extend(Note(issue) for issue in inline_issues(text))
             paragraph.clear()
 
     def flush_item() -> None:
         nonlocal item_text
         if current_list is not None and item_text is not None:
-            current_list.items[-1].inlines = parse_inline(" ".join(item_text))
+            text = " ".join(item_text)
+            current_list.items[-1].inlines = parse_inline(text)
+            blocks.extend(Note(issue) for issue in inline_issues(text))
         item_text = None
 
     def end_list() -> None:
@@ -247,6 +301,34 @@ def parse_markdown(source: str) -> Document:
             blocks.extend(Note(issue) for issue in table_issues)
             continue
 
+        setext = re.fullmatch(r"(=+|-+)", stripped)
+        if setext and paragraph and current_list is None:
+            # Setext heading: the paragraph lines above a === or --- underline.
+            inlines = parse_inline(" ".join(paragraph))
+            paragraph.clear()
+            if inlines:
+                blocks.append(Heading(1 if stripped[0] == "=" else 2, inlines))
+            i += 1
+            continue
+
+        env = re.match(r"\\begin\{([A-Za-z]+)(\*?)\}", stripped)
+        if env and env.group(1) in DISPLAY_ENVS:
+            # A display environment written without $$ around it.
+            end_all()
+            closer = "\\end{%s%s}" % (env.group(1), env.group(2))
+            body = [line]
+            while closer not in lines[i] and i + 1 < n:
+                i += 1
+                body.append(lines[i])
+            text = "\n".join(body)
+            cut = text.find(closer)
+            trailing = text[cut + len(closer) :].strip() if cut >= 0 else ""
+            blocks.extend(_display_blocks(text[: cut + len(closer)] if cut >= 0 else text, numbering))
+            if trailing:
+                paragraph.append(trailing)
+            i += 1
+            continue
+
         heading = _HEADING.match(stripped)
         if heading:
             end_all()
@@ -263,6 +345,11 @@ def parse_markdown(source: str) -> Document:
             i += 1
             continue
 
+        # A hard line break at the end of this line (not at the end of the block).
+        hard = _BR if (line.endswith("  ") or re.search(r"(?<!\\)\\$", stripped)) and i + 1 < n \
+            and lines[i + 1].strip() else ""
+        if hard and stripped.endswith("\\"):
+            stripped = stripped[:-1].rstrip()
         item = _LIST_ITEM.match(line)
         if item:
             flush_paragraph()
@@ -279,18 +366,18 @@ def parse_markdown(source: str) -> Document:
             current_list.items.append(
                 ListItem([], marker="-" if marker in "-*+" else marker, level=min(indent // 2, 3))
             )
-            item_text = [item.group(3)]
+            item_text = [item.group(3).rstrip("\\").strip() + hard if hard else item.group(3)]
             i += 1
             continue
 
         if current_list is not None and item_text is not None:
-            item_text.append(stripped)  # continuation line of the list item
+            item_text.append(stripped + hard)  # continuation line of the list item
             i += 1
             continue
 
         if stripped.startswith(">"):
             stripped = stripped.lstrip("> ").strip()
-        paragraph.append(stripped)
+        paragraph.append(stripped + hard)
         i += 1
 
     end_all()

@@ -228,7 +228,7 @@ _MATRIX_ENVS: dict[str, tuple[str, str]] = {
 _INNER_ENV = re.compile(
     # Only ``array`` has a column spec (``\begin{array}{lcr}``); in the other
     # environments a leading brace group is the first cell.
-    r"\\begin\{(%s)\*?\}(?:(?<=\{array\})\s*\{([^{}]*)\})?((?:(?!\\begin\{|\\end\{).)*?)\\end\{\1\*?\}"
+    r"\\begin\{(%s)\*?\}(?:(?<=\{array\})\s*(?:\[[tbc]\]\s*)?\{([^{}]*)\})?((?:(?!\\begin\{|\\end\{).)*?)\\end\{\1\*?\}"
     % "|".join(_MATRIX_ENVS),
     re.DOTALL,
 )

@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import datetime
 import re
+import unicodedata
 from dataclasses import dataclass, field
 
 from .displaymath import DISPLAY_ENVS, Numbering, parse_display
@@ -98,7 +99,7 @@ _DROP = frozenset(
     "mdseries rmfamily sffamily ttfamily upshape normalfont slshape scshape em bf it rm sf tt sl sc "
     "item protect relax smallskip medskip bigskip par strut displaystyle textstyle "
     "maketitle tableofcontents listoffigures listoftables appendix frenchspacing sloppy fussy "
-    "null leavevmode allowbreak break nobreak onecolumn twocolumn selectfont footnotemark "
+    "null leavevmode allowbreak break nobreak onecolumn twocolumn selectfont nopagebreak "
     "printbibliography hline".split()
 )
 # Commands whose arguments are dropped with them (all braced arguments that follow).
@@ -123,6 +124,10 @@ _ACCENTS = {
     ("'", "e"): "é", ("'", "a"): "á", ("'", "o"): "ó", ("`", "e"): "è",
     ('"', "a"): "ä", ('"', "o"): "ö", ('"', "u"): "ü",
 }
+# Accent commands -> Unicode combining characters (composed with NFC).
+_COMBINING = {"v": "\u030c", "'": "\u0301", "`": "\u0300", '"': "\u0308", "^": "\u0302", "~": "\u0303",
+              "c": "\u0327", "u": "\u0306", "H": "\u030b", "=": "\u0304", ".": "\u0307", "k": "\u0328",
+              "r": "\u030a", "d": "\u0323", "b": "\u0331"}
 _SYMBOLS = {
     "dj": "đ", "DJ": "Đ", "ss": "ß", "ldots": "...", "dots": "...", "textellipsis": "...",
     "LaTeX": "LaTeX", "TeX": "TeX", "textendash": "–", "textemdash": "—", "%": "%", "&": "&",
@@ -216,6 +221,8 @@ class _State:
     tables: int = 0
     figures: int = 0
     footnotes: int = 0
+    #: Depth of nested enumerate lists (for their labels).
+    enum_depth: int = 0
     theorems: dict[str, int] = field(default_factory=dict)
     theorem_names: dict[str, tuple[str, bool]] = field(default_factory=dict)
     citations: dict[str, str] = field(default_factory=dict)
@@ -362,7 +369,7 @@ class _InlineParser:
         name = m.group(1)
         j = i + m.end()
         # Accents: \v{c}, \v c, \'c, \'{c}
-        if name in ("v", "'", "`", '"', "^", "~", "c", "u", "H", "=", "."):
+        if name in _COMBINING:
             k = j
             while k < n and text[k] == " " and name.isalpha():
                 k += 1
@@ -371,7 +378,14 @@ class _InlineParser:
             if (name, letter) in _ACCENTS:
                 buf.append(_ACCENTS[(name, letter)])
                 return end
+            if letter in ("i", "\\i", "j", "\\j"):  # dotless i/j under an accent
+                letter = letter[-1]
+            composed = unicodedata.normalize("NFC", letter + _COMBINING[name]) if len(letter) == 1 else ""
+            if len(composed) == 1:
+                buf.append(composed)
+                return end
             if letter and (name in "'\"`^~=." or len(letter) == 1):
+                self.issue("lost", m.group(0) + letter, "accent not available on this letter; written without it")
                 buf.append(letter)
                 return end
         if name in _TEXT_SPACES:
@@ -428,12 +442,15 @@ class _InlineParser:
                 out.extend(self._scan(grp[0], inner))
             return grp[1]
         if name in ("footnote", "thanks"):
-            _, j = _opt(text, j)
+            number, j = _opt(text, j)
             grp = _arg(text, j)
             if grp is None:
                 return j
             flush()
-            st.footnotes += 1
+            if number is not None and number.strip().isdigit():
+                st.footnotes = int(number.strip())  # \footnote[7]{..} sets the counter
+            else:
+                st.footnotes += 1
             out.append(Footnote(st.footnotes, tuple(self.parse(grp[0]))))
             return grp[1]
         if name in ("ref", "pageref", "autoref", "cref", "Cref", "eqref"):
@@ -462,6 +479,8 @@ class _InlineParser:
                 else:
                     nums.append("?")
                     self.issue("unknown", r"\cite{%s}" % k, "citation of an unknown key")
+            if note:
+                note = plain_text(self.parse(note))
             buf.append("[" + ", ".join(nums) + (f", {note}" if note else "") + "]")
             return grp[1]
         if name == "label":
@@ -517,6 +536,8 @@ class _InlineParser:
                 k = grp[1]
             return k
         if name in _DROP:
+            if name in ("linebreak", "nolinebreak", "pagebreak", "nopagebreak", "allowbreak"):
+                _, j = _opt(text, j)  # \linebreak[4]: the priority is not text
             return _after_word(text, j) if name.isalpha() else j
         if name == "item":
             return j
@@ -627,16 +648,20 @@ def _env_end(text: str, name: str, start: int) -> tuple[int, int]:
     return len(text), len(text)
 
 
-def _split_items(body: str, command: str = "item") -> list[tuple[str | None, str]]:
-    """Top-level ``\\item [label]`` pieces of a list environment body."""
+def _split_items(body: str, command: str = "item") -> tuple[str, list[tuple[str | None, str]]]:
+    """Text before the first item and the top-level ``\\item [label]`` pieces of a list body."""
     items: list[tuple[str | None, str]] = []
     depth = 0
     pos = None
     label = None
-    pattern = r"\\(begin|end)\{[^}]*\}|\\%s\b(\s*\[([^\]]*)\])?" % command
+    before = body
+    pattern = r"\\(begin|end)\{[^}]*\}|\\%s\b" % command
     if command == "bibitem":
         pattern = r"\\(begin|end)\{[^}]*\}|\\bibitem\b(\s*\[[^\]]*\])?\s*\{([^{}]*)\}"
+    skip_to = 0
     for m in re.finditer(pattern, body):
+        if m.start() < skip_to:
+            continue
         token = m.group(0)
         if token.startswith(r"\begin"):
             depth += 1
@@ -645,11 +670,105 @@ def _split_items(body: str, command: str = "item") -> list[tuple[str | None, str
         elif depth == 0:
             if pos is not None:
                 items.append((label, body[pos : m.start()]))
-            pos = m.end()
-            label = m.group(3)
+            else:
+                before = body[: m.start()]
+            if command == "bibitem":
+                pos, label = m.end(), m.group(3)
+            else:
+                label, pos = _opt(body, m.end())
+            skip_to = pos
     if pos is not None:
         items.append((label, body[pos:]))
-    return items
+    return (before, items) if items else (body, [])
+
+
+# Labels of enumerate by depth (LaTeX defaults): prefix, counter style, suffix.
+_ENUM_DEFAULT = (("", "1", "."), ("(", "a", ")"), ("", "i", "."), ("", "A", "."))
+_ENUM_STYLES = {r"\arabic": "1", r"\alph": "a", r"\Alph": "A", r"\roman": "i", r"\Roman": "I"}
+# enumitem keys that only change the spacing or the look.
+_LIST_LAYOUT_KEYS = frozenset(
+    "leftmargin rightmargin labelsep itemsep topsep parsep partopsep noitemsep nosep labelwidth "
+    "labelindent itemindent align wide widest before after font format listparindent "
+    "beginpenalty endpenalty midpenalty ref".split()
+)
+
+
+def _roman(n: int) -> str:
+    out = ""
+    for value, digits in ((1000, "m"), (900, "cm"), (500, "d"), (400, "cd"), (100, "c"), (90, "xc"),
+                          (50, "l"), (40, "xl"), (10, "x"), (9, "ix"), (5, "v"), (4, "iv"), (1, "i")):
+        while n >= value:
+            out += digits
+            n -= value
+    return out
+
+
+def _counter(n: int, style: str) -> str:
+    if style == "a":
+        return chr(ord("a") + (n - 1) % 26)
+    if style == "A":
+        return chr(ord("A") + (n - 1) % 26)
+    if style == "i":
+        return _roman(n)
+    if style == "I":
+        return _roman(n).upper()
+    return str(n)
+
+
+def _list_options(env: str, opt: str) -> tuple[tuple[str, str, str] | None, str | None, int, list[str]]:
+    """Options of a list environment: ``(enumerate label, itemize marker, start, not understood)``.
+
+    Understood: the ``enumerate`` package short form (``[(a)]``, ``[i.]``,
+    ``[A)]``) and the enumitem keys ``label=`` and ``start=``; keys that only
+    change the spacing are ignored.
+    """
+    label = None
+    marker = None
+    start = 1
+    unknown: list[str] = []
+    if "=" not in opt and env == "enumerate":
+        text = opt.replace("{", "").replace("}", "")
+        m = re.search(r"[aAiI1]", text)
+        if m:
+            return (text[: m.start()], m.group(0), text[m.end() :]), None, 1, []
+        return None, None, 1, [opt]
+    for part in _split_top(opt, ","):
+        key, _, value = part.partition("=")
+        key, value = key.strip(), value.strip()
+        if not key:
+            continue
+        if key in ("label", "label*"):
+            if value.startswith("{") and value.endswith("}"):
+                value = value[1:-1]
+            m = re.search(r"(\\arabic|\\alph|\\Alph|\\roman|\\Roman)\*", value)
+            if m and env == "enumerate":
+                label = (value[: m.start()], _ENUM_STYLES[m.group(1)], value[m.end() :])
+            elif not m and env == "itemize":
+                marker = value
+            else:
+                unknown.append(part)
+        elif key == "start" and value.isdigit():
+            start = int(value)
+        elif key not in _LIST_LAYOUT_KEYS:
+            unknown.append(part)
+    return label, marker, start, unknown
+
+
+def _split_top(text: str, sep: str) -> list[str]:
+    """Split at ``sep`` outside braces."""
+    parts, depth, cur = [], 0, []
+    for ch in text:
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+        if ch == sep and depth == 0:
+            parts.append("".join(cur))
+            cur = []
+        else:
+            cur.append(ch)
+    parts.append("".join(cur))
+    return parts
 
 
 class _Caption:
@@ -729,8 +848,28 @@ class _Parser:
                 out.append(ListBlock())
             out[-1].items.append(item)
 
+        st = self.state
+        enum_label = _ENUM_DEFAULT[min(st.enum_depth, 3)]
+        item_marker = None
+        counter = 1
+        if env != "thebibliography":
+            opt, j = _opt(body, 0)
+            if opt is not None:
+                body = body[j:]
+                label_opt, item_marker, counter, unknown = _list_options(env, opt)
+                enum_label = label_opt or enum_label
+                for part in unknown:
+                    self.issue("unknown", "\\begin{%s}[%s]" % (env, part), "list option not understood")
         command = "bibitem" if env == "thebibliography" else "item"
-        for n, (label, content) in enumerate(_split_items(body, command), start=1):
+        before, items = _split_items(body, command)
+        if before.strip():
+            # Text before the first \item (LaTeX would stop here): kept as text.
+            sub = _Parser(st, list_level=level)
+            sub.run(before)
+            out.extend(sub.blocks)
+        if env == "enumerate":
+            st.enum_depth += 1
+        for n, (label, content) in enumerate(items, start=1):
             kind = ""
             label_inlines = None
             if env == "thebibliography":
@@ -739,11 +878,21 @@ class _Parser:
                     self.state.citations[label.strip()] = str(n)
             elif label is not None:
                 label_inlines = self.inline(label)
-                marker = plain_text(label_inlines).strip() or "-"
+                marker = plain_text(label_inlines).strip()
                 if env == "description":
                     kind = "description"
+                if not marker:  # \item[]: no label at all
+                    marker, label_inlines = " ", None
+            elif env == "enumerate":
+                pre, style, post = enum_label
+                marker = pre + _counter(counter, style) + post
+                st.current_label = _counter(counter, style)
+                counter += 1
+            elif item_marker is not None:
+                label_inlines = self.inline(item_marker)
+                marker = plain_text(label_inlines).strip() or "-"
             else:
-                marker = f"{n}." if env == "enumerate" else "-"
+                marker = "-"
             sub = _Parser(self.state, list_level=level + 1)
             sub.run(content)
             first = True
@@ -762,6 +911,8 @@ class _Parser:
                 first = False
             if first and kind == "description":  # a label without text
                 add(ListItem([Text("")], marker=marker, level=min(level, 3), kind=kind, label=label_inlines))
+        if env == "enumerate":
+            st.enum_depth -= 1
         return notes + out
 
     # -- floats ----------------------------------------------------------------
@@ -851,7 +1002,8 @@ class _Parser:
         sub.run(body)
         style_body = env in ("proof", "dokaz")
         if style_body:
-            head = [Text(title + ". ", "i")]
+            # \begin{proof}[Dokaz tvrdnje] replaces the word "Proof".
+            head = [*self.inline(opt, "i"), Text(". ", "i")] if opt else [Text(title + ". ", "i")]
         if sub.blocks and isinstance(sub.blocks[0], Paragraph):
             sub.blocks[0].inlines = merge_text(head + sub.blocks[0].inlines)
         else:
@@ -966,7 +1118,8 @@ class _Parser:
         if m:
             self.flush()
             self.blocks.append(PageBreak())
-            return i + m.end()
+            _, j = _opt(text, i + m.end())  # \pagebreak[2]
+            return j
         m = re.match(r"\\(par)\b", text[i:])
         if m:
             self.paragraph.append("\n\n")
@@ -1168,7 +1321,9 @@ def parse_latex(source: str) -> Document:
         end = re.search(r"\\end\{document\}", text)
         text = text[begin.end() : end.start() if end else len(text)]
     elif re.search(r"\\documentclass", text):
-        text = ""  # a preamble without a body
+        # A preamble without a body: nothing to write, but say so.
+        macro_issues.append(Issue("lost", text.strip()[:60], "no \\begin{document}: the document has no body"))
+        text = ""
     # Two passes: the first one only collects labels and bibliography keys
     # (\ref may come before \label).
     _, first = _parse_pass(text, meta, {}, base)

@@ -360,3 +360,191 @@ def test_aligned_position_option_is_not_written():
     block = _content(_body(r"\[ x = \begin{aligned}[t] a &= 1 \\ b &= 2 \end{aligned} \]"))[0]
     assert isinstance(block, MathRows)
     assert "[t]" not in " ".join(c for row in block.rows for c in row)
+
+
+# -- systematic: lists, accents, optional arguments, markdown -------------------------------
+
+
+def _items(block):
+    return [(i.marker, plain_text(i.inlines)) for i in block.items]
+
+
+def test_list_options_set_labels_or_are_reported():
+    blocks = _body(r"\begin{enumerate}[(a)] \item a \item[x] b \item c \begin{enumerate}\item d\end{enumerate}"
+                   r"\end{enumerate}"
+                   r"\begin{enumerate}[label=\roman*), start=3] \item e \end{enumerate}"
+                   r"\begin{itemize}[label=*, noitemsep] \item f \end{itemize}"
+                   r"\begin{enumerate}[resume] \item g \end{enumerate}")
+    lists = _content(blocks)
+    assert _items(lists[0]) == [("(a)", "a"), ("x", "b"), ("(b)", "c"), ("(a)", "d")]
+    assert _items(lists[1]) == [("iii)", "e")]
+    assert _items(lists[2]) == [("*", "f")]
+    assert _items(lists[3]) == [("1.", "g")]
+    assert [(n.kind, n.source) for n in _notes(blocks)] == [("unknown", r"\begin{enumerate}[resume]")]
+
+
+def test_nested_enumerate_uses_latex_labels_by_depth():
+    blocks = _content(_body(r"\begin{enumerate}\item a \begin{enumerate}\item b \begin{enumerate}\item c"
+                            r"\end{enumerate}\end{enumerate}\end{enumerate}"))
+    assert [m for m, _ in _items(blocks[0])] == ["1.", "(a)", "i."]
+
+
+def test_text_before_the_first_item_is_kept():
+    blocks = _content(_body(r"\begin{itemize} uvod \item a \end{itemize}"))
+    assert plain_text(blocks[0].inlines) == "uvod" and _items(blocks[1]) == [("-", "a")]
+
+
+def test_optional_arguments_of_known_commands_are_not_text():
+    from deepcursive.document import Footnote
+
+    para = _content(_body(r"a \linebreak[4] b x\footnote[7]{n} \cite[str.~5]{k}"))[0]
+    assert "[4]" not in plain_text(para.inlines)
+    assert [x.number for x in para.inlines if isinstance(x, Footnote)] == [7]
+    assert "str.\u00a05" in plain_text(para.inlines)
+    blocks = _content(_body(r"a \pagebreak[2] b"))
+    assert "[2]" not in " ".join(plain_text(b.inlines) for b in blocks if hasattr(b, "inlines"))
+
+
+def test_proof_with_a_title_keeps_it():
+    para = _content(_body(r"\begin{proof}[Dokaz tvrdnje] tekst \end{proof}"))[0]
+    assert plain_text(para.inlines) == "Dokaz tvrdnje. tekst"
+
+
+def test_accents_are_composed_or_reported():
+    blocks = _body(r"\c{c} \'z \^{o} \H{o} \k{a} \r{a} \u{g} \"{\i}")
+    assert plain_text(_content(blocks)[0].inlines) == "ç ź ô ő ą å ğ ï"
+    assert not _notes(blocks)
+    blocks = _body(r"\d{q}")
+    assert [n.kind for n in _notes(blocks)] == ["lost"]
+
+
+def test_footnotemark_and_missing_document_body_are_reported():
+    assert [n.kind for n in _notes(_body(r"\footnotemark x"))] == ["unknown"]
+    doc = parse_latex("\\documentclass{article}\nTekst bez okoline document.")
+    assert [n.issue.kind for n in doc.blocks] == ["lost"]
+
+
+def test_array_position_option_is_not_a_cell():
+    from deepcursive.engines.mathtext import normalize_latex
+
+    assert "[t]" not in normalize_latex(r"\begin{array}[t]{cc} a & b \end{array}")
+
+
+def test_markdown_setext_headings_hard_breaks_comments_and_bare_environments():
+    from deepcursive.document import Heading, LineBreak, MathRows
+    from deepcursive.markdown import parse_markdown
+
+    doc = parse_markdown("Naslov\n===\n\nPod\n---\n\na  \nb\\\nc<br>d <!-- skriveno --> e\n\n"
+                         "\\begin{align}\na &= 1 \\\\\nb &= 2\n\\end{align}\nposlije")
+    blocks = doc.blocks
+    assert [type(b) for b in blocks[:2]] == [Heading, Heading]
+    assert (blocks[0].level, plain_text(blocks[0].inlines)) == (1, "Naslov")
+    assert (blocks[1].level, plain_text(blocks[1].inlines)) == (2, "Pod")
+    assert plain_text(blocks[2].inlines) == "a\nb\nc\nd e"
+    assert sum(isinstance(x, LineBreak) for x in blocks[2].inlines) == 3
+    assert isinstance(blocks[3], MathRows) and blocks[3].rows == [["a", "= 1"], ["b", "= 2"]]
+    assert plain_text(blocks[4].inlines) == "poslije"
+
+
+def test_markdown_images_and_strikethrough_are_reported():
+    from deepcursive.document import Figure
+    from deepcursive.markdown import parse_markdown
+
+    doc = parse_markdown("![Skica kruga](krug.png)\n\nTekst ![ikona](i.png) i ~~precrtano~~.")
+    fig = doc.blocks[0]
+    assert isinstance(fig, Figure) and plain_text(fig.caption) == "Skica kruga" and fig.what == "krug.png"
+    assert [n.kind for n in _notes(doc.blocks)] == ["placeholder", "lost", "lost"]
+
+
+# Constructs that are unsupported, odd or easy to get wrong. Each one must be
+# laid out faithfully (all ``keep`` strings in the document text and none of
+# ``absent``) or produce an Issue: never dropped or distorted silently.
+SILENT_LOSS_CASES = [
+    ("latex", r"\foo{argument}", ["argument"], []),
+    ("latex", r"\begin{foo} unutra \end{foo}", ["unutra"], []),
+    ("latex", r"\begin{itemize}[label=*] \item a1 \end{itemize}", ["*", "a1"], []),
+    ("latex", r"\begin{enumerate}[(a)] \item b1 \end{enumerate}", ["(a)", "b1"], ["1."]),
+    ("latex", r"\begin{enumerate}[resume] \item c1 \end{enumerate}", ["c1", "resume"], []),
+    ("latex", r"\begin{itemize} uvod \item d1 \end{itemize}", ["uvod", "d1"], []),
+    ("latex", r"x\footnote[7]{fn7} y", ["[^7: fn7]"], []),
+    ("latex", r"a \linebreak[4] b \pagebreak[2] c", ["a", "b", "c"], ["[4]", "[2]"]),
+    ("latex", r"\begin{proof}[Dokaz tvrdnje] t \end{proof}", ["Dokaz tvrdnje"], ["Proof"]),
+    ("latex", r"\c{c}\'z\H{o}\k{a}", ["çźőą"], []),
+    ("latex", r"\d{q}", ["q\u0323"], []),
+    ("latex", r"\footnotemark x", ["footnotemark"], []),
+    ("latex", r"10\textsuperscript{3} H\textsubscript{2}O", [r"10${}^{\text{3}}$", r"H${}_{\text{2}}$O"], []),
+    ("latex", r"\fbox{okvir}", [r"\boxed{\text{okvir}}"], []),
+    ("latex", r"\textcolor[RGB]{200,0,0}{boja}", ["boja"], ["RGB", "200"]),
+    ("latex", r"Ime: \hrulefill", ["Ime:", "hrulefill"], ["fill "]),
+    ("latex", r"\begin{longtable}{ll}\caption{Naslov}\\ a & b \end{longtable}", ["Naslov", "a", "b"], []),
+    ("latex", r"Tekst $\ref{nema}$.", ["nema"], []),
+    ("latex", r"\[ x = \eqref{nema} \]", ["nema"], []),
+    ("latex", "Prvi.\\\\\n[Važno] Drugi.", ["[Važno]"], []),
+    ("latex", r"\begin{align} x &= 1 \\ [0, 1] &\subset R \end{align}", ["[0, 1]"], []),
+    ("latex", r"\newcommand{\a}{\alpha}\newcommand{\b}[1]{\a#1} $\b{x}$", [r"\alpha x"], [r"\ax"]),
+    ("latex", r"\def\r{x\r}\r kraj", ["kraj", "\\r"], ["xx"]),
+    ("latex", r"\begin{tikzpicture}\draw (0,0) -- (1,1);\end{tikzpicture}", ["draw"], []),
+    ("latex", r"\input{datoteka}", ["datoteka"], []),
+    ("latex", r"$\nepoznato x$", [r"\nepoznato"], []),
+    ("latex", r"\begin{align} a &= 1 \intertext{dakle} b &= 2 \end{align}", ["dakle"], []),
+    ("latex", r"\cite[str.~5]{nema}", ["nema"], []),
+    ("latex", r"x \raisebox{2pt}{y}", ["y"], []),
+    ("latex", r"\begin{equation} a \tag{1(a)}\label{q} \end{equation} \eqref{q}", ["(1(a))"], ["(1(a)\n"]),
+    ("latex", r"\[ x = \begin{aligned}[t] a &= 1 \\ b &= 2 \end{aligned} \]", ["= 1"], ["[t]"]),
+    ("latex", r"\begin{description}\item[$\alpha$] opis\end{description}", ["opis", r"$\alpha$"], []),
+    ("md", "![slika](a.png)", ["slika"], []),
+    ("md", "~~precrtano~~", ["precrtano"], []),
+    ("md", "Naslov\n===", ["Naslov"], ["==="]),
+    ("md", "| a | b |\n|---|---|\n| $|x|$ | 1 | 2 |", ["$|x|$", "1"], []),
+    ("md", "\\begin{align}\na &= 1\n\\end{align}", ["= 1"], ["\\begin"]),
+    ("md", "<!-- skriveno --> vidljivo", ["vidljivo"], ["skriveno"]),
+]
+
+
+def _doc_text(doc) -> str:
+    """Everything the document will write, as text (formulas as $...$, footnotes as [^n: ...])."""
+    from deepcursive.document import CodeBlock, DisplayMath, Figure, Footnote, ListBlock, MathRows
+
+    def inl(items) -> str:
+        out = []
+        for x in items or []:
+            if isinstance(x, Footnote):
+                out.append(f"[^{x.number}: {inl(x.inlines)}]")
+            else:
+                out.append(plain_text([x]))
+        return "".join(out)
+
+    parts = []
+    for b in doc.blocks:
+        if isinstance(b, ListBlock):
+            parts += [inl(i.label) if i.label else i.marker for i in b.items]
+            parts += [inl(i.inlines) for i in b.items]
+        elif isinstance(b, Table):
+            parts += [inl(c.inlines) for row in b.rows for c in row] + [inl(b.caption)]
+        elif isinstance(b, (Figure,)):
+            parts.append(inl(b.caption))
+        elif isinstance(b, DisplayMath):
+            parts.append(b.latex)
+        elif isinstance(b, MathRows):
+            parts += [c for row in b.rows for c in row]
+        elif isinstance(b, CodeBlock):
+            parts += b.lines
+        elif hasattr(b, "inlines"):
+            parts.append(inl(b.inlines))
+    return "\n".join(parts)
+
+
+def test_every_odd_construct_is_rendered_or_reported(synthetic_bank):
+    from deepcursive.render import parse, render_document
+
+    assert len(SILENT_LOSS_CASES) >= 25
+    silent = []
+    for kind, src, keep, absent in SILENT_LOSS_CASES:
+        source = src if kind == "md" else "\\begin{document}\n" + src + "\n\\end{document}"
+        doc = parse(source, "markdown" if kind == "md" else "latex")
+        result = render_document(doc, bank=synthetic_bank)
+        text = _doc_text(doc)
+        faithful = all(k in text for k in keep) and not any(a in text for a in absent)
+        if not (result.issues or faithful):
+            silent.append((src, text))
+    assert not silent
