@@ -105,7 +105,10 @@ _MATRIX_ENVS: dict[str, tuple[str, str]] = {
     "cases": (r"\{", "."),
 }
 _INNER_ENV = re.compile(
-    r"\\begin\{(%s)\*?\}(\{[^{}]*\})?((?:(?!\\begin\{|\\end\{).)*?)\\end\{\1\*?\}" % "|".join(_MATRIX_ENVS),
+    # Only ``array`` has a column spec (``\begin{array}{lcr}``); in the other
+    # environments a leading brace group is the first cell.
+    r"\\begin\{(%s)\*?\}(?:(?<=\{array\})\s*\{([^{}]*)\})?((?:(?!\\begin\{|\\end\{).)*?)\\end\{\1\*?\}"
+    % "|".join(_MATRIX_ENVS),
     re.DOTALL,
 )
 _DELIM_PAIRS = {"(": ")", "[": "]", "|": "|", r"\{": r"\}", r"\|": r"\|", r"\langle": r"\rangle"}
@@ -125,7 +128,36 @@ def _stack_rows(cells: list[str]) -> str:
     return r"{\genfrac{}{}{0}{0}%s%s}" % (_stack_rows(cells[:mid]), _stack_rows(cells[mid:]))
 
 
-def _matrix_body(env: str, body: str) -> str:
+_HSPACE_UNIT: float | None = None
+
+
+def _hspace_unit() -> float:
+    """Width (em) of mathtext's ``\\hspace{1}``."""
+    global _HSPACE_UNIT
+    if _HSPACE_UNIT is None:
+        _HSPACE_UNIT = _layout_cached(r"a\hspace{1}").width - _layout_cached("a").width
+    return _HSPACE_UNIT
+
+
+def _cell_width(cell: str, inline: bool) -> float:
+    """Width (em) of a matrix cell laid out on its own."""
+    if not cell.strip():
+        return 0.0
+    prepared = normalize_latex(cell, inline=inline)
+    try:
+        return _layout_cached(prepared).width
+    except Exception as exc:  # mathtext raises ValueError with a pyparsing message
+        reason = str(exc).strip().splitlines()
+        raise UnsupportedFormula(reason[-1] if reason else type(exc).__name__) from None
+
+
+def _matrix_body(env: str, body: str, spec: str | None = None, inline: bool = False) -> str:
+    """Rows of a matrix stacked with rule-less fractions.
+
+    Each row is laid out as one line, so the cells of a row always share a
+    baseline. Columns line up because every cell is padded (``\\hspace``) to
+    the measured width of the widest cell of its column.
+    """
     body = re.sub(r"\\(hline|cline\{[^{}]*\})", " ", body)
     rows = re.split(r"\\\\(?:\s*\[[^\]]*\])?", body)
     while rows and not rows[-1].strip():
@@ -136,23 +168,45 @@ def _matrix_body(env: str, body: str) -> str:
     if env == "cases":
         table = [[r" \quad ".join(c for c in row if c)] for row in table]
     ncols = max(len(row) for row in table)
-    columns = [[row[c] if c < len(row) else "" for row in table] for c in range(ncols)]
-    return r"\quad ".join(_stack_rows(col) for col in columns)
+    table = [row + [""] * (ncols - len(row)) for row in table]
+    align = [c for c in (spec or "") if c in "lcr"]
+    if env == "cases":
+        align = ["l"]
+    align += ["c"] * (ncols - len(align))
+    widths = [[_cell_width(cell, inline) for cell in row] for row in table]
+    col_width = [max(w[c] for w in widths) for c in range(ncols)]
+    unit = _hspace_unit()
+    lines = []
+    for row, row_widths in zip(table, widths):
+        cells = []
+        for c, (cell, w) in enumerate(zip(row, row_widths)):
+            pad = (col_width[c] - w) / unit
+            left = {"l": 0.0, "c": 0.5 * pad, "r": pad}[align[c]]
+            parts = []
+            if left > 1e-4:
+                parts.append(r"\hspace{%.4f}" % left)
+            if cell:
+                parts.append("{%s}" % cell)
+            if pad - left > 1e-4:
+                parts.append(r"\hspace{%.4f}" % (pad - left))
+            cells.append("".join(parts) or r"\,")
+        lines.append(r"\quad ".join(cells))
+    return _stack_rows(lines)
 
 
-def _rewrite_matrices(text: str) -> str:
+def _rewrite_matrices(text: str, inline: bool = False) -> str:
     """Rewrite matrix environments (innermost first) into mathtext constructs.
 
-    mathtext has no tabular layout. Each column becomes a stack of rule-less
-    fractions (``\\genfrac{}{}{0}{0}``), columns are separated by ``\\quad`` and
-    delimiters written around the environment are made to stretch.
+    mathtext has no tabular layout. The matrix becomes a stack of rule-less
+    fractions (``\\genfrac{}{}{0}{0}``) of whole rows, cells are separated by
+    ``\\quad`` and delimiters written around the environment are made to stretch.
     """
     while True:
         match = _INNER_ENV.search(text)
         if match is None:
             return text
         env = match.group(1)
-        inner = _matrix_body(env, match.group(3))
+        inner = _matrix_body(env, match.group(3), match.group(2), inline)
         start, end = match.start(), match.end()
         before = text[:start].rstrip()
         after = text[end:].lstrip()
@@ -188,7 +242,7 @@ def normalize_latex(latex: str, *, inline: bool = False) -> str:
         raise UnsupportedFormula("stray $")
     for name in _DROPPED_WITH_ARG:
         text = re.sub(r"\\%s\*?\s*\{[^{}]*\}" % name, "", text)
-    text = _rewrite_matrices(text)
+    text = _rewrite_matrices(text, inline)
     match = _UNSUPPORTED.search(text)
     if match:
         raise UnsupportedFormula(f"unsupported construct \\{match.group(1)}")

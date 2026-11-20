@@ -108,3 +108,36 @@ def test_inline_limits_go_beside_big_operators():
     assert inline.height + inline.depth < display.height + display.depth
     s, i = _glyph(inline, "∑"), _glyph(inline, "i")
     assert i.x > s.box()[2] - 0.05  # the lower limit is to the right of the sum
+
+
+def test_braced_first_cell_of_a_matrix_is_kept():
+    layout = layout_formula(r"\begin{pmatrix}{a+b} & c \\ d & e\end{pmatrix}")
+    chars = {chr(g.codepoint) for g in layout.glyphs}
+    assert {"a", "+", "b", "c", "d", "e"} <= chars
+
+
+def test_array_column_spec_is_not_written():
+    layout = layout_formula(r"\left(\begin{array}{cc}a & b \\ c & d\end{array}\right)")
+    assert sorted(chr(g.codepoint) for g in layout.glyphs if chr(g.codepoint).isalpha()) == list("abcd")
+
+
+@pytest.mark.parametrize(
+    "latex",
+    [
+        r"\begin{pmatrix}\frac{a}{b} & c \\ d & \frac{e}{f}\end{pmatrix}",  # cell heights differ
+        r"\begin{bmatrix}\dfrac{x}{y} & u \\ v & w \\ p & q\end{bmatrix}",  # three rows
+        r"\begin{pmatrix}a & \sum_{i=0}^{n} b \\ c & d \\ e & f\end{pmatrix}",
+    ],
+)
+def test_matrix_cells_of_a_row_share_a_baseline(latex):
+    layout = layout_formula(latex)
+    rows = [r.split("&") for r in latex.split("}", 1)[1].rsplit(r"\end", 1)[0].split(r"\\")]
+    # The baseline of a simple-letter cell in each column must agree within the row.
+    for row in rows:
+        ys = []
+        for cell in row:
+            letters = [ch for ch in cell if ch in "cdpquvwf" and "frac" not in cell and "sum" not in cell]
+            if letters:
+                ys.append(_glyph(layout, letters[-1]).y)
+        if len(ys) > 1:
+            assert max(ys) - min(ys) < 0.05, (row, ys)
