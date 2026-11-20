@@ -242,3 +242,11 @@ def test_document_from_latex_lays_out_all_new_blocks(synthetic_bank):
     pages = layout_document(parse_latex(src), setter)
     assert pages and sum(len(p.strokes) for p in pages) > 50
     assert [i.kind for i in setter.layout_issues] == ["placeholder"]
+
+
+def test_non_breaking_space_inside_a_word_keeps_its_width(synthetic_bank):
+    # "a~b" is one token with a no-break space; it must be as wide as "a b".
+    setter = _setter(synthetic_bank)
+    tied = setter.word("a b", 10.0)
+    a, b = setter.word("a", 10.0), setter.word("b", 10.0)
+    assert tied.width >= a.width + b.width + 0.5 * setter.opt.word_gap * 10.0

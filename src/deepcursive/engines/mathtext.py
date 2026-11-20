@@ -124,7 +124,7 @@ MARKERS = frozenset(_MARK_CODES) | {_ROW_MARK}
 _MARKER_CHARS = re.compile("[%s]" % "".join(chr(c) for c in MARKERS))
 _DECORATION_CMD = re.compile(r"\\(boxed|fbox|cancel|bcancel|xcancel|underbrace|overbrace)\s*(?=\{)")
 #: Room between a box and its content, em.
-BOX_PAD = 0.18
+BOX_PAD = 0.32
 
 
 def _marker(code: int) -> str:
@@ -844,8 +844,9 @@ def _decoration_strokes(d: _Decoration, glyph_ink: dict, rule_ink: dict, rng: np
     x0, y0, x1, y1 = box
     j = lambda s: float(rng.normal(0.0, s * unit))  # noqa: E731
     if d.kind == "boxed":
-        p = 0.12 * unit
-        return [handdrawn.box(x0 - p, y0 - p, x1 + p, y1 + p, rng, unit=unit)]
+        # Handwritten letters have no side bearings: more air left and right.
+        px, py = 0.24 * unit, 0.12 * unit
+        return [handdrawn.box(x0 - px, y0 - py, x1 + px, y1 + py, rng, unit=unit)]
     if d.kind in ("cancel", "xcancel", "bcancel"):
         lines = []
         if d.kind in ("cancel", "xcancel"):

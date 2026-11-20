@@ -254,7 +254,10 @@ class InkSetter:
         for ch in text:
             cp = ord(ch)
             if ch.isspace():
+                # A no-break space inside a token: the next letter starts a
+                # word gap after the ink so far (not kerned against it).
                 right += self.opt.word_gap * size
+                prev = None
                 continue
             metrics = glyph_metrics(TEXT_FONT, cp)
             xmin = metrics.xmin if metrics is not None else 0.0

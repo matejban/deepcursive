@@ -112,3 +112,11 @@ def test_matrix_with_a_tall_row_keeps_equal_ink_gaps():
     gap1 = boxes[1][1] - boxes[0][3]
     gap2 = boxes[2][1] - boxes[1][3]
     assert gap1 > 0.05 and gap2 > 0.05 and abs(gap1 - gap2) < 0.05
+
+
+def test_box_leaves_air_left_and_right_of_the_ink(synthetic_bank):
+    eng = _engine(synthetic_bank)
+    boxed = eng.render(r"\boxed{v = 1}", np.random.default_rng(0))
+    frame = boxed.strokes[-1]
+    (cx0, _), (cx1, _) = _extent(boxed.strokes[:-1])
+    assert frame[:, 0].min() < cx0 - 0.15 and frame[:, 0].max() > cx1 + 0.15
