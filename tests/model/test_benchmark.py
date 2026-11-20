@@ -70,3 +70,16 @@ def test_measure_row_records_environment(prepared_dir, monkeypatch):
     assert row["torch"] == torch.__version__ and row["steps"] == 2 and row["amp"] is False
     assert row["finite_loss"]
     assert "pytest" in benchmark.command_line() or "py.test" in benchmark.command_line()
+
+
+def test_measure_records_peak_memory_and_stops_at_ceiling(prepared_dir, monkeypatch):
+    monkeypatch.setitem(net.PRESETS, "tiny", TINY_PRESET)
+    data, latex_vocab, _ = benchmark.load_data(prepared_dir)
+    row = benchmark.measure("tiny", torch.device("cpu"), False, data, latex_vocab, max_tokens=200, steps=2, warmup=1)
+    assert row["peak_memory_gb"] > 0 and "stopped" not in row and row["steps"] == 2
+    row = benchmark.measure(
+        "tiny", torch.device("cpu"), False, data, latex_vocab, max_tokens=200, steps=5, warmup=1, max_memory_gb=0.001
+    )
+    assert row["stopped"] == "memory limit"
+    assert row["steps"] == 0  # stopped during warmup: no throughput claimed
+    assert row["tokens_per_s"] == 0

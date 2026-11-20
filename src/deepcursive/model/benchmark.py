@@ -26,6 +26,7 @@ import torch
 
 from .data import HUMAN, SYNTHETIC, BatchSampler, TokenSet, collate, load_meta
 from .inkcode import BOS, EOS, InkCodec
+from .memory import MemoryGuard, limit_device_memory
 from .net import InkTransformer, preset
 
 # Measured on data/prepared/v1 (InkCodec defaults, max_ink_tokens=1024,
@@ -185,15 +186,33 @@ def measure(
     steps: int = 30,
     warmup: int = 5,
     seed: int = 0,
+    max_attention: int | None = None,
+    max_memory_gb: float | None = None,
+    empty_cache_every: int = 1,
 ) -> dict:
     """Train on batches cut by ``BatchSampler`` for ``steps`` steps; report
-    real (non-pad) ink tokens per second."""
+    real (non-pad) ink tokens per second and peak memory.
+
+    Like the trainer, MPS returns its cached blocks every ``empty_cache_every``
+    steps, and the run stops early (``"stopped": "memory limit"``) once memory
+    exceeds ``max_memory_gb``. The peak is the largest of process footprint,
+    RSS and the device pool, sampled after each step."""
     codec = InkCodec()
     torch.manual_seed(seed)
     model = InkTransformer(preset(preset_name, codec.vocab_size, latex_vocab), codec).to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=1e-4)
     scaler = torch.amp.GradScaler(device.type, enabled=amp and device.type == "cuda")
-    sampler = BatchSampler(data, max_tokens=max_tokens, max_batch=max_batch, seed=seed, synthetic_fraction=synthetic_fraction)
+    sampler = BatchSampler(
+        data,
+        max_tokens=max_tokens,
+        max_batch=max_batch,
+        seed=seed,
+        synthetic_fraction=synthetic_fraction,
+        max_attention=max_attention,
+    )
+    guard = MemoryGuard(device, max_memory_gb)
+    limit_device_memory(device, max_memory_gb)
+    stopped = None
     batches = sampler.epoch_batches(0)
     tokens, started = 0, None
     if device.type == "cuda":
@@ -212,9 +231,17 @@ def measure(
         scaler.update()
         if step >= warmup:
             tokens += int((batch["ink"] != 0).sum())
+        if device.type == "mps":
+            _sync(device)  # the pool reading must include this step
+        stopped = guard.check() and "memory limit"
+        if device.type == "mps" and empty_cache_every and (step + 1) % empty_cache_every == 0:
+            torch.mps.empty_cache()
+        if stopped:
+            break
     finite = bool(torch.isfinite(loss))
     _sync(device)
-    seconds = time.perf_counter() - started
+    seconds = time.perf_counter() - started if started is not None else float("nan")
+    steps_done = max(0, step + 1 - warmup)
     result = {
         "preset": preset_name,
         "parameters": model.num_parameters(),
@@ -224,14 +251,19 @@ def measure(
         "max_tokens": max_tokens,
         "max_batch": max_batch,
         "synthetic_fraction": synthetic_fraction,
-        "steps": steps,
+        "max_attention": max_attention,
+        "steps": steps_done,
         "warmup": warmup,
-        "tokens_per_s": round(tokens / seconds),
-        "steps_per_s": round(steps / seconds, 3),
+        "tokens_per_s": round(tokens / seconds) if steps_done else 0,
+        "steps_per_s": round(steps_done / seconds, 3) if steps_done else 0.0,
         "finite_loss": finite,
+        "peak_memory_gb": round(guard.peak_gb, 2),
+        "max_memory_gb": max_memory_gb,
     }
+    if stopped:
+        result["stopped"] = stopped
     if device.type == "cuda":
-        result["peak_memory_gb"] = round(torch.cuda.max_memory_allocated() / 2**30, 2)
+        result["peak_cuda_allocated_gb"] = round(torch.cuda.max_memory_allocated() / 2**30, 2)
     return result
 
 

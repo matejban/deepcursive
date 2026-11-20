@@ -27,7 +27,7 @@ from deepcursive.model.benchmark import (  # noqa: E402
     measure,
 )
 from deepcursive.model.data import BatchSampler  # noqa: E402
-from deepcursive.model.train import TrainConfig, pick_device  # noqa: E402
+from deepcursive.model.train import TrainConfig, pick_device, resolve_max_memory_gb  # noqa: E402
 
 
 def main() -> None:
@@ -41,6 +41,9 @@ def main() -> None:
     parser.add_argument("--no-synthetic", action="store_true", help="human inks only")
     parser.add_argument("--max-tokens", type=int, default=d.max_tokens)
     parser.add_argument("--max-batch", type=int, default=d.max_batch)
+    parser.add_argument("--max-attention", type=int, default=d.max_attention, help="rows * longest**2 per batch")
+    parser.add_argument("--max-memory-gb", type=float, default=None, help="stop a row above this (default: 16 on MPS; 0 = off)")
+    parser.add_argument("--empty-cache-every", type=int, default=d.empty_cache_every, help="MPS: release cached blocks every N steps")
     parser.add_argument("--steps", type=int, default=30)
     parser.add_argument("--warmup", type=int, default=5)
     parser.add_argument("--total-steps", type=int, default=d.total_steps, help="optimizer steps to estimate time for")
@@ -53,7 +56,10 @@ def main() -> None:
     amp_modes = args.amp or (["on", "off"] if device.type in ("cuda", "mps") else ["off"])
     fraction = None if args.no_synthetic else args.synthetic_fraction
     data, latex_vocab, is_table = load_data(args.prepared, use_synthetic=not args.no_synthetic, seed=args.seed)
-    sampler = BatchSampler(data, args.max_tokens, args.max_batch, seed=args.seed, synthetic_fraction=fraction)
+    max_memory_gb = resolve_max_memory_gb(args.max_memory_gb, device)
+    sampler = BatchSampler(
+        data, args.max_tokens, args.max_batch, seed=args.seed, synthetic_fraction=fraction, max_attention=args.max_attention
+    )
     stats = epoch_stats(data, sampler, scale_to_full=is_table)
     print(
         f"data: {'embedded length table' if is_table else args.prepared}; per epoch "
@@ -82,25 +88,32 @@ def main() -> None:
                     steps=args.steps,
                     warmup=args.warmup,
                     seed=args.seed,
+                    max_attention=args.max_attention,
+                    max_memory_gb=max_memory_gb,
+                    empty_cache_every=args.empty_cache_every,
                 )
             except Exception as error:  # e.g. fp16 unsupported on this backend
                 print(f"{name} amp={amp}: failed ({type(error).__name__}: {error})")
                 continue
             row = {**common, **row}
-            row.update(
-                estimate_hours(
-                    row["tokens_per_s"], stats["tokens_per_epoch_m"], stats["tokens_per_step"], args.total_steps, args.epochs
+            if row.get("stopped"):
+                print(f"{name} amp={amp}: stopped ({row['stopped']}) after {row['steps']} steps, peak {row['peak_memory_gb']} GB")
+            elif row["steps"]:
+                row.update(
+                    estimate_hours(
+                        row["tokens_per_s"], stats["tokens_per_epoch_m"], stats["tokens_per_step"], args.total_steps, args.epochs
+                    )
                 )
-            )
             results.append(row)
-            print(
-                f"{name} ({row['parameters_m']}M) on {row['device_name']} amp={amp}: "
-                f"{row['tokens_per_s'] / 1e3:.1f}k tokens/s, {row['minutes_per_epoch']} min/epoch, "
-                f"{row['hours_for_steps']} h for {args.total_steps} steps ({row['epochs_for_steps']} epochs)"
-                + (f", {row['hours_for_epochs']} h for {args.epochs:g} epochs" if args.epochs else "")
-                + ("" if row["finite_loss"] else "  [non-finite loss!]"),
-                flush=True,
-            )
+            if "hours_for_steps" in row:
+                print(
+                    f"{name} ({row['parameters_m']}M) on {row['device_name']} amp={amp}: "
+                    f"{row['tokens_per_s'] / 1e3:.1f}k tokens/s, peak {row['peak_memory_gb']} GB, {row['minutes_per_epoch']} min/epoch, "
+                    f"{row['hours_for_steps']} h for {args.total_steps} steps ({row['epochs_for_steps']} epochs)"
+                    + (f", {row['hours_for_epochs']} h for {args.epochs:g} epochs" if args.epochs else "")
+                    + ("" if row["finite_loss"] else "  [non-finite loss!]"),
+                    flush=True,
+                )
             if args.json:  # after every row: a killed run keeps what it measured
                 args.json.parent.mkdir(parents=True, exist_ok=True)
                 args.json.write_text(json.dumps(results, indent=2) + "\n", encoding="utf-8")
