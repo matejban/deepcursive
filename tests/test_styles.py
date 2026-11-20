@@ -27,7 +27,14 @@ from deepcursive.styles import (
     merge_banks,
 )
 from deepcursive.symbols import SymbolBank, normalize_ink, resample
-from deepcursive.template import SERIF, TemplateError, build_template, template_pdf, template_symbols
+from deepcursive.template import (
+    SERIF,
+    VERSION_BIT,
+    TemplateError,
+    build_template,
+    template_pdf,
+    template_symbols,
+)
 
 # --------------------------------------------------------------------------
 # helpers
@@ -416,7 +423,7 @@ def test_page_code_detects_and_repairs_a_missing_bit(small, tmp_path):
     filled = rm_sim.fill_template(tpl, person, seed=16, empty=0.0)
     on = {m.index for m in tpl.marks_on(1, "bit")} & {m.index for m in tpl.marks_on(0, "bit")}
     page_bit = min(i for i in range(6) if tpl.page_code(1)[i])  # page 2 has bit 0 set
-    for drop in (page_bit, max(on)):
+    for drop in (page_bit, max(b for b in on if b < VERSION_BIT)):  # a page bit, a check or id bit
         export = rm_sim.export_pdf(tpl, pdf, filled, drop_bits=(drop,))
         regs = [styles.register_page(p, tpl) for p in read_pdf(export)]
         assert [r.template_page for r in regs] == [0, 1], drop

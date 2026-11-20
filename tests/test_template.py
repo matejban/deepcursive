@@ -184,7 +184,7 @@ def test_frequency_table_matches_the_dataset():
 
 
 def test_page_code_check_bits():
-    from deepcursive.template import CODE_BITS, decode_page_code, encode_page_code
+    from deepcursive.template import VERSION_BIT, decode_page_code, encode_page_code
 
     words = [encode_page_code(p, i) for p in range(64) for i in range(1024)]
     assert len(set(words)) == len(words)
@@ -195,8 +195,9 @@ def test_page_code_check_bits():
     for p, i in ((0, 0), (5, 0x2A5), (63, 0x3FF), (1, 0x155)):
         w = encode_page_code(p, i)
         assert decode_page_code(w) == (p, i, -1)
-        for b in range(CODE_BITS):
+        for b in range(VERSION_BIT):
             assert decode_page_code(w ^ (1 << b)) == (p, i, b)
+        assert decode_page_code(w ^ (1 << VERSION_BIT)) is None  # a version 1 strip
     # No marks at all (e.g. the strip read upside down) is not a code.
     assert decode_page_code(0) is None
-    assert min(bin(w).count("1") for w in words) >= 2
+    assert min(bin(w).count("1") for w in words) >= 3  # two + the version mark

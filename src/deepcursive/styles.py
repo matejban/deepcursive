@@ -42,7 +42,15 @@ from .symbols import (
     shape_descriptor,
     style_dir,
 )
-from .template import TEMPLATE_VERSION, Cell, Template, TemplateError, decode_page_code, load_template
+from .template import (
+    TEMPLATE_VERSION,
+    VERSION_BIT,
+    Cell,
+    Template,
+    TemplateError,
+    decode_page_code,
+    load_template,
+)
 
 GENERIC = "generic"
 RESERVED = frozenset({"generic", "generic-excerpt"})
@@ -227,12 +235,15 @@ def register_page(page: PdfPage, tpl: Template) -> PageRegistration | None:
         if float(np.abs(fit).max()) > 0.02 * max(W, H):
             continue  # four squares that are not the corners of the template
         value, matched, present = _read_code(A, squares, tpl)
-        found.append((rot, A, (src, dst), decode_page_code(value), matched, present))
+        found.append((rot, A, (src, dst), decode_page_code(value), matched, present, value))
     if not found:
         return None
-    good = [f for f in found if f[3] is not None and f[3][1] == tpl.id_bits]
+    # A repaired code is only believed if it names this template and one of
+    # its pages: with 5 check bits most random strips are one bit away from
+    # some code.
+    good = [f for f in found if f[3] is not None and f[3][1] == tpl.id_bits and f[3][0] < tpl.num_pages]
     if not good:
-        other = [f[3] for f in found if f[3] is not None]
+        other = [f[3] for f in found if f[3] is not None and f[3][2] < 0]
         if other:
             raise TemplateError(
                 f"page {page.index + 1} of the filled PDF was printed from another template or an older "
@@ -240,17 +251,19 @@ def register_page(page: PdfPage, tpl: Template) -> PageRegistration | None:
                 f"{tpl.id_bits:#05x}); use the template.json that was generated together with the "
                 "filled-in PDF, or print a new template with 'deepcursive template'"
             )
+        if not any(f[6] >> VERSION_BIT & 1 for f in found):
+            raise TemplateError(
+                f"page {page.index + 1} of the filled PDF was printed from an older template version "
+                f"(its page code has no version mark; this DeepCursive reads template version "
+                f"{TEMPLATE_VERSION}); print a new template with 'deepcursive template' and fill that in"
+            )
         raise TemplateError(
-            f"the page code of page {page.index + 1} of the filled PDF cannot be read: the page was "
-            f"printed from an older template version (this DeepCursive reads version {TEMPLATE_VERSION}) "
-            "or several of its code marks are missing; print a new template with 'deepcursive template' "
-            "and fill that in"
+            f"the page code of page {page.index + 1} of the filled PDF cannot be read: several of its "
+            "marks are missing, or the page is from another template; use the template.json made "
+            "with the filled-in PDF"
         )
     # Intact codes before repaired ones (an upside-down page reads no code).
-    rot, A, (src, dst), (page_no, _, repaired), matched, present = min(good, key=lambda f: f[3][2] >= 0)
-    if page_no >= tpl.num_pages:
-        raise TemplateError(f"page {page.index + 1} of the filled PDF claims to be template page "
-                            f"{page_no + 1}, but the template has {tpl.num_pages} pages")
+    rot, A, (src, dst), (page_no, _, repaired), matched, present, _ = min(good, key=lambda f: f[3][2] >= 0)
     matched_src = list(src) + [a for a, _ in matched]
     matched_dst = list(dst) + [b for _, b in matched]
     if repaired >= 0:  # an extra square at a code position is not a mark

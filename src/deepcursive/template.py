@@ -10,9 +10,9 @@ marks) or drawn with hairlines far thinner than the 1.27 pt pen, so the
 strokes extracted from the filled-in export are only the user's handwriting.
 
 Registration: filled squares in the four page corners, one small square at
-the left end of every row (on its baseline), and a strip of 21 bit squares
+the left end of every row (on its baseline), and a strip of 22 bit squares
 at the bottom that encodes the page number (6 bits), the template id
-(10 bits) and a 5-bit check (:func:`decode_page_code`). ``build-style``
+(10 bits), a 5-bit check and a version mark (:func:`decode_page_code`). ``build-style``
 uses them to undo any scaling, offset or 90-degree turn the tablet applied,
 to recognise pages even when some are missing or reordered, and to refuse a
 filled template that does not belong to the JSON it is given.
@@ -44,10 +44,13 @@ TEMPLATE_VERSION = 2
 # missing or extra mark is detected and can be repaired). The check is XORed
 # with a constant chosen so that every code has at least two marks: an empty
 # strip (e.g. read upside down) is neither valid nor one repair from valid.
+# The last mark is always printed: version 1 templates had no mark there, so
+# a page printed from one is recognised as such.
 PAGE_BITS = 6
 ID_BITS = 10
 CHECK_BITS = 5
-CODE_BITS = PAGE_BITS + ID_BITS + CHECK_BITS
+VERSION_BIT = PAGE_BITS + ID_BITS + CHECK_BITS
+CODE_BITS = VERSION_BIT + 1
 _CRC5_POLY = 0b100101
 _CHECK_XOR = 0b10110
 
@@ -67,7 +70,7 @@ def _crc5(data: int, nbits: int = PAGE_BITS + ID_BITS) -> int:
 
 def encode_page_code(page: int, id_bits: int) -> int:
     data = (page & ((1 << PAGE_BITS) - 1)) | ((id_bits & ((1 << ID_BITS) - 1)) << PAGE_BITS)
-    return data | ((_crc5(data) ^ _CHECK_XOR) << (PAGE_BITS + ID_BITS))
+    return data | ((_crc5(data) ^ _CHECK_XOR) << (PAGE_BITS + ID_BITS)) | (1 << VERSION_BIT)
 
 
 def _code_ok(value: int) -> bool:
@@ -80,10 +83,12 @@ def decode_page_code(value: int) -> tuple[int, int, int] | None:
 
     ``repaired_bit`` is -1 if the code was intact, else the one bit that was
     missing or extra. ``None`` if the code cannot be read (two or more errors,
-    another template version, or no code at all).
+    no version mark, or no code at all).
     """
-    value &= (1 << CODE_BITS) - 1
-    fixes = [-1] if _code_ok(value) else [b for b in range(CODE_BITS) if _code_ok(value ^ (1 << b))]
+    if not value >> VERSION_BIT & 1:
+        return None
+    value &= (1 << VERSION_BIT) - 1
+    fixes = [-1] if _code_ok(value) else [b for b in range(VERSION_BIT) if _code_ok(value ^ (1 << b))]
     if len(fixes) != 1:
         return None
     if fixes[0] >= 0:
