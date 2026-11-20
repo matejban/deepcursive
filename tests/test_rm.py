@@ -75,7 +75,7 @@ def test_stroke_width_matches_fineliner_medium_preset():
 
 
 def test_rm_page_roundtrip_order_layer_and_attributes():
-    import rmscene
+    rmscene = pytest.importorskip("rmscene")
     from rmscene import scene_items as si
 
     strokes = [
@@ -126,6 +126,8 @@ def test_rm_page_roundtrip_order_layer_and_attributes():
 
 
 def test_rendered_document_roundtrip_within_tolerance(synthetic_bank):
+    pytest.importorskip("rmscene")
+
     result = render_document(parse(MD_SAMPLE, "markdown"), seed=5, bank=synthetic_bank)
     assert len(result.pages) >= 1
     for page in result.pages:
@@ -151,7 +153,7 @@ def test_rendered_document_roundtrip_within_tolerance(synthetic_bank):
 
 
 def test_empty_page_rm_and_rmdoc():
-    import rmscene
+    rmscene = pytest.importorskip("rmscene")
     from rmscene import scene_items as si
 
     rm_bytes = rm.render_rm_page(Page([]))
@@ -177,6 +179,8 @@ def test_empty_page_rm_and_rmdoc():
 
 
 def test_multipage_rmdoc_archive_structure_and_determinism():
+    pytest.importorskip("rmscene")
+
     p1 = Page([np.array([[10.0, 20.0], [50.0, 60.0]], dtype=np.float32)])
     p2 = Page([])  # empty middle page
     p3 = Page([np.array([[100.0, 120.0], [200.0, 220.0]], dtype=np.float32)])
@@ -302,6 +306,8 @@ def test_missing_rmscene_gives_clear_error_and_pdf_still_works(
 
 
 def test_cli_rmdoc_by_extension_and_alongside_pdf(tmp_path, fake_default_bank, capsys):
+    pytest.importorskip("rmscene")
+
     src = tmp_path / "notes.md"
     src.write_text(MD_SAMPLE, encoding="utf-8")
 
