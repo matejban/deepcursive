@@ -33,6 +33,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--stop-after-steps", type=int, default=None, help="stop cleanly after this many steps")
     p.add_argument("--snapshot-every", type=int, default=d.snapshot_every, help="permanent snapshot interval (0 = off)")
     p.add_argument("--max-tokens", type=int, default=d.max_tokens, help="padded ink tokens per batch")
+    p.add_argument("--max-attention", type=int, default=d.max_attention, help="rows * longest**2 per batch (default: no limit)")
+    p.add_argument("--max-memory-gb", type=float, default=None, help="stop cleanly above this (default: 16 on MPS; 0 = off)")
+    p.add_argument("--empty-cache-every", type=int, default=d.empty_cache_every, help="MPS: release cached blocks every N steps")
     p.add_argument("--lr", type=float, default=d.lr)
     p.add_argument("--warmup-steps", type=int, default=d.warmup_steps)
     p.add_argument("--dropout", type=float, default=d.dropout)
@@ -62,6 +65,9 @@ def main() -> None:
         use_synthetic=not args.no_synthetic,
         synthetic_fraction=args.synthetic_fraction,
         max_tokens=args.max_tokens,
+        max_attention=args.max_attention,
+        max_memory_gb=args.max_memory_gb,
+        empty_cache_every=args.empty_cache_every,
         lr=args.lr,
         warmup_steps=args.warmup_steps,
         total_steps=args.total_steps,

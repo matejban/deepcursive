@@ -17,7 +17,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from . import progress
+from . import memory, progress
 from .data import HUMAN, BatchSampler, TokenSet, collate, load_meta
 from .inkcode import InkCodec
 from .latex_tokens import LatexVocab
@@ -35,6 +35,7 @@ class TrainConfig:
     synthetic_fraction: float | None = 0.4  # share of synthetic samples per epoch
     max_tokens: int = 16384  # padded ink tokens per batch
     max_batch: int = 256
+    max_attention: int | None = None  # rows * longest**2 per batch (None = no limit)
     lr: float = 4e-4
     min_lr_ratio: float = 0.05
     warmup_steps: int = 1000
@@ -48,6 +49,8 @@ class TrainConfig:
     max_hours: float | None = None  # stop cleanly after this long (Colab blocks)
     stop_after_steps: int | None = None  # stop cleanly after this many steps in this invocation
     snapshot_every: int = 5000  # permanent inference snapshots in snapshots/ (0 = off)
+    max_memory_gb: float | None = None  # stop cleanly above this (None = device default, 0 = off)
+    empty_cache_every: int = 1  # MPS: return cached blocks to the OS every N steps (0 = never)
     device: str = "auto"
     amp: str = "auto"  # auto | on | off
     seed: int = 0
@@ -66,6 +69,13 @@ def pick_device(name: str = "auto") -> torch.device:
     if torch.backends.mps.is_available():
         return torch.device("mps")
     return torch.device("cpu")
+
+
+def resolve_max_memory_gb(value: float | None, device: torch.device) -> float | None:
+    """``None`` -> the device default, ``0`` -> no ceiling."""
+    if value is None:
+        return memory.default_max_memory_gb(device)
+    return value if value > 0 else None
 
 
 def lr_at(step: int, config: TrainConfig) -> float:
@@ -180,7 +190,10 @@ def train(config: TrainConfig, log=print) -> dict:
         max_batch=config.max_batch,
         seed=config.seed,
         synthetic_fraction=config.synthetic_fraction if config.use_synthetic else None,
+        max_attention=config.max_attention,
     )
+    guard = memory.MemoryGuard(device, resolve_max_memory_gb(config.max_memory_gb, device))
+    memory.limit_device_memory(device, guard.max_gb)
 
     model_config = preset(config.preset, codec.vocab_size, len(vocab), dropout=config.dropout)
     torch.manual_seed(config.seed)
@@ -259,8 +272,13 @@ def train(config: TrainConfig, log=print) -> dict:
         if config.notify:
             progress.notify(f"DeepCursive: {config.run_name}", message)
 
+    def release_cache() -> None:
+        if device.type == "mps":
+            torch.mps.empty_cache()
+
     def evaluate(train_loss: float | None, tokens_per_s: float | None) -> None:
         val = validation_loss(model, valid, val_indices, device, autocast, config.max_tokens)
+        release_cache()
         improved = state["best_val_loss"] is None or val < state["best_val_loss"]
         if improved:
             state["best_val_loss"] = val
@@ -269,6 +287,7 @@ def train(config: TrainConfig, log=print) -> dict:
             model, codec, vocab, config.preview_formulas, seed=config.seed, temperature=config.sample_temperature
         )
         title = f"{config.run_name} · step {state['step']} · {state['hours']:.1f} h · val loss {val:.3f}"
+        release_cache()
         progress.preview_sheet(config.preview_formulas, inks, title=title).save(
             run_dir / "progress" / f"step_{state['step']:06d}.png"
         )
@@ -319,6 +338,10 @@ def train(config: TrainConfig, log=print) -> dict:
                 torch.nn.utils.clip_grad_norm_(model.parameters(), config.grad_clip)
                 scaler.step(optimizer)
                 scaler.update()
+                # Before releasing the cache: the pool now holds this step's working set.
+                over_limit = guard.check()
+                if config.empty_cache_every and (state["step"] + 1) % config.empty_cache_every == 0:
+                    release_cache()  # MPS otherwise keeps blocks of every batch shape it has seen
 
                 state["step"] += 1
                 state["batch_in_epoch"] += 1
@@ -333,7 +356,7 @@ def train(config: TrainConfig, log=print) -> dict:
                     rate = tokens_seen / (time.monotonic() - window_started)
                     log(
                         f"step {state['step']}/{config.total_steps} loss {np.mean(losses[-10:]):.4f} "
-                        f"{rate / 1e3:.1f}k tok/s {state['hours']:.2f} h"
+                        f"{rate / 1e3:.1f}k tok/s {state['hours']:.2f} h, peak memory {guard.peak_gb:.1f} GB"
                     )
 
                 if state["step"] % config.eval_every == 0 or state["step"] == config.total_steps:
@@ -357,6 +380,10 @@ def train(config: TrainConfig, log=print) -> dict:
                         f"{100 * state['step'] // config.total_steps} % gotovo, {state['hours']:.1f} h, "
                         f"val gubitak {state['best_val_loss'] if state['best_val_loss'] is not None else float('nan'):.3f}"
                     )
+                if over_limit:
+                    log(f"STOP at step {state['step']}: {over_limit}; lower --max-tokens or --max-attention")
+                    stop_reason = "memory limit"
+                    break
                 if config.max_hours is not None and (time.monotonic() - started) / 3600 >= config.max_hours:
                     stop_reason = "time limit"
                     break
@@ -375,13 +402,20 @@ def train(config: TrainConfig, log=print) -> dict:
     except KeyboardInterrupt:
         stop_reason = "interrupted"
     except Exception as error:
+        if memory.is_out_of_memory(error):  # the hard device limit: one step needed more than the ceiling
+            log(f"STOP at step {state['step']}: {error}; lower --max-tokens or --max-attention")
+            stop_reason = "memory limit"
+            save_last()
+            announce(f"trening zaustavljen (memory limit) na koraku {state['step']}")
+            return {"stop_reason": stop_reason, "peak_memory_gb": guard.peak_gb, **state}
         save_last()
         announce(f"trening pao na koraku {state['step']}: {error}")
         raise
 
     save_last()
+    log(f"peak memory {guard.peak_gb:.2f} GB")
     if stop_reason == "finished":
         announce(f"trening gotov: {state['step']} koraka, {state['hours']:.1f} h, najbolji val {state['best_val_loss']:.3f}")
     else:
         announce(f"trening zaustavljen ({stop_reason}) na koraku {state['step']}, {state['hours']:.1f} h; nastavlja se istom naredbom")
-    return {"stop_reason": stop_reason, **state}
+    return {"stop_reason": stop_reason, "peak_memory_gb": guard.peak_gb, **state}
