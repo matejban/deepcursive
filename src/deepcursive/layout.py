@@ -378,8 +378,9 @@ class PageBuilder:
     """Places lines on grid rows and starts new pages when needed.
 
     The next baseline is the first grid line at which the new line's ink
-    keeps a small clearance from the ink above it, compared column by column
-    (a superscript only matters where it is, not over the whole line).
+    keeps a small clearance from all the ink above it on the page, compared
+    column by column (a superscript only matters where it is, not over the
+    whole line; a tall formula is remembered below the lines next to it).
     """
 
     #: Width of the columns of the ink profiles (pt).
@@ -428,7 +429,9 @@ class PageBuilder:
             np.minimum.at(top, cols, ys)
             # Keep some clearance sideways too (two columns each way).
             for _ in range(2):
-                top = np.minimum(top, np.minimum(np.roll(top, 1), np.roll(top, -1)))
+                left = np.concatenate([top[1:], [np.inf]])
+                right = np.concatenate([[np.inf], top[:-1]])
+                top = np.minimum(top, np.minimum(left, right))
         return top
 
     def _choose_row(self, strokes: list[Stroke], ascent: float, descent: float) -> int | None:
@@ -464,7 +467,6 @@ class PageBuilder:
         y = row * self.opt.pitch
         off = np.array([0.0, y], dtype=np.float32)
         strokes = [s + off for s in strokes]
-        self._bottom[:] = -np.inf
         self.row = row
         self.pending_rows = 0
         self.add_strokes(strokes)
@@ -485,8 +487,21 @@ class PageBuilder:
             out.append(np.stack([s[:, 0], s[:, 1] + dy.astype(np.float32)], axis=1))
         return out
 
-    def add_strokes(self, strokes: list[Stroke]) -> None:
-        """Add ink to the current page (it counts as part of the last line)."""
+    @property
+    def page(self) -> Page:
+        """The page lines are placed on now."""
+        return self.pages[-1]
+
+    def add_strokes(self, strokes: list[Stroke], page: Page | None = None) -> None:
+        """Add ink to ``page`` (default: the current one).
+
+        Ink on the current page counts for the spacing of the lines below it;
+        ink added to an earlier page (a list marker beside a line that ended
+        up before a page break) does not.
+        """
+        if page is not None and page is not self.pages[-1]:
+            page.strokes.extend(strokes)
+            return
         self.pages[-1].strokes.extend(strokes)
         if strokes:
             cols, ys = self._columns(strokes)
@@ -540,8 +555,8 @@ class DocumentLayout:
         return InkBox(strokes, right, ascent, descent)
 
     def paragraph(self, inlines: list[Inline], size: float, left: float, *, caps: bool = False,
-                  first_left: float | None = None) -> list[tuple[float, float, InkBox]]:
-        """Write inline content as wrapped lines; returns ``(x, baseline, box)`` per line."""
+                  first_left: float | None = None) -> list[tuple[float, float, InkBox, Page]]:
+        """Write inline content as wrapped lines; returns ``(x, baseline, box, page)`` per line."""
         words = inline_words(inlines, self.setter, size, caps=caps)
         right = self.opt.text_right
         first_left = left if first_left is None else first_left
@@ -551,10 +566,10 @@ class DocumentLayout:
             box = self._line_box(line, space, size)
             x0 = first_left if i == 0 else left
             avail = right - x0
-            if box.width > avail:  # a single word/formula wider than the line
+            if box.width > avail > 0.0:  # a single word/formula wider than the line
                 box = _scaled(box, avail / box.width)
             x, y = self.pages.place(box, x0 + self._jitter_x())
-            placed.append((x, y, box))
+            placed.append((x, y, box, self.pages.page))
         return placed
 
     # -- blocks ------------------------------------------------------------
@@ -567,7 +582,7 @@ class DocumentLayout:
         self.pages.keep_rows(4)  # never leave a heading alone at the bottom
         lines = self.paragraph(block.inlines, size, o.text_left, caps=True)
         if level == 1 and lines:
-            x, y, box = lines[-1]
+            x, y, box, _ = lines[-1]
             uy = y + box.descent * 0.6 + 2.0
             self.pages.add_strokes([
                 handdrawn.wobbly_line((x - 2.0, uy + float(self.rng.normal(0, 0.6))),
@@ -585,22 +600,31 @@ class DocumentLayout:
         self.pages.skip(1)
         for item in block.items:
             marker_x = o.text_left + item.level * o.pitch
-            if item.marker == "-":
-                marker = None
-                text_x = marker_x + o.pitch
-            else:
+            inlines = item.inlines
+            first_left = None
+            marker = None
+            text_x = marker_x + o.pitch
+            if item.marker != "-":
                 marker = self.setter.word(item.marker, size)
-                text_x = marker_x + max(o.pitch, math.ceil((marker.width + 0.3 * size) / (0.5 * o.pitch)) * 0.5 * o.pitch)
-            lines = self.paragraph(item.inlines, size, text_x)
-            if not lines:
+                indent = max(o.pitch, math.ceil((marker.width + 0.3 * size) / (0.5 * o.pitch)) * 0.5 * o.pitch)
+                if indent <= 0.4 * (o.text_right - marker_x):
+                    text_x = marker_x + indent
+                else:
+                    # A long label (description list): write it as the start of the
+                    # item's first line instead of hanging it in the margin.
+                    inlines = [Text(item.marker + " "), *inlines]
+                    first_left = marker_x
+                    marker = None
+            lines = self.paragraph(inlines, size, text_x, first_left=first_left)
+            if not lines or first_left is not None:
                 continue
-            _, y, _ = lines[0]
+            _, y, _, page = lines[0]  # the first line may be on the page before the last one
             if marker is None:
                 cx = marker_x + 0.35 * o.pitch + float(self.rng.normal(0, 0.4))
                 cy = y - 0.3 * size + float(self.rng.normal(0, 0.3))
-                self.pages.add_strokes(_bullet((cx, cy), 0.16 * size, self.rng))
+                self.pages.add_strokes(_bullet((cx, cy), 0.16 * size, self.rng), page)
             else:
-                self.pages.add_strokes(marker.shifted(marker_x + self._jitter_x(), y))
+                self.pages.add_strokes(marker.shifted(marker_x + self._jitter_x(), y), page)
 
     def display(self, block: DisplayMath) -> None:
         o = self.opt

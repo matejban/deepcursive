@@ -146,3 +146,80 @@ def test_superscript_line_packs_by_ink_not_by_box(synthetic_bank):
     third = layout.pages.row
     layout.pages.place(layout.setter.word("riječ", opt.font_size), opt.text_left)
     assert layout.pages.row >= third + 2  # directly below the fraction: needs another row
+
+
+def _fill_to(layout, rows_left: int) -> None:
+    """Place one-word lines until ``rows_left`` free rows remain on the page."""
+    opt = layout.opt
+    for _ in range(opt.last_row - opt.first_row + 1 - rows_left):
+        layout.pages.place(layout.setter.word("riječ", opt.font_size), opt.text_left)
+
+
+def test_list_marker_stays_with_first_line_across_a_page_break(synthetic_bank):
+    from deepcursive.document import ListBlock, ListItem
+
+    setter, _ = _setter(synthetic_bank, **QUIET)
+    opt = setter.opt
+    layout = DocumentLayout(setter, opt, setter.rng)
+    # list_block leaves one blank row first: two rows left -> the first line of the item
+    # goes on the last row, the rest on the next page.
+    _fill_to(layout, 2)
+    for marker in ("-", "1."):
+        layout = DocumentLayout(setter, opt, setter.rng)
+        _fill_to(layout, 2)
+        n_before = len(layout.pages.pages[0].strokes)
+        layout.list_block(ListBlock([ListItem([Text("riječ " * 40)], marker=marker)]))
+        first, second = layout.pages.pages[0], layout.pages.pages[1]
+        text_x = opt.text_left + opt.pitch
+        # The marker is drawn beside the first line, on the first page...
+        added = np.concatenate(first.strokes[n_before:])
+        assert added[:, 0].min() < text_x - 2.0, marker
+        marker_pts = added[added[:, 0] < text_x - 2.0]
+        assert abs(marker_pts[:, 1].mean() - opt.last_row * opt.pitch) < opt.pitch, marker
+        # ...and the second page has no marker.
+        assert np.concatenate(second.strokes)[:, 0].min() > text_x - 2.0, marker
+
+
+def test_over_long_list_marker_does_not_mirror_the_text(synthetic_bank):
+    from deepcursive.document import ListBlock, ListItem
+
+    setter, _ = _setter(synthetic_bank, **QUIET)
+    opt = setter.opt
+    label = "dugačka oznaka opisa " * 3
+    doc = Document([ListBlock([ListItem([Text("tekst stavke " * 5)], marker=label)])])
+    pages = layout_document(doc, setter)
+    pts = np.concatenate(pages[0].strokes)
+    assert pts[:, 0].min() >= opt.text_left - 2.0
+    assert pts[:, 0].max() <= opt.text_right + 2.0
+    # The item text is written (not scaled to nothing) below or beside the marker.
+    assert len(pages[0].strokes) > 60
+
+
+def test_tall_ink_is_remembered_beyond_the_next_line(synthetic_bank):
+    """A formula hanging down two rows on the right is not overwritten by the line
+    after a short one."""
+    setter, _ = _setter(synthetic_bank, **QUIET)
+    opt = setter.opt
+    layout = DocumentLayout(setter, opt, setter.rng)
+    deep = layout.setter.formula(r"\frac{abcdef}{\frac{bcdefg}{\frac{cdefgh}{\frac{defghi}{efghij}}}}", opt.font_size, inline=False)
+    assert deep.descent > 2.0 * opt.pitch
+    x = opt.text_right - deep.width
+    layout.pages.place(deep, x)
+    bottom = max(float(s[:, 1].max()) for s in layout.pages.pages[0].strokes)
+    layout.pages.place(layout.setter.word("a", opt.font_size), opt.text_left)  # short line
+    n = len(layout.pages.pages[0].strokes)
+    layout.paragraph([Text("riječ " * 12)], opt.font_size, opt.text_left)
+    pts = np.concatenate(layout.pages.pages[-1].strokes[n:])
+    under = pts[pts[:, 0] > x]
+    assert under[:, 1].min() > bottom + 1.0
+
+
+def test_ink_profile_does_not_wrap_around_the_page_edges(synthetic_bank):
+    from deepcursive.layout import PageBuilder
+
+    setter, _ = _setter(synthetic_bank, **QUIET)
+    pages = PageBuilder(setter.opt, setter.rng)
+    stroke = np.array([[0.5, 0.0], [1.0, -5.0]], dtype=np.float32)  # in the first column
+    top = pages._top_profile([stroke])
+    assert np.isfinite(top[:3]).all()
+    assert np.isinf(top[-2:]).all()
