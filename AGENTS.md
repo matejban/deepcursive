@@ -37,18 +37,24 @@ pitaj claude --pisi "zadatak"    # smije mijenjati datoteke
 - Dva agenta nikad ne rade na istoj grani ni u istim datotekama u isto vrijeme. Za paralelni rad koristi `git worktree` (npr. `../deepcursive-wt/<grana>`).
 - **Testovi su sudac.** Svaka promjena ima testove (`pytest`). Ne spajaj granu na kojoj testovi padaju.
 - **Review:** granu jednog agenta pregledava drugi agent (po mogućnosti drugi model, npr. `@gemini`) prije spajanja u `main`.
-- Spajanje u `main` i `git push` samo uz Matejevo odobrenje.
+- **Spajanje u `main`** (stalno odobrenje, @ja, 20. 11. 2026.): koordinator smije spojiti granu kad testovi prolaze s datasetom i bez njega (`DEEPCURSIVE_DATA=/nonexistent`) i kad ju je pregledao drugi model. Prije zahvata napravi sigurnosnu granu `backup/…`.
+- **`git push` na `origin`** (stalno odobrenje, @ja, 20. 11. 2026.) vrijedi dok je repo `matejban/deepcursive` privatan. Prije svakog pusha provjeri vidljivost (`gh repo view --json visibility`); ako je repo javan, stani i pitaj Mateja. `data/` i `outputs/` nikad ne idu na `origin`.
+- **Samo uz Mateja:** brisanje podataka, kupnja (npr. Colab krediti), registracije za skupove podataka, objava repoa kao javnog, `git reset --hard` i prepisivanje povijesti na `origin`.
 - Python: virtualno okruženje u `.venv/` u korijenu repoa (u `.gitignore`). Homebrew ima Python 3.11, 3.14 i 3.15; uzmi najnoviji koji podržavaju potrebne biblioteke (PyTorch zna kasniti za najnovijim Pythonom).
 
 ## Podaci
 - `data/` je u `.gitignore` i nikad ne ide u repo.
-- `data/raw/tinf.pdf`: Matejev reMarkable export bilježaka iz Teorije informacije (48 str.). Osobni podaci, ne objavljivati.
-- MathWriting (~2,9 GB, CC BY-NC-SA 4.0) skida se skriptom u `data/`. Izvedeni style pack i težine ne smiju biti pod MIT licencom (§6a konteksta).
+- `data/raw/tinf.pdf`: Matejev reMarkable export bilježaka iz Teorije informacije (48 str.). Agenti ga smiju čitati i obrađivati; sirova datoteka i sve iz `data/` ne idu u git ni izvan računala. Sve izvedeno iz nje sprema se u `data/tinf/`. Style pack iz Matejevih poteza smije se objaviti (@ja, 20. 11. 2026.).
+- `data/dokumenti/`: osobni dokumenti za probu (npr. `mmi-dz1.tex`). Smiju se čitati i renderirati, ne commitati ni objavljivati.
+- MathWriting (~2,9 GB, CC BY-NC-SA 4.0) skida se skriptom u `data/`. Kod je pod MIT licencom; style pack i težine izvedeni iz MathWritinga nose CC BY-NC-SA 4.0, ne MIT (§6a konteksta).
+- Javni skupovi bez registracije (npr. CROHME sa Zenoda, Detexify) smiju se skinuti u `data/` bez pitanja. Skupovi koji traže registraciju (npr. IAM-OnDB) samo uz Mateja.
 
 ## Dizajn i review (EGM)
 Instaliran je plugin Elephant-Goldfish Model (Claude oba računa i `agy`). Njegove skillove (`/egm:egm-brainstorm`, `/egm:egm-draft`, `/egm:egm-review`, `/egm:egm-review-loop`, `/egm:egm-drift-report`…) pokreće samo Matej. Ti ih ne možeš sam pozvati, ali ih predloži kad imaju smisla: prije većeg modula (brainstorm → draft → review) i za review dokumenata. Dizajn dokumenti modula idu u `docs/designs/` u repou.
 
 **Obavezno:** prije svake veće odluke (arhitektura, eval, format podataka, API) i prije pokretanja dugog treninga stani i predloži Mateju `/egm:egm-review <dokument odluke>`, uz popis datoteka koje treba dati kao kontekst. **Ne pokreći dugi trening dok review nije riješen** (`/egm:egm-resolve`). Dok čekaš, smiješ raditi na stvarima koje ne ovise o toj odluci (npr. brzi PoC, priprema podataka). Ishod reviewa zapiši u bilješku odluke (odjeljak "Review").
+
+**Puni trening modela formula** (stalno odobrenje, @ja, 20. 11. 2026.): na M4 smije krenuti bez novog pitanja ako probni trening (pilot) ispuni sve uvjete iz prihvaćene odluke o arhitekturi. Ako ijedan uvjet nije ispunjen, trening ne kreće i ishod ide Mateju na ploču. Na računalu radi najviše jedan težak proces istodobno.
 
 ## Kontinuirano poboljšavanje (/goal)
 Matej može postaviti cilj ugrađenom naredbom `/goal <uvjet>`. Nakon svakog koraka zaseban provjeravač ocjenjuje je li uvjet ispunjen, a ti nastavljaš raditi dok ne bude. Uvjet se uvijek veže uz evaluaciju, npr.:
