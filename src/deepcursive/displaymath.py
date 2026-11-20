@@ -228,7 +228,7 @@ RELATIONS = frozenset(
     "\\ll \\gg \\to \\rightarrow \\Rightarrow \\implies \\iff \\Leftrightarrow \\Longrightarrow "
     "\\Longleftrightarrow \\longrightarrow \\mapsto \\leftarrow \\Leftarrow \\impliedby "
     "\\subset \\subseteq \\supset \\supseteq \\in \\notin \\leqslant \\geqslant \\doteq "
-    "\\coloneqq \\stackrel \\overset".split()
+    "\\coloneqq".split()
 )
 BINARY = frozenset("+ - \\pm \\mp \\cdot \\times".split())
 WIDE_SPACES = frozenset("\\quad \\qquad".split())
@@ -252,6 +252,66 @@ class BreakPoint:
     start: int
     end: int
     kind: str
+
+
+# Commands whose arguments belong to them: never broken apart (``\\frac 1 2``
+# and ``\\sqrt a`` are one atom, ``\\overset{!}{=}`` one relation).
+_ARG_COMMANDS = {
+    **dict.fromkeys("frac dfrac tfrac cfrac binom dbinom tbinom overset underset stackrel".split(), 2),
+    **dict.fromkeys(
+        "sqrt hat widehat bar overline underline vec dot ddot dddot tilde widetilde check breve acute "
+        "grave mathring mathbf mathrm mathit mathbb mathcal mathsf mathtt mathfrak mathscr mathds "
+        "boldsymbol bm text textrm textbf textit textnormal mbox operatorname boxed fbox cancel bcancel "
+        "xcancel underbrace overbrace overrightarrow overleftarrow xrightarrow xleftarrow pmod".split(), 1),
+}
+# Of these, an optional [..] first.
+_OPTIONAL_FIRST = ("sqrt", "xrightarrow", "xleftarrow")
+
+
+def _arg_end(latex: str, i: int) -> tuple[int, str]:
+    """End of one argument at ``latex[i]`` (spaces skipped) and its text."""
+    n = len(latex)
+    while i < n and latex[i].isspace():
+        i += 1
+    if i >= n:
+        return i, ""
+    if latex[i] == "{":
+        depth = 0
+        j = i
+        while j < n:
+            c = latex[j]
+            if c == "\\":
+                j += 2
+                continue
+            if c == "{":
+                depth += 1
+            elif c == "}":
+                depth -= 1
+                if depth == 0:
+                    return j + 1, latex[i + 1 : j]
+            j += 1
+        return n, latex[i + 1 :]
+    m = re.match(r"\\([A-Za-z]+|.)", latex[i:])
+    if m:
+        return i + m.end(), m.group(0)
+    return i + 1, latex[i]
+
+
+def _with_arguments(latex: str, word: str, end: int) -> tuple[int, str | None]:
+    """End of command ``word`` with its arguments; for ``\\overset`` and friends
+    over a relation also that relation (the token then counts as it)."""
+    k = end
+    if word in _OPTIONAL_FIRST:
+        m = re.match(r"\s*\[[^\]]*\]", latex[k:])
+        if m:
+            k += m.end()
+    arg = ""
+    for _ in range(_ARG_COMMANDS[word]):
+        k, arg = _arg_end(latex, k)
+    if word in ("overset", "underset", "stackrel"):
+        base = arg.strip()
+        return k, base if base in RELATIONS else None
+    return k, None
 
 
 def _tokens(latex: str):
@@ -293,6 +353,11 @@ def _tokens(latex: str):
             if tok in (r"\}", r"\rbrace", r"\rangle"):
                 depth = max(0, depth - 1)
                 yield i, end, tok, depth
+                i = end
+                continue
+            if word in _ARG_COMMANDS:
+                end, relation = _with_arguments(latex, word, end)
+                yield i, end, relation or tok, depth
                 i = end
                 continue
             if tok == r"\not":  # \not= is one relation
@@ -454,9 +519,15 @@ def break_formula(latex: str, limit: float, width=measure) -> list[FormulaLine] 
     if rel:
         pieces = _cut(latex, rel)
         lhs_w = width(pieces[0]) if len(pieces) > 1 else None
-        # The first line keeps the left side and the first relation.
-        first = pieces[0] + " " + pieces[1] if len(pieces) > 1 else pieces[0]
-        rest = pieces[2:] if len(pieces) > 1 else []
+        # The first line keeps the left side and the first relation when they
+        # fit together or the right side can be broken at its own + and -;
+        # otherwise the relation starts the next line.
+        first, rest = pieces[0], pieces[1:]
+        if rest:
+            w = width(first + " " + rest[0])
+            sum_rhs = any(b.kind == "binary" for b in top_level_breaks(rest[0]))
+            if (w is not None and w <= limit) or sum_rhs:
+                first, rest = first + " " + rest[0], rest[1:]
         lines = _pack([first] + rest, limit, width)
         align = lhs_w if lhs_w is not None and lhs_w <= 0.45 * limit else CONTINUATION_INDENT
         for k, line in enumerate(lines):
@@ -465,6 +536,9 @@ def break_formula(latex: str, limit: float, width=measure) -> list[FormulaLine] 
             if w is not None and w + indent > limit:
                 if k > 0 and indent > CONTINUATION_INDENT and w + CONTINUATION_INDENT <= limit:
                     out.append(FormulaLine(line, CONTINUATION_INDENT))
+                    continue
+                if k > 0 and w <= limit:  # fits with less indentation
+                    out.append(FormulaLine(line, limit - w))
                     continue
                 # Continuation of a side: indented past the relations.
                 base = indent if k > 0 else 0.0

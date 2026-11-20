@@ -123,3 +123,56 @@ def test_def_with_spaces_before_the_parameters():
 
     text, issues = expand_macros(r"\def\foo #1#2{(#2,#1)} \foo ab")
     assert not issues and text.strip() == "(b,a)"
+
+
+# -- 4. breaking formulas ---------------------------------------------------------
+
+
+def test_overset_relation_is_one_break_point_with_its_arguments():
+    from deepcursive.displaymath import measure, top_level_breaks
+    from deepcursive.layout import _math_pieces
+
+    latex = r"a+b+c+d+e+f+g \overset{!}{=} h+i+j+k+l+m+n"
+    rel = [b for b in top_level_breaks(latex) if b.kind == "relation"]
+    assert len(rel) == 1 and latex[rel[0].start : rel[0].end] == r"\overset{!}{=}"
+    pieces = _math_pieces(latex)
+    assert any(p.endswith(r"\overset{!}{=}") for p in pieces)
+    assert all(measure(p) is not None for p in pieces)
+    stack = r"x \stackrel{\text{def}}{=} y"
+    assert [latex_ for latex_ in (b.kind for b in top_level_breaks(stack))] == ["relation"]
+    # \overset over something that is not a relation is an ordinary atom.
+    assert all(b.kind != "relation" for b in top_level_breaks(r"\overset{\circ}{A} + B"))
+
+
+def test_inline_formula_with_overset_is_broken_without_raw_source(synthetic_bank):
+    para = Paragraph([Text("Duga formula"), *_body_inlines(
+        r"$a+b+c+d+e+f+g \overset{!}{=} h+i+j+k+l+m+n+o+p+q+r+s+t+u$ i još teksta.")])
+    pages, layout, setter = _layout(synthetic_bank, [para])
+    assert not setter.unsupported
+    assert not [i for i in layout.issues if i.kind == "raw"]
+
+
+def _body_inlines(src):
+    return _content(_body(src))[0].inlines
+
+
+def test_no_break_between_an_unbraced_command_and_its_arguments():
+    from deepcursive.displaymath import _cut, measure, top_level_breaks
+
+    latex = r"x \sqrt a \frac 1 2 \hat x \sqrt[3] b \mathbf v y"
+    points = top_level_breaks(latex)
+    pieces = _cut(latex, points)
+    assert r"\frac 1 2" in pieces and r"\sqrt a" in pieces and r"\hat x" in pieces
+    assert r"\sqrt[3] b" in pieces and r"\mathbf v" in pieces
+    assert measure(r"\hat x") is not None and measure(r"\frac{1}{2}") is not None
+
+
+def test_long_equation_without_sums_breaks_at_the_relation():
+    from deepcursive.displaymath import break_formula, measure
+
+    latex = r"\frac{a_1+\dots+a_{11}}{c} = \frac{b_1+\dots+b_{11}}{d}"
+    total = measure(latex)
+    lines = break_formula(latex, 0.6 * total)
+    assert [ln.latex.split()[0] for ln in lines][1:] == ["="]
+    assert len(lines) == 2
+    assert all(measure(ln.latex) + ln.indent <= 0.6 * total + 1e-6 for ln in lines)
