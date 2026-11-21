@@ -56,7 +56,7 @@ def test_napisi_from_file_path_and_settings(tmp_path, fake_default_bank):
     out_dir = tmp_path / "izlaz"
 
     res_a = mcp_tools.napisi(
-        dokument=str(src),
+        putanja=str(src),
         postavke={"layout": "compact", "slant": 6.0, "seed": 4, "grid": True, "format": "pdf"},
         output_dir=out_dir,
         allowed_dirs=[tmp_path],
@@ -144,8 +144,6 @@ def test_napisi_blocks_path_traversal_and_outside_dirs(tmp_path, fake_default_ba
     # Input traversal via '..'
     with pytest.raises(ValueError, match="path traversal"):
         mcp_tools.napisi(putanja="../outside/secret.md", output_dir=allowed, allowed_dirs=[allowed])
-    with pytest.raises(ValueError, match="path traversal"):
-        mcp_tools.napisi(dokument="../outside/secret.md", output_dir=allowed, allowed_dirs=[allowed])
 
     # Input outside allowed roots via absolute path
     with pytest.raises(ValueError, match="outside allowed directories"):
@@ -303,6 +301,58 @@ def test_create_mcp_server_output_dir_matches_napisi(tmp_path, monkeypatch, fake
     monkeypatch.chdir(allowed)
     code = cli.main(["mcp", "--allow-dir", str(outside)])
     assert code == 0
+
+
+def test_napisi_never_treats_dokument_as_path(tmp_path, fake_default_bank):
+    out_dir = tmp_path / "out"
+    real = tmp_path / "biljeske.md"
+    real.write_text("# Stvarna datoteka\n\nSadrzaj s puno teksta i formulom $x^2 + y^2 = z^2$.\n", encoding="utf-8")
+
+    # Single-line Markdown that looks like a path or filename must be rendered as text
+    res_strike = mcp_tools.napisi("~~precrtano~~", output_dir=out_dir, allowed_dirs=[tmp_path])
+    assert Path(res_strike["putanja"]) == (out_dir / "dokument.pdf").resolve()
+    assert Path(res_strike["putanja"]).is_file()
+
+    res_mention = mcp_tools.napisi("Vidi biljeske.md", izlaz="mention.pdf", output_dir=out_dir, allowed_dirs=[tmp_path])
+    assert Path(res_mention["putanja"]) == (out_dir / "mention.pdf").resolve()
+    assert Path(res_mention["putanja"]).is_file()
+
+    # Passing an existing file path string in 'dokument' renders the literal text, not the file
+    res_lit = mcp_tools.napisi(dokument=str(real), izlaz="lit.pdf", output_dir=out_dir, allowed_dirs=[tmp_path])
+    res_file = mcp_tools.napisi(putanja=str(real), izlaz="file.pdf", output_dir=out_dir, allowed_dirs=[tmp_path])
+    assert Path(res_lit["putanja"]).read_bytes() != Path(res_file["putanja"]).read_bytes()
+
+    # Path objects must be passed via 'putanja', never 'dokument'
+    with pytest.raises(ValueError, match="putanja"):
+        mcp_tools.napisi(dokument=real, output_dir=out_dir, allowed_dirs=[tmp_path])
+
+
+def test_napisi_resolves_izlaz_relative_to_output_dir_not_cwd(tmp_path, monkeypatch, fake_default_bank):
+    cwd_dir = tmp_path / "cwd"
+    (cwd_dir / "docs").mkdir(parents=True)
+    out_dir = tmp_path / "out"
+    (out_dir / "sub").mkdir(parents=True)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (out_dir / "out_link").symlink_to(outside)
+
+    monkeypatch.chdir(cwd_dir)
+
+    # 'docs' exists in CWD, not in output_dir -> must write out_dir/docs.pdf
+    res_docs = mcp_tools.napisi(SAMPLE_MD, izlaz="docs", output_dir=out_dir, allowed_dirs=[tmp_path])
+    assert Path(res_docs["putanja"]) == (out_dir / "docs.pdf").resolve()
+
+    # 'sub' exists in output_dir -> must write out_dir/sub/dokument.pdf
+    res_sub = mcp_tools.napisi(SAMPLE_MD, izlaz="sub", output_dir=out_dir, allowed_dirs=[tmp_path])
+    assert Path(res_sub["putanja"]) == (out_dir / "sub" / "dokument.pdf").resolve()
+
+    # Trailing slash with dotted directory name -> must write out_dir/v1.2/dokument.pdf
+    res_dotdir = mcp_tools.napisi(SAMPLE_MD, izlaz="v1.2/", output_dir=out_dir, allowed_dirs=[tmp_path])
+    assert Path(res_dotdir["putanja"]) == (out_dir / "v1.2" / "dokument.pdf").resolve()
+
+    # Symlink directory escaping output_dir must still be rejected
+    with pytest.raises(ValueError, match="escapes the allowed output directory"):
+        mcp_tools.napisi(SAMPLE_MD, izlaz="out_link", output_dir=out_dir, allowed_dirs=[tmp_path])
 
 
 def test_popis_stilova_and_dodaj_stil_stub(tmp_path, monkeypatch, synthetic_bank):

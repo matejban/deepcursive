@@ -22,7 +22,7 @@ from typing import Any
 from . import layout as layout_mod
 from .layout import LayoutOptions
 from .paths import REPO_ROOT, data_dir
-from .render import INPUT_KINDS, RenderResult, kind_of, parse, render_document
+from .render import RenderResult, kind_of, parse, render_document
 from .rm import write_rmdoc
 from .styles import list_styles, load_style
 from .symbols import SymbolBank, find_symbols_dir
@@ -216,27 +216,37 @@ def _resolve_output_path(
     if izlaz is None:
         target = base_output_dir / f"{default_stem}{ext}"
     else:
-        p = _check_no_traversal(izlaz, "output path")
-        if p.suffix:
-            suf = p.suffix.lower()
+        raw_text = str(izlaz).strip()
+        p = _check_no_traversal(raw_text, "output path")
+        trailing_sep = raw_text.endswith(("/", "\\"))
+        candidate = p if p.is_absolute() else (base_output_dir / p)
+        cand_resolved = candidate.resolve()
+        if not _is_within(cand_resolved, base_output_dir):
+            raise ValueError(
+                f"output path {str(izlaz)!r} escapes the allowed output directory {str(base_output_dir)!r}"
+            )
+        if not _is_within_any(cand_resolved, allowed_roots):
+            raise ValueError(f"output path {str(izlaz)!r} resolves outside allowed directories")
+        _check_protected_output_path(cand_resolved)
+        if trailing_sep or cand_resolved.is_dir() or _norm_parts(cand_resolved) == _norm_parts(base_output_dir):
+            target = cand_resolved / f"{default_stem}{ext}"
+        elif candidate.suffix:
+            suf = candidate.suffix.lower()
             if suf not in (".pdf", ".rmdoc"):
-                raise ValueError(f"unsupported output extension {p.suffix!r}; expected '.pdf' or '.rmdoc'")
-            if suf != ext:
-                p = p.with_suffix(ext)
+                raise ValueError(f"unsupported output extension {candidate.suffix!r}; expected '.pdf' or '.rmdoc'")
+            target = candidate.with_suffix(ext) if suf != ext else candidate
         else:
-            p = p / f"{default_stem}{ext}" if (p.is_dir() or str(izlaz).endswith(("/", "\\"))) else p.with_suffix(ext)
-        if p.is_absolute():
-            target = p
-        else:
-            target = base_output_dir / p
+            target = candidate.with_suffix(ext)
     resolved = target.resolve()
-    if not _is_within(resolved, base_output_dir):
+    if not _is_within(resolved, base_output_dir) or _norm_parts(resolved) == _norm_parts(base_output_dir):
         raise ValueError(
             f"output path {str(izlaz)!r} escapes the allowed output directory {str(base_output_dir)!r}"
         )
     if not _is_within_any(resolved, allowed_roots):
         raise ValueError(f"output path {str(izlaz)!r} resolves outside allowed directories")
     _check_protected_output_path(resolved)
+    if resolved.is_dir():
+        raise ValueError(f"output path {str(izlaz)!r} points to a directory")
     return resolved
 
 
@@ -331,7 +341,11 @@ def _parse_settings(
 
     raw_fmt = cfg.get("format")
     if raw_fmt is None:
-        if izlaz is not None and Path(str(izlaz)).suffix.lower() == ".rmdoc":
+        if (
+            izlaz is not None
+            and not str(izlaz).strip().endswith(("/", "\\"))
+            and Path(str(izlaz)).suffix.lower() == ".rmdoc"
+        ):
             fmt = "rmdoc"
         else:
             fmt = "pdf"
@@ -359,22 +373,6 @@ def _parse_settings(
     return options, seed, grid, fmt, engine, izlaz, input_kind
 
 
-def _looks_like_path(text: str) -> bool:
-    if "\n" in text or "\r" in text:
-        return False
-    stripped = text.strip()
-    if not stripped:
-        return False
-    p = Path(stripped)
-    if p.suffix.lower() in INPUT_KINDS:
-        return True
-    if ".." in p.parts:
-        return True
-    if stripped.startswith(("/", "./", "../", "~")):
-        return True
-    return False
-
-
 def _detect_kind(source: str) -> str:
     return "latex" if _LATEX_HINT_RE.search(source) else "markdown"
 
@@ -385,7 +383,7 @@ def _detect_kind(source: str) -> str:
 
 
 def napisi(
-    dokument: str | Path | None = None,
+    dokument: str | None = None,
     stil: str = "generic",
     postavke: Mapping[str, Any] | None = None,
     *,
@@ -400,8 +398,7 @@ def napisi(
     Parameters
     ----------
     dokument:
-        Either the markdown/LaTeX source text or a path to an existing ``.md`` /
-        ``.tex`` file inside the allowed directories.
+        Markdown or LaTeX source text (never interpreted as a file path).
     stil:
         Style pack name (default ``"generic"``).
     postavke:
@@ -410,8 +407,8 @@ def napisi(
         (bool), ``format`` (``"pdf"`` | ``"rmdoc"``), and optional ``output`` /
         ``izlaz`` filename.
     putanja:
-        Explicit path to an input ``.md`` / ``.tex`` file (alternative to passing
-        it in ``dokument``).
+        Path to an existing input ``.md`` / ``.tex`` file inside the allowed
+        directories.
     izlaz:
         Optional output filename or relative path inside the output directory.
     output_dir:
@@ -422,7 +419,7 @@ def napisi(
         Optional :class:`SymbolBank` override (for unit tests without dataset).
     """
     if dokument is None and putanja is None:
-        raise ValueError("either 'dokument' (text or file path) or 'putanja' must be provided")
+        raise ValueError("either 'dokument' (text) or 'putanja' (file path) must be provided")
     if dokument is not None and putanja is not None:
         raise ValueError("pass either 'dokument' or 'putanja', not both")
 
@@ -432,13 +429,13 @@ def napisi(
     input_file: Path | None = None
     if putanja is not None:
         input_file = _validate_input_path(putanja, roots)
-    elif isinstance(dokument, Path):
-        input_file = _validate_input_path(dokument, roots)
-    elif isinstance(dokument, str):
+    else:
+        if isinstance(dokument, Path):
+            raise ValueError("pass file paths via 'putanja', not 'dokument'")
+        if not isinstance(dokument, str):
+            raise ValueError(f"dokument must be a string, got {type(dokument).__name__}")
         if not dokument.strip():
             raise ValueError("dokument must not be empty")
-        if _looks_like_path(dokument):
-            input_file = _validate_input_path(dokument.strip(), roots)
 
     if input_file is not None:
         source_text = input_file.read_text(encoding="utf-8")
@@ -591,7 +588,7 @@ def create_mcp_server(
         putanja: str | None = None,
         izlaz: str | None = None,
     ) -> dict[str, Any]:
-        """Render markdown or LaTeX notes (text or file path) as a handwritten PDF or .rmdoc."""
+        """Render markdown or LaTeX notes (text in 'dokument' or file path in 'putanja') as a handwritten PDF or .rmdoc."""
         return napisi(
             dokument=dokument,
             stil=stil,

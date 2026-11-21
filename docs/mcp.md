@@ -71,8 +71,8 @@ On macOS (`~/Library/Application Support/Claude/claude_desktop_config.json`):
 Renders Markdown or LaTeX notes into a handwritten vector PDF or reMarkable `.rmdoc` archive.
 
 - **Arguments:**
-  - `dokument` (`str`, optional): Markdown or LaTeX text content, **or** a path to an existing `.md` / `.tex` file inside an allowed directory.
-  - `putanja` (`str`, optional): Explicit path to an input `.md` or `.tex` file (alternative to passing a path in `dokument`).
+  - `dokument` (`str`, optional): Markdown or LaTeX text content (never interpreted as a file path).
+  - `putanja` (`str`, optional): Path to an existing input `.md` or `.tex` file inside an allowed directory.
   - `stil` (`str`, default `"generic"`): Name of the installed handwriting style pack (see `popis_stilova`).
   - `postavke` (`object`, optional):
     - `layout`: `"airy"` or `"compact"`
@@ -116,6 +116,6 @@ Placeholder for importing a new personal handwriting style from notes.
 
 - **Strictly local:** `deepcursive mcp` runs exclusively over local `stdio`. It opens no network sockets and never sends handwriting strokes, style packs, or documents outside the machine.
 - **Sandboxed paths:**
-  - Input file paths (`putanja` / `dokument`) are resolved and checked against the allowed root directories (current working directory, repository root, `DEEPCURSIVE_DATA`, and any `--allow-dir`).
-  - Output files are written **only** inside `outputs/mcp/` (or the user-specified `--output-dir` / `output_dir`), and only with `.pdf` or `.rmdoc` extensions.
-  - Any path containing `..` traversal, null bytes, symlinks escaping the allowed directory, or targeting protected directories (`.git`, `.venv`, `src`) is rejected.
+  - Input file paths (`putanja`) are resolved and checked against the allowed root directories (current working directory unless it is `/`, repository root, `DEEPCURSIVE_DATA`, and any `--allow-dir`).
+  - Output files are written **only** inside `outputs/mcp/` (or the user-specified `--output-dir` / `output_dir`), and only with `.pdf` or `.rmdoc` extensions; relative `izlaz` paths are resolved against the output directory, never against the current working directory.
+  - Any path containing `..` traversal, null bytes, symlinks escaping the allowed directory, targeting filesystem root `/`, or targeting protected directories (`.git`, `.venv`, `src`, matched case-insensitively) is rejected.
