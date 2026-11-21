@@ -83,6 +83,8 @@ Renders Markdown or LaTeX notes into a handwritten vector PDF or reMarkable `.rm
     - `engine`: `"mathtext"` or `"model"` (default `"mathtext"`)
     - `izlaz` / `output`: output file name inside the output directory
   - `izlaz` (`str`, optional): Output file name or relative path inside the configured output directory.
+  - `layout` (`str`, optional): Layout preset (`"airy"` or `"compact"`; default `"airy"`). Overrides `postavke.layout`.
+  - `slant` (`float`, optional): Handwriting lean in degrees (`-30` to `30`). Overrides `postavke.slant`.
 - **Returns (`object`):**
   - `putanja`: absolute path to the generated `.pdf` or `.rmdoc` file
   - `format`: `"pdf"` or `"rmdoc"`
@@ -96,14 +98,16 @@ Renders Markdown or LaTeX notes into a handwritten vector PDF or reMarkable `.rm
 
 ### 2. `popis_stilova`
 
-Lists installed handwriting style packs under `<DEEPCURSIVE_DATA>/styles/`.
+Lists all installed handwriting styles under `<DEEPCURSIVE_DATA>/styles/` (matching `deepcursive styles`: symbol packs, reference-line styles, cursive text styles, and `generic`).
 
 - **Arguments:** none
 - **Returns (`list[object]`):** list of styles with:
   - `ime`: style name (e.g. `"generic"`, `"my-hand"`)
-  - `vrsta`: style kind (`"generic"`, `"personal"`, ...)
-  - `simboli`: number of distinct symbols in the pack
-  - `varijante`: total number of symbol variants
+  - `vrsta`: style kind (`"generic"`, `"personal"`, `"lines"`, `"text"`, ...)
+  - `simboli`: number of distinct symbols in the pack (`0` for line-only or text styles)
+  - `varijante`: total number of symbol variants (`0` for line-only or text styles)
+  - `redci`: number of stored reference lines (for symbol/line packs)
+  - `referentni_redci` / `fine_tuned`: reference line count and fine-tuned checkpoint status (for `"text"` styles)
 
 ### 3. `dodaj_stil` *(stub)*
 

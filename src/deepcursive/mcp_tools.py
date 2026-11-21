@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import argparse
 import contextlib
-import dataclasses
 import re
 import sys
 import unicodedata
@@ -19,17 +18,17 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from . import layout as layout_mod
-from .layout import LayoutOptions
+from .layout import DEFAULT_LAYOUT, LAYOUT_PRESETS, LayoutOptions, layout_preset
 from .paths import REPO_ROOT, data_dir
 from .render import RenderResult, kind_of, parse, render_document
 from .rm import write_rmdoc
 from .styles import list_styles, load_style
 from .symbols import SymbolBank, find_symbols_dir
+from .textmodel import list_text_styles
 
 DEFAULT_OUTPUT_SUBDIR = Path("outputs") / "mcp"
 SUPPORTED_FORMATS = ("pdf", "rmdoc")
-SUPPORTED_LAYOUTS = ("airy", "compact")
+SUPPORTED_LAYOUTS = tuple(sorted(LAYOUT_PRESETS))
 ALLOWED_SETTING_KEYS = frozenset({
     "layout",
     "slant",
@@ -256,7 +255,7 @@ def _resolve_output_path(
 
 
 def _build_layout_options(layout_name: str | None, slant: float | None) -> LayoutOptions:
-    if layout_name is not None and layout_name not in SUPPORTED_LAYOUTS:
+    if layout_name is not None and layout_name not in LAYOUT_PRESETS:
         raise ValueError(f"unknown layout {layout_name!r}; expected one of {list(SUPPORTED_LAYOUTS)}")
     if slant is not None:
         if isinstance(slant, bool) or not isinstance(slant, (int, float)):
@@ -267,39 +266,16 @@ def _build_layout_options(layout_name: str | None, slant: float | None) -> Layou
     else:
         slant_val = None
 
-    preset_fn = getattr(layout_mod, "layout_preset", None)
-    if callable(preset_fn):
-        name = layout_name if layout_name is not None else getattr(layout_mod, "DEFAULT_LAYOUT", "airy")
-        return preset_fn(name, slant=slant_val)
-
-    # Compatibility before feat/izgled is merged into main.
-    fields = {f.name for f in dataclasses.fields(LayoutOptions)}
-    kwargs: dict[str, Any] = {}
-    if layout_name == "airy":
-        airy_values = {
-            "font_size": 16.0,
-            "heading_scale": (1.7, 1.4, 1.2),
-            "display_scale": 1.05,
-            "word_gap": 0.75,
-            "slant": 8.5,
-            "clearance": 6.0,
-            "min_line_rows": 2,
-            "note_scale": 0.72,
-            "extra_skip": 1,
-            "heading_caps": False,
-            "blank_before_item": True,
-        }
-        for k, v in airy_values.items():
-            if k in fields:
-                kwargs[k] = v
-    if slant_val is not None and "slant" in fields:
-        kwargs["slant"] = slant_val
-    return LayoutOptions(**kwargs)
+    name = layout_name if layout_name is not None else DEFAULT_LAYOUT
+    return layout_preset(name, slant=slant_val)
 
 
 def _parse_settings(
     postavke: Mapping[str, Any] | None,
     explicit_izlaz: str | Path | None,
+    *,
+    explicit_layout: str | None = None,
+    explicit_slant: float | None = None,
 ) -> tuple[LayoutOptions, int, bool, str, str, str | Path | None, str | None]:
     if postavke is None:
         cfg: dict[str, Any] = {}
@@ -312,8 +288,8 @@ def _parse_settings(
     if unknown:
         raise ValueError(f"unknown setting(s) in postavke: {', '.join(unknown)}")
 
-    layout_name = cfg.get("layout")
-    slant = cfg.get("slant")
+    layout_name = explicit_layout if explicit_layout is not None else cfg.get("layout")
+    slant = explicit_slant if explicit_slant is not None else cfg.get("slant")
     options = _build_layout_options(layout_name, slant)
 
     raw_seed = cfg.get("seed", 0)
@@ -389,6 +365,8 @@ def napisi(
     *,
     putanja: str | Path | None = None,
     izlaz: str | Path | None = None,
+    layout: str | None = None,
+    slant: float | None = None,
     output_dir: str | Path | None = None,
     allowed_dirs: Sequence[str | Path] | None = None,
     bank: SymbolBank | None = None,
@@ -411,6 +389,10 @@ def napisi(
         directories.
     izlaz:
         Optional output filename or relative path inside the output directory.
+    layout:
+        Optional layout preset override (``"airy"`` or ``"compact"``; default ``"airy"``).
+    slant:
+        Optional handwriting lean override in degrees (``-30`` to ``30``).
     output_dir:
         Allowed target directory for written files (defaults to ``outputs/mcp/``).
     allowed_dirs:
@@ -424,7 +406,12 @@ def napisi(
         raise ValueError("pass either 'dokument' or 'putanja', not both")
 
     roots, base_out_dir = _resolve_sandbox(output_dir, allowed_dirs)
-    options, seed, grid, fmt, engine, chosen_izlaz, explicit_kind = _parse_settings(postavke, izlaz)
+    options, seed, grid, fmt, engine, chosen_izlaz, explicit_kind = _parse_settings(
+        postavke,
+        izlaz,
+        explicit_layout=layout,
+        explicit_slant=slant,
+    )
 
     input_file: Path | None = None
     if putanja is not None:
@@ -527,8 +514,9 @@ def napisi(
 
 
 def popis_stilova() -> list[dict[str, Any]]:
-    """Return available handwriting style packs with their symbol and variant counts."""
+    """Return all available handwriting styles (symbol packs, line styles, and text styles)."""
     installed = list_styles()
+    text_styles = list_text_styles()
     out: list[dict[str, Any]] = []
     names: set[str] = set()
     for s in installed:
@@ -538,6 +526,16 @@ def popis_stilova() -> list[dict[str, Any]]:
             "vrsta": s.kind,
             "simboli": int(s.symbols),
             "varijante": int(s.variants),
+            "redci": int(s.lines),
+        })
+    for ts in text_styles:
+        out.append({
+            "ime": ts.name,
+            "vrsta": "text",
+            "simboli": 0,
+            "varijante": 0,
+            "referentni_redci": len(ts.ref_lines),
+            "fine_tuned": bool(ts.checkpoint and ts.checkpoint.is_file()),
         })
     if "generic" not in names and find_symbols_dir() is not None:
         out.insert(0, {
@@ -545,6 +543,7 @@ def popis_stilova() -> list[dict[str, Any]]:
             "vrsta": "generic",
             "simboli": 0,
             "varijante": 0,
+            "redci": 0,
             "napomena": "built from MathWriting on first use",
         })
     return out
@@ -587,6 +586,8 @@ def create_mcp_server(
         postavke: dict[str, Any] | None = None,
         putanja: str | None = None,
         izlaz: str | None = None,
+        layout: str | None = None,
+        slant: float | None = None,
     ) -> dict[str, Any]:
         """Render markdown or LaTeX notes (text in 'dokument' or file path in 'putanja') as a handwritten PDF or .rmdoc."""
         return napisi(
@@ -595,6 +596,8 @@ def create_mcp_server(
             postavke=postavke,
             putanja=putanja,
             izlaz=izlaz,
+            layout=layout,
+            slant=slant,
             output_dir=base_out,
             allowed_dirs=roots,
         )

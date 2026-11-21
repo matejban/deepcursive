@@ -355,6 +355,150 @@ def test_napisi_resolves_izlaz_relative_to_output_dir_not_cwd(tmp_path, monkeypa
         mcp_tools.napisi(SAMPLE_MD, izlaz="out_link", output_dir=out_dir, allowed_dirs=[tmp_path])
 
 
+def test_napisi_forwards_layout_and_slant(tmp_path, monkeypatch, fake_default_bank):
+    out_dir = tmp_path / "out"
+
+    res_default = mcp_tools.napisi(SAMPLE_MD, izlaz="def.pdf", output_dir=out_dir, allowed_dirs=[tmp_path])
+    res_airy = mcp_tools.napisi(
+        SAMPLE_MD,
+        layout="airy",
+        izlaz="airy.pdf",
+        output_dir=out_dir,
+        allowed_dirs=[tmp_path],
+    )
+    res_compact_kw = mcp_tools.napisi(
+        SAMPLE_MD,
+        layout="compact",
+        slant=0.0,
+        izlaz="compact_kw.pdf",
+        output_dir=out_dir,
+        allowed_dirs=[tmp_path],
+    )
+    res_compact_cfg = mcp_tools.napisi(
+        SAMPLE_MD,
+        postavke={"layout": "compact", "slant": 0.0},
+        izlaz="compact_cfg.pdf",
+        output_dir=out_dir,
+        allowed_dirs=[tmp_path],
+    )
+    res_slanted = mcp_tools.napisi(
+        SAMPLE_MD,
+        layout="compact",
+        slant=14.0,
+        izlaz="slanted.pdf",
+        output_dir=out_dir,
+        allowed_dirs=[tmp_path],
+    )
+
+    assert Path(res_default["putanja"]).read_bytes() == Path(res_airy["putanja"]).read_bytes()
+    assert Path(res_compact_kw["putanja"]).read_bytes() == Path(res_compact_cfg["putanja"]).read_bytes()
+    assert Path(res_airy["putanja"]).read_bytes() != Path(res_compact_kw["putanja"]).read_bytes()
+    assert Path(res_compact_kw["putanja"]).read_bytes() != Path(res_slanted["putanja"]).read_bytes()
+
+    with pytest.raises(ValueError, match="unknown layout"):
+        mcp_tools.napisi(SAMPLE_MD, layout="invalid", output_dir=out_dir, allowed_dirs=[tmp_path])
+    with pytest.raises(ValueError, match="slant"):
+        mcp_tools.napisi(SAMPLE_MD, slant=45.0, output_dir=out_dir, allowed_dirs=[tmp_path])
+
+    # Also forwarded by the MCP tool wrapper registered by create_mcp_server
+    class _DummyServer:
+        def __init__(self, name: str) -> None:
+            self.tools: dict[str, object] = {}
+
+        def tool(self, *, name: str):
+            def _decorator(fn):
+                self.tools[name] = fn
+                return fn
+
+            return _decorator
+
+    monkeypatch.setattr(mcp_tools, "require_mcp", lambda: _DummyServer)
+    srv = mcp_tools.create_mcp_server(output_dir=out_dir, allowed_dirs=[tmp_path])
+    res_tool = srv.tools["napisi"](dokument=SAMPLE_MD, layout="compact", slant=14.0, izlaz="tool_slanted.pdf")
+    assert Path(res_tool["putanja"]).read_bytes() == Path(res_slanted["putanja"]).read_bytes()
+
+
+def test_popis_stilova_lists_all_style_kinds(tmp_path, monkeypatch, capsys, synthetic_bank):
+    import numpy as np
+
+    from deepcursive.textmodel import TextLine, save_text_style
+
+    monkeypatch.setenv("DEEPCURSIVE_DATA", str(tmp_path))
+
+    # 1. Personal symbol pack
+    sym_dir = tmp_path / "styles" / "moj_stil"
+    synthetic_bank.save(sym_dir / "bank.npz")
+    (sym_dir / "meta.json").write_text(
+        json.dumps({
+            "version": BANK_VERSION,
+            "kind": "personal",
+            "symbols": len(synthetic_bank.labels()),
+            "variants": len(synthetic_bank),
+        }),
+        encoding="utf-8",
+    )
+
+    # 2. Line-only style
+    lines_dir = tmp_path / "styles" / "redci_stil"
+    lines_dir.mkdir(parents=True)
+    line_row = json.dumps({"id": "doc:p01-001", "strokes": [[[0.0, 0.0], [10.0, 0.0]]]})
+    (lines_dir / "lines.jsonl").write_text(line_row + "\n" + line_row + "\n", encoding="utf-8")
+    (lines_dir / "meta.json").write_text(json.dumps({"version": 1, "kind": "lines", "lines": 2}), encoding="utf-8")
+
+    # 3. Combined symbol + lines style
+    combo_dir = tmp_path / "styles" / "kombo_stil"
+    synthetic_bank.save(combo_dir / "bank.npz")
+    (combo_dir / "lines.jsonl").write_text(line_row + "\n", encoding="utf-8")
+    (combo_dir / "meta.json").write_text(
+        json.dumps({
+            "version": BANK_VERSION,
+            "kind": "personal",
+            "symbols": len(synthetic_bank.labels()),
+            "variants": len(synthetic_bank),
+            "lines": 1,
+        }),
+        encoding="utf-8",
+    )
+
+    # 4. Text styles (fine-tuned and base)
+    stroke = np.array([[0.0, 0.0], [8.0, 1.0], [16.0, 0.0]], dtype=np.float32)
+    ref = TextLine(id="src:p01-001", strokes=[stroke], text="primjer", source="src.pdf", page=1)
+    ckpt = tmp_path / "styles" / "kurziv_ft" / "ckpt.pt"
+    ckpt.parent.mkdir(parents=True, exist_ok=True)
+    ckpt.write_bytes(b"ckpt")
+    save_text_style("kurziv_ft", [ref], checkpoint=ckpt)
+    save_text_style("kurziv_base", [ref])
+
+    stilovi = mcp_tools.popis_stilova()
+    by_key = {(s["ime"], s["vrsta"]): s for s in stilovi}
+
+    assert ("moj_stil", "personal") in by_key
+    assert by_key[("moj_stil", "personal")]["redci"] == 0
+
+    assert ("redci_stil", "lines") in by_key
+    assert by_key[("redci_stil", "lines")]["redci"] == 2
+    assert by_key[("redci_stil", "lines")]["simboli"] == 0
+
+    assert ("kombo_stil", "personal") in by_key
+    assert by_key[("kombo_stil", "personal")]["redci"] == 1
+    assert by_key[("kombo_stil", "personal")]["simboli"] == len(synthetic_bank.labels())
+
+    assert ("kurziv_ft", "text") in by_key
+    assert by_key[("kurziv_ft", "text")]["referentni_redci"] == 1
+    assert by_key[("kurziv_ft", "text")]["fine_tuned"] is True
+
+    assert ("kurziv_base", "text") in by_key
+    assert by_key[("kurziv_base", "text")]["referentni_redci"] == 1
+    assert by_key[("kurziv_base", "text")]["fine_tuned"] is False
+
+    # Matches what 'deepcursive styles' prints
+    assert cli.main(["styles"]) == 0
+    cli_out = capsys.readouterr().out
+    for name in ("moj_stil", "redci_stil", "kombo_stil", "kurziv_ft", "kurziv_base"):
+        assert name in cli_out
+        assert any(s["ime"] == name for s in stilovi)
+
+
 def test_popis_stilova_and_dodaj_stil_stub(tmp_path, monkeypatch, synthetic_bank):
     monkeypatch.setenv("DEEPCURSIVE_DATA", str(tmp_path))
     style_dir = tmp_path / "styles" / "moj_stil"
