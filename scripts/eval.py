@@ -72,8 +72,8 @@ def main(argv: list[str] | None = None) -> int:
         "documents",
         nargs="*",
         type=Path,
-        help="document (.md/.tex), directory (e.g. eval/docs), or local.yaml manifest "
-             "(default: eval/docs)",
+        help="document (.md/.tex), directory (e.g. eval/docs), or YAML manifest "
+             "(public.yaml, local.yaml, or $DEEPCURSIVE_DATA/eval-docs.yaml; default: eval/docs)",
     )
     parser.add_argument(
         "--targets",
@@ -114,7 +114,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--require-all",
         action="store_true",
-        help="fail with exit code 1 if any local document from local.yaml is missing",
+        help="fail with exit code 1 if any local document from local.yaml / $DEEPCURSIVE_DATA/eval-docs.yaml is missing",
     )
     args = parser.parse_args(argv)
 

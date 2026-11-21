@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 from .config import (
+    DEFAULT_DATA_MANIFEST,
     DEFAULT_TARGETS_PATH,
+    DocManifest,
     EvalTargets,
     LocalDocEntry,
+    load_doc_manifest,
     load_local_manifest,
     load_targets,
     load_yaml,
@@ -61,7 +64,9 @@ __all__ = [
     "AppearanceSummary",
     "BaselineMetrics",
     "ContentMetrics",
+    "DEFAULT_DATA_MANIFEST",
     "DEFAULT_TARGETS_PATH",
+    "DocManifest",
     "DocumentReport",
     "EvalSuiteReport",
     "EvalTargets",
@@ -89,6 +94,7 @@ __all__ = [
     "evaluate_suite",
     "extract_page_strokes",
     "is_intentional_overlap",
+    "load_doc_manifest",
     "load_local_manifest",
     "load_targets",
     "load_yaml",

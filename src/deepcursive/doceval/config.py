@@ -13,10 +13,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from ..paths import REPO_ROOT
+from ..paths import REPO_ROOT, data_dir
 
 DEFAULT_TARGETS_PATH = REPO_ROOT / "eval" / "targets.yaml"
 DEFAULT_DOCS_DIR = REPO_ROOT / "eval" / "docs"
+DEFAULT_DATA_MANIFEST = "eval-docs.yaml"
 
 
 # --------------------------------------------------------------------------
@@ -293,19 +294,23 @@ def load_targets(path: str | Path | None = None) -> EvalTargets:
 
 @dataclass(frozen=True)
 class LocalDocEntry:
-    """One local document entry from ``eval/docs/local.yaml`` (under ``$DEEPCURSIVE_DATA``)."""
+    """One document entry from a YAML manifest (e.g. ``public.yaml``, ``local.yaml``, or ``$DEEPCURSIVE_DATA/eval-docs.yaml``)."""
 
     rel_path: str
     name: str
     description: str = ""
 
 
-def load_local_manifest(path: str | Path) -> list[LocalDocEntry]:
-    """Read local document entries from a YAML manifest."""
-    data = load_yaml(path)
-    if not isinstance(data, dict):
-        raise ValueError(f"local manifest must contain a YAML mapping: {path}")
-    raw = data.get("documents", [])
+@dataclass(frozen=True)
+class DocManifest:
+    """Parsed document manifest with resolution base (``repo`` or ``data``)."""
+
+    base: str  # "repo" | "data"
+    documents: tuple[LocalDocEntry, ...]
+    data_manifest: str | None = None
+
+
+def _parse_manifest_entries(raw: Any, path: str | Path) -> list[LocalDocEntry]:
     if raw is None:
         return []
     if not isinstance(raw, list):
@@ -319,10 +324,42 @@ def load_local_manifest(path: str | Path) -> list[LocalDocEntry]:
         elif isinstance(item, dict):
             rel = str(item.get("path", "")).strip()
             if not rel:
-                raise ValueError(f"missing 'path' in local manifest entry: {item!r}")
+                raise ValueError(f"missing 'path' in manifest entry: {item!r}")
             name = str(item.get("name") or Path(rel).stem)
             desc = str(item.get("description") or "")
             entries.append(LocalDocEntry(rel_path=rel, name=name, description=desc))
         else:
-            raise ValueError(f"invalid entry in local manifest {path}: {item!r}")
+            raise ValueError(f"invalid entry in manifest {path}: {item!r}")
+    return entries
+
+
+def load_doc_manifest(path: str | Path) -> DocManifest:
+    """Read a public or local document manifest YAML file."""
+    data = load_yaml(path)
+    if not isinstance(data, dict):
+        raise ValueError(f"document manifest must contain a YAML mapping: {path}")
+    base = str(data.get("base") or "data").strip().lower()
+    if base not in ("data", "repo"):
+        raise ValueError(f"invalid 'base' in manifest {path}: {base!r} (expected 'data' or 'repo')")
+    raw_dm = data.get("data_manifest")
+    dm = str(raw_dm).strip() if raw_dm is not None and str(raw_dm).strip() else None
+    entries = _parse_manifest_entries(data.get("documents", []), path)
+    return DocManifest(base=base, documents=tuple(entries), data_manifest=dm)
+
+
+def load_local_manifest(
+    path: str | Path,
+    *,
+    data_root: Path | None = None,
+) -> list[LocalDocEntry]:
+    """Read local document entries from a YAML manifest, including any referenced ``data_manifest`` under ``$DEEPCURSIVE_DATA`` if present."""
+    manifest_path = Path(path)
+    manifest = load_doc_manifest(manifest_path)
+    entries = list(manifest.documents)
+    if manifest.data_manifest:
+        root = data_root if data_root is not None else data_dir()
+        dm_path = root / manifest.data_manifest
+        if dm_path.is_file() and dm_path.resolve() != manifest_path.resolve():
+            dm = load_doc_manifest(dm_path)
+            entries.extend(dm.documents)
     return entries

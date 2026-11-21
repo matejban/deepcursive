@@ -1,0 +1,11 @@
+# Public reference documents (resolved relative to repository root).
+# Points directly to examples/ so reference documents are never duplicated.
+
+base: repo
+documents:
+  - path: examples/primjer.md
+    name: primjer
+    description: Public Markdown reference with formulas and Croatian diacritics
+  - path: examples/zadaca.tex
+    name: zadaca
+    description: Public LaTeX reference with macros, tables, align, and long formulas

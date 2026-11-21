@@ -10,11 +10,11 @@ from typing import Any
 
 from ..glyphs import GlyphWriter
 from ..layout import LayoutOptions
-from ..paths import data_dir
+from ..paths import REPO_ROOT, data_dir
 from ..render import INPUT_KINDS, kind_of, parse, render_document
 from ..styles import load_style
 from ..symbols import SymbolBank
-from .config import EvalTargets, load_local_manifest
+from .config import EvalTargets, load_doc_manifest, load_local_manifest
 from .metrics import (
     APPEARANCE_KEYS,
     AppearanceSummary,
@@ -525,17 +525,34 @@ def resolve_inputs(
     *,
     data_root: Path | None = None,
 ) -> tuple[list[ResolvedDoc], list[SkippedDoc]]:
-    """Expand files, directories, and ``local.yaml`` manifests into document lists.
+    """Expand files, directories, and YAML manifests (``public.yaml``, ``local.yaml``) into document lists.
 
-    Explicitly named missing files raise :class:`FileNotFoundError`.
-    Missing entries inside a YAML manifest are returned in ``skipped``.
+    Explicitly named missing files and missing public manifest entries raise
+    :class:`FileNotFoundError`. Missing entries inside a local (``base: data``)
+    manifest or ``$DEEPCURSIVE_DATA/eval-docs.yaml`` are returned in ``skipped``.
     """
     root = data_root if data_root is not None else data_dir()
     resolved: list[ResolvedDoc] = []
     skipped: list[SkippedDoc] = []
 
     def add_manifest(manifest_path: Path) -> None:
-        for entry in load_local_manifest(manifest_path):
+        manifest = load_doc_manifest(manifest_path)
+        if manifest.base == "repo":
+            for entry in manifest.documents:
+                full = REPO_ROOT / entry.rel_path
+                if not full.is_file():
+                    alt = manifest_path.parent / entry.rel_path
+                    if alt.is_file():
+                        full = alt
+                    else:
+                        raise FileNotFoundError(
+                            f"public document from {manifest_path} does not exist: {full}"
+                        )
+                kind_of(full)
+                resolved.append(ResolvedDoc(name=entry.name, path=full, is_local=False))
+            return
+
+        for entry in load_local_manifest(manifest_path, data_root=root):
             full = root / entry.rel_path
             if full.is_file():
                 resolved.append(ResolvedDoc(name=entry.name, path=full, is_local=True))
@@ -552,6 +569,9 @@ def resolve_inputs(
     for raw in inputs:
         p = Path(raw)
         if p.is_dir():
+            public_manifest = p / "public.yaml"
+            if public_manifest.is_file():
+                add_manifest(public_manifest)
             for child in sorted(p.iterdir()):
                 if child.is_file() and child.suffix.lower() in INPUT_KINDS:
                     resolved.append(ResolvedDoc(name=child.stem, path=child, is_local=False))

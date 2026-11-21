@@ -1,8 +1,14 @@
-# Local reference documents under $DEEPCURSIVE_DATA.
-# Personal documents never enter the repository; when absent they are skipped
-# with a message unless --require-all is passed to scripts/eval.py.
+# Local/personal reference documents manifest (resolved under $DEEPCURSIVE_DATA).
+# Personal document names and files never enter the repository.
+#
+# To include local documents automatically, create `$DEEPCURSIVE_DATA/eval-docs.yaml`
+# with paths relative to `$DEEPCURSIVE_DATA`. Example (fictional name):
+#
+# documents:
+#   - path: dokumenti/primjer-zadace.tex
+#     name: primjer-zadace
+#     description: Fictional local LaTeX document example
 
-documents:
-  - path: dokumenti/mmi-dz1.tex
-    name: mmi-dz1
-    description: Local LaTeX homework with tables and formulas
+base: data
+data_manifest: eval-docs.yaml
+documents: []
