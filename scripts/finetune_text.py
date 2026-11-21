@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Fine-tune Scrawler-open (bilingual) on a writer's handwritten lines.
 
-Accepts one or multiple documents (reMarkable vector PDFs, retci.json-style
-files, JSONL files, or directories) plus one or multiple transcription files,
+Accepts one or multiple documents (reMarkable vector PDFs, JSON line lists,
+JSONL files, or directories) plus one or multiple transcription files,
 optionally mixes multi-writer replay data (e.g. BRUSH) to learn Croatian
 diacritics (č ć š ž đ) generally without degrading other letters, and writes
 an inference-ready checkpoint + resumable training state + loss log + periodic
@@ -11,17 +11,17 @@ an inference-ready checkpoint + resumable training state + loss log + periodic
 Example (smoke test on CPU):
     SCRAWLER_DEVICE=cpu PYTHONPATH=src data/ext/venv-text/bin/python \\
         scripts/finetune_text.py \\
-        --name matej-smoke \\
-        --lines data/tinf/retci.json \\
-        --transcriptions data/tinf/transkripcija.json \\
+        --name writer-smoke \\
+        --lines path/to/notes.pdf \\
+        --transcriptions path/to/transcriptions.json \\
         --max-lines 32 --steps 20 --batch-size 2 --grad-accum 1 \\
         --sample-every 10 --save-every 10 --device cpu
 
 Example (full M4 MPS run once GPU is free):
     PYTHONPATH=src data/ext/venv-text/bin/python scripts/finetune_text.py \\
-        --name matej \\
-        --lines data/tinf/retci.json \\
-        --transcriptions data/tinf/transkripcija.json \\
+        --name my-hand \\
+        --lines path/to/notes.pdf \\
+        --transcriptions path/to/transcriptions.json \\
         --steps 2000 --batch-size 4 --grad-accum 4 \\
         --planner-steps 300 --sample-every 250 --save-every 250 --device mps
 """
@@ -38,7 +38,7 @@ _REPO_SRC = Path(__file__).resolve().parents[1] / "src"
 if str(_REPO_SRC) not in sys.path:
     sys.path.insert(0, str(_REPO_SRC))
 
-from deepcursive.textmodel.dataset import load_dataset
+from deepcursive.textmodel.dataset import line_id_matches, load_dataset
 from deepcursive.textmodel.training import (
     DEFAULT_SAMPLE_SENTENCES,
     FinetuneConfig,
@@ -114,7 +114,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     if args.holdout_ids:
         hold = set(args.holdout_ids)
-        target_lines = [ln for ln in target_lines if ln.id not in hold]
+        target_lines = [ln for ln in target_lines if not line_id_matches(ln, hold)]
     if args.max_lines > 0:
         target_lines = target_lines[: args.max_lines]
 

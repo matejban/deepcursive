@@ -1,7 +1,7 @@
 """Generic loading, line-cutting, filtering, and reference selection for text lines.
 
 Designed to work with **any writer** and **one or many documents** (reMarkable
-vector PDF exports, ``retci.json``-style JSON lists, ``deepcursive extract``
+vector PDF exports, JSON line lists, ``deepcursive extract``
 ``.strokes.json`` files, JSONL files, or directories containing multiple
 documents). Nothing in this module assumes a specific file or dataset.
 """
@@ -60,10 +60,10 @@ def cut_lines_from_pages(
 ) -> list[TextLine]:
     """Cut handwritten pages into line segments in reading order.
 
-    Generalized from ``tinf_retci.py``: filters tall drawing strokes (braces,
-    boxes, long arrows) adaptively from each page's median stroke height,
-    groups strokes into words, joins words on the same horizontal band within
-    ``jump_pt``, and orders segments top-to-bottom then left-to-right.
+    Filters tall drawing strokes (braces, boxes, long arrows) adaptively from
+    each page's median stroke height, groups strokes into words, joins words on
+    the same horizontal band within ``jump_pt``, and orders segments
+    top-to-bottom then left-to-right.
     """
     out: list[TextLine] = []
     for page in pages:
@@ -153,11 +153,23 @@ def cut_lines_from_pages(
     return out
 
 
+def _is_transcription_json_data(data: object) -> bool:
+    """Return True if parsed JSON ``data`` is a transcription mapping rather than stroke data."""
+    if not isinstance(data, dict):
+        return False
+    if "pages" in data or "strokes" in data:
+        return False
+    if "lines" in data and isinstance(data["lines"], dict):
+        return all(isinstance(k, str) and isinstance(v, str) for k, v in data["lines"].items())
+    str_pairs = [isinstance(k, str) and isinstance(v, str) for k, v in data.items() if k not in ("skip", "source", "document")]
+    return bool(str_pairs) and all(str_pairs)
+
+
 def load_transcriptions(path: Path | str) -> dict[str, str]:
     """Load line ID -> transcription mapping from JSON or JSONL.
 
     Supports:
-    - ``{"lines": {"p01-001": "...", ...}, "skip": [...]}`` (``transkripcija.json``)
+    - ``{"lines": {"p01-001": "...", ...}, "skip": [...]}``
     - flat dict ``{"p01-001": "...", ...}``
     - ``.jsonl`` with ``{"id": "...", "text": "..."}`` per row
     """
@@ -176,10 +188,40 @@ def load_transcriptions(path: Path | str) -> dict[str, str]:
 
     data = json.loads(p.read_text(encoding="utf-8"))
     if isinstance(data, dict):
-        if "lines" in data and isinstance(data["lines"], dict):
-            return {str(k): str(v) for k, v in data["lines"].items()}
-        return {str(k): str(v) for k, v in data.items() if isinstance(v, str)}
+        doc_src = data.get("source") or data.get("document")
+        prefix = f"{Path(str(doc_src)).stem}:" if isinstance(doc_src, str) and doc_src.strip() else ""
+        raw_map = data["lines"] if ("lines" in data and isinstance(data["lines"], dict)) else data
+        out_map: dict[str, str] = {}
+        for k, v in raw_map.items():
+            if not isinstance(v, str) or k in ("source", "document"):
+                continue
+            ks = str(k)
+            if prefix and ":" not in ks:
+                out_map[f"{prefix}{ks}"] = v
+            else:
+                out_map[ks] = v
+        return out_map
     raise ValueError(f"unsupported transcription file format in {p}")
+
+
+def line_id_matches(line: TextLine | str, target_ids: Iterable[str]) -> bool:
+    """Return True if ``line`` matches any ID in ``target_ids`` (exact or unprefixed suffix)."""
+    targets = target_ids if isinstance(target_ids, (set, frozenset)) else set(target_ids)
+    if not targets:
+        return False
+    if isinstance(line, TextLine):
+        lid = line.id
+        stem = Path(line.source).stem if line.source else ""
+    else:
+        lid = str(line)
+        stem = ""
+    if lid in targets:
+        return True
+    if ":" in lid and lid.split(":", 1)[1] in targets:
+        return True
+    if stem and f"{stem}:{lid}" in targets:
+        return True
+    return False
 
 
 def _to_stroke_list(raw_strokes: Sequence) -> list[Stroke]:
@@ -225,35 +267,67 @@ def load_lines_from_file(
     min_width: float = DEFAULT_MIN_WIDTH,
     jump_pt: float = DEFAULT_LINE_JUMP_PT,
     writer_id: str = "",
+    _allow_suffix_match: bool = True,
 ) -> list[TextLine]:
     """Load handwritten lines from a PDF, JSON, JSONL file, or directory.
 
-    If ``path`` is a directory, loads all supported files inside it (sorted),
-    so multi-document corpora work transparently without assuming a single file.
+    If ``path`` is a directory, loads all supported stroke files inside it
+    (sorted), skipping any transcription-only JSON files in the folder so
+    multi-document corpora work transparently without crashing.
     """
     p = Path(path)
     if not p.exists():
         raise FileNotFoundError(f"input path does not exist: {p}")
 
-    tr_map: Mapping[str, str] = {}
+    tr_map: dict[str, str] = {}
     if isinstance(transcriptions, (str, Path)):
-        tr_map = load_transcriptions(transcriptions)
+        tr_map = dict(load_transcriptions(transcriptions))
     elif transcriptions is not None:
-        tr_map = transcriptions
+        tr_map = {str(k): str(v) for k, v in transcriptions.items()}
 
     if p.is_dir():
         supported = {".pdf", ".json", ".jsonl"}
-        files = sorted(f for f in p.iterdir() if f.is_file() and f.suffix.lower() in supported)
+        candidates = sorted(f for f in p.iterdir() if f.is_file() and f.suffix.lower() in supported)
+        doc_files: list[Path] = []
+        dir_tr_files: list[Path] = []
+        for f in candidates:
+            if f.suffix.lower() == ".json":
+                try:
+                    parsed = json.loads(f.read_text(encoding="utf-8"))
+                except Exception:
+                    doc_files.append(f)
+                    continue
+                if _is_transcription_json_data(parsed):
+                    dir_tr_files.append(f)
+                    continue
+            doc_files.append(f)
+
+        if not tr_map and dir_tr_files:
+            if len(doc_files) == len(dir_tr_files):
+                for df, tf in zip(doc_files, dir_tr_files):
+                    stem = df.stem
+                    for k, v in load_transcriptions(tf).items():
+                        tr_map[k if ":" in k else f"{stem}:{k}"] = v
+            elif len(dir_tr_files) == 1 and len(doc_files) == 1:
+                tr_map.update(load_transcriptions(dir_tr_files[0]))
+            else:
+                for tf in dir_tr_files:
+                    for k, v in load_transcriptions(tf).items():
+                        if ":" in k:
+                            tr_map[k] = v
+
+        allow_suffix = _allow_suffix_match and (len(doc_files) == 1)
         all_lines: list[TextLine] = []
-        for f in files:
+        for f in doc_files:
             all_lines.extend(
                 load_lines_from_file(
                     f,
-                    transcriptions=tr_map,
+                    transcriptions=tr_map or None,
                     pages=pages,
                     min_width=min_width,
                     jump_pt=jump_pt,
                     writer_id=writer_id,
+                    _allow_suffix_match=allow_suffix,
                 )
             )
         return all_lines
@@ -331,17 +405,22 @@ def load_lines_from_file(
                         strokes = _to_stroke_list(item)
                         if strokes:
                             lines.append(TextLine(strokes=strokes, id=f"{p.stem}-{idx:04d}", source=p.name, writer_id=writer_id))
+        elif _is_transcription_json_data(data):
+            return []
         else:
             raise ValueError(f"unrecognized JSON structure in {p}")
     else:
         raise ValueError(f"unsupported file extension {suffix!r} (expected .pdf, .json, or .jsonl)")
 
     if tr_map:
+        stem_prefix = f"{p.stem}:"
         for line in lines:
             if not line.text:
                 if line.id in tr_map:
                     line.text = tr_map[line.id]
-                elif ":" in line.id and line.id.split(":", 1)[1] in tr_map:
+                elif f"{stem_prefix}{line.id}" in tr_map:
+                    line.text = tr_map[f"{stem_prefix}{line.id}"]
+                elif _allow_suffix_match and ":" in line.id and line.id.split(":", 1)[1] in tr_map:
                     line.text = tr_map[line.id.split(":", 1)[1]]
 
     return lines
@@ -378,19 +457,53 @@ def load_dataset(
     writer_id: str = "",
 ) -> list[TextLine]:
     """Load lines across one or multiple documents / files / directories."""
-    paths = [inputs] if isinstance(inputs, (str, Path)) else list(inputs)
-    merged_tr: dict[str, str] = {}
+    paths = [Path(inputs)] if isinstance(inputs, (str, Path)) else [Path(p) for p in inputs]
+
+    tr_maps: list[dict[str, str]] = []
     if isinstance(transcriptions, Mapping):
-        merged_tr.update({str(k): str(v) for k, v in transcriptions.items()})
+        tr_maps.append({str(k): str(v) for k, v in transcriptions.items()})
     elif isinstance(transcriptions, (str, Path)):
-        merged_tr.update(load_transcriptions(transcriptions))
+        tr_maps.append(load_transcriptions(transcriptions))
     elif transcriptions is not None:
         for tr_path in transcriptions:
-            merged_tr.update(load_transcriptions(tr_path))
+            tr_maps.append(load_transcriptions(tr_path))
 
     lines: list[TextLine] = []
-    for p in paths:
-        lines.extend(load_lines_from_file(p, transcriptions=merged_tr or None, writer_id=writer_id))
+    # When multiple input files are paired 1-to-1 with multiple transcription files,
+    # match each input against its corresponding transcription map (plus any globally
+    # prefixed keys like "doc2:p01-001") so unprefixed keys like "p01-001" never bleed
+    # across documents.
+    if len(paths) > 1 and len(paths) == len(tr_maps) and all(not p.is_dir() for p in paths):
+        global_prefixed: dict[str, str] = {}
+        for tm in tr_maps:
+            for k, v in tm.items():
+                if ":" in k:
+                    global_prefixed[k] = v
+        for p, tm in zip(paths, tr_maps):
+            local_tr = dict(global_prefixed)
+            local_tr.update(tm)
+            lines.extend(
+                load_lines_from_file(
+                    p,
+                    transcriptions=local_tr or None,
+                    writer_id=writer_id,
+                    _allow_suffix_match=True,
+                )
+            )
+    else:
+        merged_tr: dict[str, str] = {}
+        for tm in tr_maps:
+            merged_tr.update(tm)
+        allow_suffix = len(paths) == 1 and not paths[0].is_dir()
+        for p in paths:
+            lines.extend(
+                load_lines_from_file(
+                    p,
+                    transcriptions=merged_tr or None,
+                    writer_id=writer_id,
+                    _allow_suffix_match=allow_suffix,
+                )
+            )
 
     if require_text:
         lines = [ln for ln in lines if ln.text.strip()]
@@ -424,7 +537,7 @@ def select_reference_lines(
     line width/height aspect ratio and stroke count so untitled PDFs work too).
     """
     excluded = set(exclude_ids)
-    eligible = [ln for ln in lines if ln.id not in excluded and ln.strokes]
+    eligible = [ln for ln in lines if not line_id_matches(ln, excluded) and ln.strokes]
     if not eligible:
         return []
 

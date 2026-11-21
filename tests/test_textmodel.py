@@ -319,7 +319,7 @@ def test_finetune_script_parser_multidoc(tmp_path):
 
     args = mod.build_parser().parse_args(
         [
-            "--name", "matej",
+            "--name", "writer-a",
             "--lines", str(tmp_path / "doc1.pdf"), str(tmp_path / "doc2.json"),
             "--transcriptions", str(tmp_path / "t1.json"), str(tmp_path / "t2.jsonl"),
             "--replay-lines", str(tmp_path / "replay.jsonl"),
@@ -330,11 +330,300 @@ def test_finetune_script_parser_multidoc(tmp_path):
             "--device", "cpu",
         ]
     )
-    assert args.name == "matej"
+    assert args.name == "writer-a"
     assert len(args.lines) == 2
     assert len(args.transcriptions) == 2
     assert args.replay_ratio == pytest.approx(0.5)
     assert args.train_mode == "adapter"
     assert args.resume is True
+
+
+def test_multidoc_pdf_transcriptions_do_not_bleed_by_suffix(tmp_path):
+    pen = (
+        b"1.27 w "
+        b"10 80 m 40 70 l 70 85 l 120 72 l S "
+        b"130 80 m 170 70 l 210 85 l S"
+    )
+    doc1 = tmp_path / "doc1.pdf"
+    doc2 = tmp_path / "doc2.pdf"
+    doc1.write_bytes(make_pdf([{"contents": [(pen, False)]}]))
+    doc2.write_bytes(make_pdf([{"contents": [(pen, False)]}]))
+
+    tr1 = tmp_path / "tr1.json"
+    tr2 = tmp_path / "tr2.json"
+    tr1.write_text(json.dumps({"lines": {"p01-001": "Prvi dokument ima svoj tekst"}}), encoding="utf-8")
+    tr2.write_text(json.dumps({"lines": {"p01-001": "Drugi dokument ima sasvim drugi tekst"}}), encoding="utf-8")
+
+    # 1. Paired transcription files: each PDF gets its own p01-001 transcription.
+    lines = load_dataset([doc1, doc2], transcriptions=[tr1, tr2])
+    by_id = {ln.id: ln.text for ln in lines}
+    assert by_id["doc1:p01-001"] == "Prvi dokument ima svoj tekst"
+    assert by_id["doc2:p01-001"] == "Drugi dokument ima sasvim drugi tekst"
+
+    # 2. Single unprefixed transcription file with multiple PDFs must not assign
+    #    the same unprefixed p01-001 text to all documents by suffix.
+    lines_single_tr = load_dataset([doc1, doc2], transcriptions=tr1)
+    texts = [ln.text for ln in lines_single_tr]
+    assert not (texts[0] == "Prvi dokument ima svoj tekst" and texts[1] == "Prvi dokument ima svoj tekst")
+
+
+def test_holdout_ids_matches_pdf_prefixed_line_ids(tmp_path, monkeypatch):
+    import importlib.util
+    from pathlib import Path
+
+    pen = (
+        b"1.27 w "
+        b"10 80 m 40 70 l 70 85 l 120 72 l S "
+        b"10 30 m 50 20 l 90 35 l 140 22 l S"
+    )
+    pdf = tmp_path / "predavanja.pdf"
+    pdf.write_bytes(make_pdf([{"contents": [(pen, False)]}]))
+    tr = tmp_path / "tr.json"
+    tr.write_text(
+        json.dumps(
+            {
+                "lines": {
+                    "p01-001": "Prvi redak za trening modela rukopisa",
+                    "p01-002": "Drugi redak koji mora biti u holdout skupu",
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    script_path = Path(__file__).resolve().parents[1] / "scripts" / "finetune_text.py"
+    spec = importlib.util.spec_from_file_location("finetune_text", script_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    captured: list[TextLine] = []
+
+    def fake_finetune(target_lines, cfg, **kwargs):
+        captured.extend(target_lines)
+        return {"ok": True}
+
+    monkeypatch.setattr(mod, "finetune_scrawler", fake_finetune)
+    rc = mod.main(
+        [
+            "--name", "test-writer",
+            "--lines", str(pdf),
+            "--transcriptions", str(tr),
+            "--holdout-ids", "p01-002",
+            "--steps", "1",
+        ]
+    )
+    assert rc == 0
+    assert [ln.id for ln in captured] == ["predavanja:p01-001"]
+
+
+def test_load_lines_from_directory_with_transcription_json(tmp_path):
+    corpus = tmp_path / "syn_dir"
+    corpus.mkdir()
+    (corpus / "l.json").write_text(
+        json.dumps([{"id": "p01-001", "page": 1, "strokes": [s.tolist() for s in _sample_strokes()]}]),
+        encoding="utf-8",
+    )
+    (corpus / "tr.json").write_text(
+        json.dumps({"lines": {"p01-001": "Transkripcija u istoj mapi kao i retci"}}),
+        encoding="utf-8",
+    )
+    lines = load_lines_from_file(corpus)
+    assert len(lines) == 1
+    assert lines[0].id == "p01-001"
+
+
+def _write_fake_scrawler_pkg(root):
+    pkg = root / "scrawler"
+    pkg.mkdir(parents=True, exist_ok=True)
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "style_encoder.py").write_text(
+        "import torch\n"
+        "def style_vector(style_net, deltas):\n"
+        "    return torch.zeros(1, 16, dtype=torch.float32)\n",
+        encoding="utf-8",
+    )
+    (pkg / "text_model.py").write_text(
+        "import torch\n"
+        "import torch.nn as nn\n"
+        "ALPHA_BAR = torch.linspace(0.99, 0.01, 100, dtype=torch.float32)\n"
+        "def _plan(char_ids, durations):\n"
+        "    ch, pr, nx, ph, prog, dur = [], [], [], [], [], []\n"
+        "    for i, (c, d) in enumerate(zip(char_ids, durations)):\n"
+        "        p_c = char_ids[i - 1] if i > 0 else 0\n"
+        "        n_c = char_ids[i + 1] if i + 1 < len(char_ids) else 0\n"
+        "        for k in range(d):\n"
+        "            ch.append(c); pr.append(p_c); nx.append(n_c); ph.append(0)\n"
+        "            prog.append(k / max(1, d)); dur.append(float(d))\n"
+        "    return ch, pr, nx, ph, prog, dur\n"
+        "class Planner(nn.Module):\n"
+        "    def __init__(self, vocab_size=64):\n"
+        "        super().__init__()\n"
+        "        self.emb = nn.Embedding(vocab_size, 8)\n"
+        "        self.head = nn.Linear(8, 1)\n"
+        "    def forward(self, tok, tmask, sv):\n"
+        "        return self.head(self.emb(tok)).squeeze(-1)\n",
+        encoding="utf-8",
+    )
+    (pkg / "site_model.py").write_text(
+        "import numpy as np\n"
+        "import torch\n"
+        "import torch.nn as nn\n"
+        "from .text_model import Planner\n"
+        "class _Enc(nn.Module):\n"
+        "    def __init__(self):\n"
+        "        super().__init__()\n"
+        "        self.lin = nn.Linear(3, 8)\n"
+        "    def forward(self, x):\n"
+        "        return self.lin(x), None\n"
+        "class SiteDenoiser(nn.Module):\n"
+        "    def __init__(self, vocab_size=64):\n"
+        "        super().__init__()\n"
+        "        self.ec = nn.Embedding(vocab_size + 1, 8)\n"
+        "        self.ep = nn.Embedding(vocab_size + 1, 8)\n"
+        "        self.en = nn.Embedding(vocab_size + 1, 8)\n"
+        "        self.semb_proj = nn.Linear(16, 8)\n"
+        "        self.src_emb = nn.Parameter(torch.zeros(2, 8))\n"
+        "        self.enc = _Enc()\n"
+        "        self.head = nn.Linear(8, 3)\n"
+        "    def forward(self, z, t_idx, cond, style_vec, self_cond, keys):\n"
+        "        h = self.ec(cond['char']) + style_vec[:, None, :]\n"
+        "        out = self.head(h)\n"
+        "        return out[..., :2], out[..., 2]\n"
+        "class _Rec(nn.Module):\n"
+        "    def __init__(self, vocab_size=64):\n"
+        "        super().__init__()\n"
+        "        self.lin = nn.Linear(4, vocab_size)\n"
+        "    def forward(self, x):\n"
+        "        return self.lin(x)\n"
+        "class SiteModel:\n"
+        "    def __init__(self, kind='bilingual'):\n"
+        "        chars = [''] + list(' abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ.,-')\n"
+        "        self.itos = chars\n"
+        "        self.stoi = {c: i for i, c in enumerate(chars)}\n"
+        "        self.null_token = len(chars)\n"
+        "        self.net = SiteDenoiser(len(chars))\n"
+        "        self.planner = Planner(len(chars))\n"
+        "        self.style_net = nn.Linear(3, 16)\n"
+        "        self.recognisers = {'any': _Rec(len(chars))}\n"
+        "    def clean(self, text):\n"
+        "        return ''.join(c for c in text if c in self.stoi)\n"
+        "    def read(self, deltas):\n"
+        "        return 'test'\n"
+        "    def reference(self, deltas, text):\n"
+        "        return {'deltas': deltas, 'text': text}\n"
+        "    def write(self, text, ref, attempts=1, seed=0):\n"
+        "        return {'lines': [ref['deltas']], 'cer': [0.0], 'cos': [0.9], 'pick': 0, 'text': text, 'durations': [5]*max(1, len(text))}\n",
+        encoding="utf-8",
+    )
+    return root
+
+
+def test_finetune_resume_planner_rng_missing_state_and_loss_log(data_tmp, tmp_path):
+    import torch
+    from deepcursive.textmodel.training import FinetuneConfig, finetune_scrawler
+
+    s_dir = _write_fake_scrawler_pkg(tmp_path / "fake_scrawler")
+    lines = [
+        TextLine(strokes=_sample_strokes(), text="Primjer kratkog teksta s č i ć", id="l1", writer_id="w1"),
+        TextLine(strokes=_sample_strokes(offset_y=30.0), text="Drugi redak za provjeru treninga", id="l2", writer_id="w1"),
+    ]
+    out_dir = tmp_path / "style_out"
+    cfg = FinetuneConfig(
+        style_name="w1",
+        steps=2,
+        batch_size=1,
+        grad_accum=1,
+        planner_steps=2,
+        sample_every=0,
+        save_every=1,
+        seed=42,
+        device="cpu",
+    )
+
+    # 1. Resuming when train_state.pt does not exist must fail loudly, not start from 0.
+    with pytest.raises(FileNotFoundError, match="train_state.pt"):
+        finetune_scrawler(lines, cfg, scrawler_dir=s_dir, resume=True, output_dir=out_dir)
+
+    # 2. Initial training run (steps=2, planner_steps=2).
+    finetune_scrawler(lines, cfg, scrawler_dir=s_dir, resume=False, output_dir=out_dir)
+    saved1 = torch.load(str(out_dir / "train_state.pt"), map_location="cpu", weights_only=False)
+    assert "planner" in saved1
+    assert "torch_rng_state" in saved1
+
+    loss_rows_1 = [json.loads(r) for r in (out_dir / "loss.jsonl").read_text(encoding="utf-8").splitlines() if r.strip()]
+    assert [r["step"] for r in loss_rows_1] == [1, 2]
+
+    # 3. Re-running fresh (resume=False) must truncate loss.jsonl, not duplicate steps 1..2.
+    finetune_scrawler(lines, cfg, scrawler_dir=s_dir, resume=False, output_dir=out_dir)
+    loss_rows_2 = [json.loads(r) for r in (out_dir / "loss.jsonl").read_text(encoding="utf-8").splitlines() if r.strip()]
+    assert [r["step"] for r in loss_rows_2] == [1, 2]
+
+    # 4. Resume to steps=3 with planner_steps=2 must preserve the trained planner weights
+    #    from step 2 (not reset planner to stock weights) and append only step 3 to loss.jsonl.
+    saved2 = torch.load(str(out_dir / "train_state.pt"), map_location="cpu", weights_only=False)
+    planner_head_before = saved2["planner"]["head.weight"].clone()
+    cfg_resume = FinetuneConfig(
+        style_name="w1",
+        steps=3,
+        batch_size=1,
+        grad_accum=1,
+        planner_steps=2,
+        sample_every=0,
+        save_every=1,
+        seed=42,
+        device="cpu",
+    )
+    finetune_scrawler(lines, cfg_resume, scrawler_dir=s_dir, resume=True, output_dir=out_dir)
+    saved3 = torch.load(str(out_dir / "train_state.pt"), map_location="cpu", weights_only=False)
+    assert torch.allclose(saved3["planner"]["head.weight"], planner_head_before)
+    loss_rows_3 = [json.loads(r) for r in (out_dir / "loss.jsonl").read_text(encoding="utf-8").splitlines() if r.strip()]
+    assert [r["step"] for r in loss_rows_3] == [1, 2, 3]
+
+
+def test_diacritic_mining_with_durations_and_t_bar_rejection_and_overlay_nonuniform():
+    # 1. Synthetic line for "tč": 't' has a flat horizontal crossbar near the linear midpoint,
+    #    while 'č' sits further right with a real V-shaped caron.
+    s_t_stem = np.array([[0.0, 2.0], [0.0, 22.0]], dtype=np.float32)
+    t_bar = np.array([[6.0, 5.0], [14.0, 5.1]], dtype=np.float32)  # flat horizontal t-bar (h=0.1, w=8.0)
+    s_c_body = np.array([[18.0, 10.0], [22.0, 22.0], [26.0, 10.0]], dtype=np.float32)
+    caron = np.array([[20.0, 2.0], [22.0, 5.5], [24.0, 2.0]], dtype=np.float32)  # true V-shaped caron (h=3.5, w=4.0)
+    ln = TextLine(strokes=[s_t_stem, t_bar, s_c_body, caron], text="tč", id="syn-tc")
+
+    # Even without durations, flat t_bar must be rejected when mining 'caron'.
+    marks = extract_diacritic_marks([ln])
+    assert len(marks["caron"]) == 1
+    mined_caron = marks["caron"][0]
+    w_m = float(mined_caron[:, 0].max() - mined_caron[:, 0].min())
+    h_m = float(mined_caron[:, 1].max() - mined_caron[:, 1].min())
+    assert h_m > 0.05 and w_m < 3.0 * h_m
+
+    # With explicit per-character durations matching the resampled deltas, extract_diacritic_marks
+    # uses the exact character slice from durations.
+    reord = reorder_delayed_diacritics(ln.strokes)
+    deltas = strokes_to_deltas(reord, step=0.05, height_norm=True)
+    d0 = len(deltas) // 3
+    d1 = len(deltas) - d0
+    marks_aligned = extract_diacritic_marks([ln], durations_by_id={"syn-tc": [d0, d1]})
+    assert len(marks_aligned["caron"]) == 1
+
+    # 2. apply_diacritic_overlay with non-uniform durations places the caron over the exact
+    #    character slice [p0:p1] dictated by durations, not at a linear fraction of the line.
+    #    Build a 2-char line "mc" where 'm' spans x in [0, 3.0] (30 points) and 'c' spans x in [3.2, 3.6] (6 points).
+    s_m = np.stack([np.linspace(0.0, 3.0, 30, dtype=np.float32), 0.5 + 0.4 * np.sin(np.linspace(0, 6, 30, dtype=np.float32))], axis=1)
+    s_c = np.stack([np.linspace(3.2, 3.6, 6, dtype=np.float32), 0.5 + 0.2 * np.cos(np.linspace(0, 3, 6, dtype=np.float32))], axis=1)
+    pts_all = np.concatenate([s_m, s_c], axis=0)
+    d_arr = np.zeros((36, 3), dtype=np.float32)
+    d_arr[1:, :2] = np.diff(pts_all, axis=0)
+    d_arr[29, 2] = 1.0
+    d_arr[35, 2] = 1.0
+    _, specs = fold_croatian("mč")
+    overlaid = apply_diacritic_overlay([s_m, s_c], d_arr, durations=[30, 6], specs=specs)
+    assert len(overlaid) == 3
+    placed_caron = overlaid[-1]
+    caron_cx = float(0.5 * (placed_caron[:, 0].min() + placed_caron[:, 0].max()))
+    assert 3.15 <= caron_cx <= 3.65
+
+
 
 

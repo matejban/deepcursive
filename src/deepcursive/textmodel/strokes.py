@@ -14,7 +14,7 @@ Conventions:
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -224,6 +224,7 @@ def extract_diacritic_marks(
     lines: Sequence[TextLine],
     *,
     max_per_kind: int = 24,
+    durations_by_id: Mapping[str, Sequence[int]] | None = None,
 ) -> dict[str, list[Stroke]]:
     """Mine writer-specific Croatian diacritic strokes (``caron``, ``acute``, ``bar``)
     from transcribed lines.
@@ -231,6 +232,16 @@ def extract_diacritic_marks(
     Each returned stroke is normalized so its centroid is at ``(0, 0)`` and
     its scale is relative to line height ``1.0`` (so it can be directly placed
     onto Scrawler's unit-height output lines).
+
+    Character localization:
+    - When per-character ``durations`` (e.g. from CTC forced alignment during
+      fine-tuning, passed via ``durations_by_id`` or ``line.extra["durations"]``)
+      are available, the target character's exact point slice ``[p0:p1]`` on the
+      resampled line gives its horizontal position ``est_x``.
+    - Limitation in zero-dependency mode (no CTC model loaded): when ``durations``
+      are absent, character horizontal position is estimated linearly from
+      ``(char_idx + 0.5) / len(text)`` across the line span, and candidate marks
+      for ``caron``/``acute`` reject flat horizontal strokes (such as *t*-bars).
     """
     found: dict[str, list[Stroke]] = {"caron": [], "acute": [], "bar": []}
     char_to_kind = {
@@ -258,6 +269,26 @@ def extract_diacritic_marks(
         n_chars = max(len(line.text), 1)
         y_med = float(np.median(all_pts[:, 1]))
 
+        # Optional per-character aligned point slices when CTC durations are provided.
+        durs: Sequence[int] | None = None
+        if durations_by_id is not None and line.id in durations_by_id:
+            durs = durations_by_id[line.id]
+        elif isinstance(line.extra.get("durations"), Sequence):
+            durs = line.extra["durations"]  # type: ignore[assignment]
+
+        aligned_pts: np.ndarray | None = None
+        aligned_starts: np.ndarray | None = None
+        if durs is not None and len(durs) == len(line.text):
+            try:
+                reord = reorder_delayed_diacritics(line.strokes)
+                reord_norm = normalize_line_strokes(reord)
+                deltas = strokes_to_deltas(reord_norm, step=DEFAULT_STEP, height_norm=False)
+                if len(deltas) == sum(int(d) for d in durs):
+                    aligned_pts = np.cumsum(deltas[:, :2], axis=0) + reord_norm[0][0, :2]
+                    aligned_starts = np.cumsum([0] + [max(1, int(d)) for d in durs])
+            except ValueError:
+                aligned_pts = None
+
         # Candidate small strokes in normalized line coordinates (line height = 1.0).
         small_candidates: list[tuple[np.ndarray, float, float, float, float]] = []
         for s in norm:
@@ -272,7 +303,13 @@ def extract_diacritic_marks(
         for char_idx, kind in targets:
             if len(found[kind]) >= max_per_kind:
                 continue
-            est_x = x_min + ((char_idx + 0.5) / n_chars) * x_span
+            if aligned_pts is not None and aligned_starts is not None:
+                p0 = int(aligned_starts[char_idx])
+                p1 = min(int(aligned_starts[char_idx + 1]), len(aligned_pts))
+                seg = aligned_pts[p0:p1] if p1 > p0 else aligned_pts
+                est_x = float(np.median(seg[:, 0]))
+            else:
+                est_x = x_min + ((char_idx + 0.5) / n_chars) * x_span
             best: np.ndarray | None = None
             best_dist = 0.14 * x_span  # search window around estimated char x
             for s, cx, cy, w, h in small_candidates:
@@ -280,10 +317,9 @@ def extract_diacritic_marks(
                 if dist >= best_dist:
                     continue
                 if kind in ("caron", "acute"):
-                    # Should sit in the upper half of the line (above body median).
-                    if cy > y_med:
-                        continue
-                    if kind == "acute" and h < 0.04:
+                    # Should sit in the upper half of the line (above body median)
+                    # and have real vertical extent (reject flat horizontal t-crossbars).
+                    if cy > y_med or h < 0.04 or w > 3.2 * max(h, 1e-3):
                         continue
                 elif kind == "bar":
                     # Horizontal-ish stroke across stem of d/D (upper-middle region).

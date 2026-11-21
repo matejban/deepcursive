@@ -664,7 +664,8 @@ def finetune_scrawler(
     if not refs:
         refs = [target_lines[0]]
     primary_ref = refs[0]
-    mined_marks = extract_diacritic_marks(target_lines)
+    aligned_durs = {s.id: s.durations for s in target_samples if len(s.durations) == len(s.text)}
+    mined_marks = extract_diacritic_marks(target_lines, durations_by_id=aligned_durs)
     non_empty_marks = {k: v for k, v in mined_marks.items() if v}
 
     param_groups = _configure_trainable_params(
@@ -690,7 +691,10 @@ def finetune_scrawler(
     ema_state = {k: v.detach().cpu().clone() for k, v in site_model.net.state_dict().items()}
 
     start_step = 0
-    if resume and train_state_path.is_file():
+    planner_steps_done = 0
+    if resume:
+        if not train_state_path.is_file():
+            raise FileNotFoundError(f"cannot resume: training state not found at {train_state_path}")
         saved = torch.load(str(train_state_path), map_location=device, weights_only=False)
         if list(saved.get("itos", [])) != list(site_model.itos):
             raise ValueError("cannot resume: vocabulary mismatch between checkpoint and current config")
@@ -699,8 +703,34 @@ def finetune_scrawler(
         optimizer.load_state_dict(saved["optimizer"])
         scheduler.load_state_dict(saved["scheduler"])
         start_step = int(saved["step"])
+        planner_steps_done = int(saved.get("planner_steps_done", 0))
+        if "planner" in saved and saved["planner"] is not None:
+            site_model.planner.load_state_dict({k: v.to(device).float() for k, v in saved["planner"].items()})
         if "rng_state" in saved:
             rng.setstate(saved["rng_state"])
+        if "torch_rng_state" in saved and saved["torch_rng_state"] is not None:
+            t_rng = saved["torch_rng_state"]
+            if isinstance(t_rng, torch.Tensor):
+                torch.set_rng_state(t_rng.cpu().to(torch.uint8))
+        if "np_rng_state" in saved and saved["np_rng_state"] is not None:
+            np.random.set_state(saved["np_rng_state"])
+        # Trim any uncheckpointed steps (> start_step) from loss.jsonl to avoid duplicate step entries.
+        if loss_log_path.is_file():
+            kept_rows: list[str] = []
+            for raw_line in loss_log_path.read_text(encoding="utf-8").splitlines():
+                raw_line = raw_line.strip()
+                if not raw_line:
+                    continue
+                try:
+                    row_obj = json.loads(raw_line)
+                    if int(row_obj.get("step", 0)) <= start_step:
+                        kept_rows.append(raw_line)
+                except Exception:
+                    continue
+            loss_log_path.write_text(("\n".join(kept_rows) + "\n") if kept_rows else "", encoding="utf-8")
+    else:
+        # Fresh run: start a clean loss.jsonl so previous runs do not cause duplicate steps.
+        loss_log_path.write_text("", encoding="utf-8")
 
     def _save_checkpoints(step: int) -> None:
         # 1. Inference-ready checkpoint (fp32/fp16 compatible with ScrawlerBackend.load_finetuned).
@@ -717,15 +747,20 @@ def finetune_scrawler(
         torch.save(infer_payload, str(tmp_ckpt))
         tmp_ckpt.replace(ckpt_out_path)
 
-        # 2. Full resumable training state.
+        # 2. Full resumable training state (including planner weights and torch/numpy/python RNG state).
         state_payload = {
             "step": step,
             "model": {k: v.detach().cpu() for k, v in site_model.net.state_dict().items()},
             "ema": ema_state,
+            "planner": {k: v.detach().cpu() for k, v in site_model.planner.state_dict().items()},
+            "planner_vocab_size": site_model.planner.emb.num_embeddings,
+            "planner_steps_done": planner_steps_done,
             "optimizer": optimizer.state_dict(),
             "scheduler": scheduler.state_dict(),
             "itos": list(site_model.itos),
             "rng_state": rng.getstate(),
+            "torch_rng_state": torch.get_rng_state(),
+            "np_rng_state": np.random.get_state(),
             "config": {k: (list(v) if isinstance(v, tuple) else v) for k, v in config.__dict__.items()},
         }
         tmp_state = train_state_path.with_suffix(".pt.tmp")
@@ -868,10 +903,11 @@ def finetune_scrawler(
 
     # Optional short planner fine-tuning on aligned durations.
     planner_losses: list[float] = []
-    if config.planner_steps > 0:
+    remaining_planner_steps = max(0, config.planner_steps - planner_steps_done)
+    if remaining_planner_steps > 0:
         site_model.planner.train()
         p_opt = torch.optim.AdamW(site_model.planner.parameters(), lr=config.planner_lr, weight_decay=1e-2)
-        for _ps in range(config.planner_steps):
+        for _ps in range(remaining_planner_steps):
             p_opt.zero_grad(set_to_none=True)
             s = rng.choice(target_samples)
             ids = [1] + s.char_ids + [2]
@@ -884,8 +920,9 @@ def finetune_scrawler(
             ploss.backward()
             p_opt.step()
             planner_losses.append(float(ploss.item()))
+            planner_steps_done += 1
         site_model.planner.eval()
-        _save_checkpoints(config.steps)
+        _save_checkpoints(max(start_step, config.steps))
 
     return {
         "style_name": config.style_name,

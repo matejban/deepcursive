@@ -44,6 +44,14 @@ Croatian tokens):
    `durations` array to find the point slice `[p0:p1]` of each folded letter.
 3. Places a writer-mined (or fallback parametric) caron, acute, or `đ`-crossbar
    stroke directly over/across that letter.
+   - *Diacritic mining note (`extract_diacritic_marks`):* when CTC forced-alignment
+     `durations` are available (e.g. during `finetune_scrawler` or via
+     `durations_by_id`), each target character's exact aligned point slice is used
+     to locate its diacritic mark. In zero-dependency mode (when no CTC model is
+     loaded), character horizontal position is estimated linearly along the line
+     (`(char_idx + 0.5) / len(text)`) with aspect-ratio filtering that rejects
+     flat horizontal strokes such as *t*-crossbars when searching for carons or
+     acutes.
 
 ### Path B — General native diacritics (all writers, without forgetting)
 Built into `deepcursive.textmodel.training` and `scripts/finetune_text.py`:
@@ -69,10 +77,10 @@ Personal fine-tuning (single writer, one or more documents):
 
 ```bash
 PYTHONPATH=src data/ext/venv-text/bin/python scripts/finetune_text.py \
-  --name matej \
-  --lines data/tinf/retci.json \
-  --transcriptions data/tinf/transkripcija.json \
-  --holdout-ids p26-024 p34-014 \
+  --name my-hand \
+  --lines path/to/notes.pdf \
+  --transcriptions path/to/transcriptions.json \
+  --holdout-ids p01-005 p02-010 \
   --steps 2000 --batch-size 4 --grad-accum 4 \
   --lr 1e-4 --new-token-lr-mult 3.0 --warmup-steps 50 \
   --planner-steps 300 --sample-every 250 --save-every 250 \
@@ -84,8 +92,8 @@ General Croatian diacritic fine-tuning with BRUSH replay (for alpha1 unseen writ
 ```bash
 PYTHONPATH=src data/ext/venv-text/bin/python scripts/finetune_text.py \
   --name hr-base \
-  --lines data/tinf/retci.json \
-  --transcriptions data/tinf/transkripcija.json \
+  --lines path/to/notes.pdf \
+  --transcriptions path/to/transcriptions.json \
   --brush-dir data/ext/brush/writers \
   --replay-ratio 0.5 \
   --steps 3000 --batch-size 4 --grad-accum 4 \
