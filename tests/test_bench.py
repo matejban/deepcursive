@@ -15,6 +15,7 @@ from deepcursive.bench import (
     REASON_OUT_OF_VOCAB,
     REASON_UNSUPPORTED,
     TextJudge,
+    bench_canonicalize,
     classify_failure_reason,
     format_bench_report_markdown,
     formula_frequency_weight,
@@ -523,11 +524,11 @@ def test_failure_reason_exclusivity_at_item_level(tmp_path: Path, synthetic_bank
     (bdir / "symbols.tsv").write_text(
         "id\tlatex\tcategory\tcarrier\tin_model_vocab\tin_model_vocab_after_rewrite\t"
         "carrier_in_model_vocab\tin_renderer\trenderer_how\tcarrier_in_renderer\t"
-        "carrier_renderer_how\tin_tinf_bank\n"
-        "s1\t0\tdigit\tx = 0 + y\tyes\tyes\tyes\tyes\tbank\tyes\tbank\tno\n"
-        "s2\t1\tdigit\tx = 1 + y\tyes\tyes\tyes\tyes\tbank\tyes\tbank\tno\n"
-        "s3\t2\tdigit\tx = 2 + y\tyes\tyes\tyes\tyes\tbank\tyes\tbank\tno\n"
-        "s4\t\\oslash\toperator\ta \\oslash b\tno\tno\tno\tno\toutline\tno\tbank+outline\tno\n",
+        "carrier_renderer_how\n"
+        "s1\t0\tdigit\tx = 0 + y\tyes\tyes\tyes\tyes\tbank\tyes\tbank\n"
+        "s2\t1\tdigit\tx = 1 + y\tyes\tyes\tyes\tyes\tbank\tyes\tbank\n"
+        "s3\t2\tdigit\tx = 2 + y\tyes\tyes\tyes\tyes\tbank\tyes\tbank\n"
+        "s4\t\\oslash\toperator\ta \\oslash b\tno\tno\tno\tno\toutline\tno\tbank+outline\n",
         encoding="utf-8",
     )
     (bdir / "formulas.tsv").write_text(
@@ -606,3 +607,90 @@ def test_failure_reason_exclusivity_at_item_level(tmp_path: Path, synthetic_bank
         _assert_summary_partition(part["strict_summary"])
         _assert_summary_partition(part["fallback_summary"])
         assert part["summary"]["out_of_vocab"] >= 1
+
+
+def test_benchmark_item_fixes_and_document3_breaks(tmp_path: Path, synthetic_bank):
+    syms = {s.id: s for s in load_symbols_tsv()}
+    # Carriers for a' and a'' must use the same base letter 'a' as the target
+    assert syms["sym-acc-013"].latex == "a'"
+    assert syms["sym-acc-013"].carrier.startswith("a'")
+    assert syms["sym-acc-014"].latex == "a''"
+    assert syms["sym-acc-014"].carrier.startswith("a''")
+
+    # Obsolete static personal-style column must be absent from symbols.tsv and SymbolBenchItem
+    sym_tsv_text = (REPO_ROOT / "bench" / "symbols.tsv").read_text(encoding="utf-8")
+    assert "in_tinf_bank" not in sym_tsv_text
+    assert not hasattr(syms["sym-dig-001"], "in_tinf_bank")
+
+    # All 3 benchmark documents (including document 3 with breakable long formula) pass --strict
+    rep_docs = run_benchmark(
+        system="print",
+        parts="documents",
+        out_dir=tmp_path / "bench_all_docs",
+        seeds=[0],
+        bank=synthetic_bank,
+        cache_dir=tmp_path / "cache",
+    )
+    assert rep_docs["parts"]["documents"]["summary"]["total"] == 3
+    assert rep_docs["parts"]["documents"]["summary"]["strict_passed"] == 3
+    doc3 = next(
+        d for d in rep_docs["parts"]["documents"]["items"] if d["id"] == "d3-titranje-i-signali"
+    )
+    assert doc3["strict_passed"] is True
+    assert doc3["strict_failures"] == []
+
+
+def test_benchmark_only_equivalent_spellings(tmp_path: Path, synthetic_bank):
+    from deepcursive.latexnorm import canonicalize
+
+    # Model canonicalization (latexnorm) must NOT be altered for these benchmark-only synonyms
+    assert canonicalize(r"a \iff b") != canonicalize(r"a \Leftrightarrow b")
+    assert canonicalize(r"a \perp b") != canonicalize(r"a \bot b")
+    assert canonicalize(r"a \longrightarrow b") != canonicalize(r"a \rightarrow b")
+    assert canonicalize("x = 3{,}14") != canonicalize("x = 3.14")
+
+    # Benchmark-only canonicalization treats them as equivalent
+    assert bench_canonicalize(r"a \iff b") == bench_canonicalize(r"a \Leftrightarrow b")
+    assert bench_canonicalize(r"a \perp b") == bench_canonicalize(r"a \bot b")
+    assert bench_canonicalize(r"a \longrightarrow b") == bench_canonicalize(r"a \rightarrow b")
+    assert bench_canonicalize("x = 3{,}14") == bench_canonicalize("x = 3.14")
+    assert bench_canonicalize(
+        r"H ( z ) = \frac{1 - z^{-1}}{1 - 0{,}5 z^{-1}}"
+    ) == bench_canonicalize(r"H(z)=\frac{1-z^{-1}}{1-0.5z^{-1}}")
+    # Non-decimal comma between letters stays a comma
+    assert bench_canonicalize("f ( x , y )") == "f(x,y)"
+
+    # Symbol carrier matching uses benchmark equivalences
+    assert symbol_matched_in_carrier(r"\iff", r"a \iff b", r"a \Leftrightarrow b")
+    assert symbol_matched_in_carrier(r"\perp", r"a \perp b", r"a \bot b")
+    assert symbol_matched_in_carrier(r"\bot", r"p = \bot", r"p = \perp")
+    assert symbol_matched_in_carrier(r"\longrightarrow", r"a \longrightarrow b", r"a \rightarrow b")
+
+    # Formula evaluation in run_benchmark accepts benchmark-equivalent judge predictions
+    bdir = tmp_path / "eq_bench"
+    bdir.mkdir()
+    (bdir / "formulas.tsv").write_text(
+        "id\tlevel\tconstructs\tlatex\ttokens_in_model_vocab\tin_model_vocab_after_rewrite\t"
+        "in_renderer\trenderer_how\tn_tokens\toov_tokens\n"
+        "eq1\t1\tdecimal_comma\tH ( z ) = \\frac{1 - z^{-1}}{1 - 0{,}5 z^{-1}}\tyes\tyes\tyes\tbank\t31\t\n"
+        "eq2\t1\tarrow\ta \\rightarrow b\tyes\tyes\tyes\tbank\t3\t\n",
+        encoding="utf-8",
+    )
+    judge = FakeJudge(
+        [
+            r"H(z)= \frac{1-z^{-1}}{1-0.5z^{-1}}",
+            r"a \longrightarrow b",
+        ],
+        name="fake",
+    )
+    rep = run_benchmark(
+        system="print",
+        parts="formulas",
+        out_dir=tmp_path / "out_eq",
+        seeds=[0],
+        judge=judge,
+        bench_dir=bdir,
+        bank=synthetic_bank,
+        cache_dir=tmp_path / "cache",
+    )
+    assert rep["parts"]["formulas"]["summary"]["passed"] == 2

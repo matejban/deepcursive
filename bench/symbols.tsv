@@ -1,371 +1,371 @@
 # DeepCursive coverage benchmark: single symbols. One symbol per row, each tested alone (latex) and in a minimal carrier formula (carrier).
 # in_model_vocab / carrier_in_model_vocab: every token (MathWriting tokenizer scheme) is in the formula model's 257-token vocabulary (data/prepared/v2/meta.json), computed, not guessed.
 # in_renderer: mathtext lays it out AND every glyph gets a handwritten symbol (generic bank label, look-alike or procedural shape); 'no' if layout fails or a glyph falls back to a font outline. renderer_how gives the detail. Computed against the generic bank of 2026-11-21.
-# in_tinf_bank: the symbol has its own label in the personal style pack 'tinf' (fallback otherwise). Synonym rows test alternative spellings of symbols listed elsewhere.
+# Synonym rows test alternative spellings of symbols listed elsewhere. Personal style membership is computed at run time.
 # items: 365; not in model vocab: 126 (104 after rewrite); carrier not in model vocab: 128; renderer no (alone): 54; renderer no (carrier): 54
-id	latex	category	carrier	in_model_vocab	in_model_vocab_after_rewrite	carrier_in_model_vocab	in_renderer	renderer_how	carrier_in_renderer	carrier_renderer_how	in_tinf_bank
-sym-dig-001	0	digit	x = 10 - y	yes	yes	yes	yes	bank	yes	bank	yes
-sym-dig-002	1	digit	x = 1 + y	yes	yes	yes	yes	bank	yes	bank	yes
-sym-dig-003	2	digit	x = 2 + y	yes	yes	yes	yes	bank	yes	bank	yes
-sym-dig-004	3	digit	x = 3 + y	yes	yes	yes	yes	bank	yes	bank	yes
-sym-dig-005	4	digit	x = 4 + y	yes	yes	yes	yes	bank	yes	bank	yes
-sym-dig-006	5	digit	x = 5 + y	yes	yes	yes	yes	bank	yes	bank	yes
-sym-dig-007	6	digit	x = 6 + y	yes	yes	yes	yes	bank	yes	bank	yes
-sym-dig-008	7	digit	x = 7 + y	yes	yes	yes	yes	bank	yes	bank	yes
-sym-dig-009	8	digit	x = 8 + y	yes	yes	yes	yes	bank	yes	bank	yes
-sym-dig-010	9	digit	x = 9 + y	yes	yes	yes	yes	bank	yes	bank	yes
-sym-lat-001	a	latin_lower	2 a + 1	yes	yes	yes	yes	bank	yes	bank	no
-sym-lat-002	b	latin_lower	2 b + 1	yes	yes	yes	yes	bank	yes	bank	no
-sym-lat-003	c	latin_lower	2 c + 1	yes	yes	yes	yes	bank	yes	bank	yes
-sym-lat-004	d	latin_lower	2 d + 1	yes	yes	yes	yes	bank	yes	bank	yes
-sym-lat-005	e	latin_lower	2 e + 1	yes	yes	yes	yes	bank	yes	bank	no
-sym-lat-006	f	latin_lower	2 f + 1	yes	yes	yes	yes	bank	yes	bank	no
-sym-lat-007	g	latin_lower	2 g + 1	yes	yes	yes	yes	bank	yes	bank	no
-sym-lat-008	h	latin_lower	2 h + 1	yes	yes	yes	yes	bank	yes	bank	no
-sym-lat-009	i	latin_lower	2 i + 1	yes	yes	yes	yes	bank	yes	bank	yes
-sym-lat-010	j	latin_lower	2 j + 1	yes	yes	yes	yes	bank	yes	bank	yes
-sym-lat-011	k	latin_lower	2 k + 1	yes	yes	yes	yes	bank	yes	bank	no
-sym-lat-012	l	latin_lower	2 l + 1	yes	yes	yes	yes	bank	yes	bank	no
-sym-lat-013	m	latin_lower	2 m + 1	yes	yes	yes	yes	bank	yes	bank	yes
-sym-lat-014	n	latin_lower	2 n + 1	yes	yes	yes	yes	bank	yes	bank	no
-sym-lat-015	o	latin_lower	2 o + 1	yes	yes	yes	yes	bank	yes	bank	no
-sym-lat-016	p	latin_lower	2 p + 1	yes	yes	yes	yes	bank	yes	bank	yes
-sym-lat-017	q	latin_lower	2 q + 1	yes	yes	yes	yes	bank	yes	bank	no
-sym-lat-018	r	latin_lower	2 r + 1	yes	yes	yes	yes	bank	yes	bank	no
-sym-lat-019	s	latin_lower	2 s + 1	yes	yes	yes	yes	bank	yes	bank	yes
-sym-lat-020	t	latin_lower	2 t + 1	yes	yes	yes	yes	bank	yes	bank	yes
-sym-lat-021	u	latin_lower	2 u + 1	yes	yes	yes	yes	bank	yes	bank	no
-sym-lat-022	v	latin_lower	2 v + 1	yes	yes	yes	yes	bank	yes	bank	no
-sym-lat-023	w	latin_lower	2 w + 1	yes	yes	yes	yes	bank	yes	bank	no
-sym-lat-024	x	latin_lower	2 x + 1	yes	yes	yes	yes	bank	yes	bank	yes
-sym-lat-025	y	latin_lower	2 y + 1	yes	yes	yes	yes	bank	yes	bank	yes
-sym-lat-026	z	latin_lower	2 z + 1	yes	yes	yes	yes	bank	yes	bank	yes
-sym-LAT-001	A	latin_upper	2 A + 1	yes	yes	yes	yes	bank	yes	bank	yes
-sym-LAT-002	B	latin_upper	2 B + 1	yes	yes	yes	yes	bank	yes	bank	yes
-sym-LAT-003	C	latin_upper	2 C + 1	yes	yes	yes	yes	bank	yes	bank	no
-sym-LAT-004	D	latin_upper	2 D + 1	yes	yes	yes	yes	bank	yes	bank	yes
-sym-LAT-005	E	latin_upper	2 E + 1	yes	yes	yes	yes	bank	yes	bank	yes
-sym-LAT-006	F	latin_upper	2 F + 1	yes	yes	yes	yes	bank	yes	bank	no
-sym-LAT-007	G	latin_upper	2 G + 1	yes	yes	yes	yes	bank	yes	bank	no
-sym-LAT-008	H	latin_upper	2 H + 1	yes	yes	yes	yes	bank	yes	bank	yes
-sym-LAT-009	I	latin_upper	2 I + 1	yes	yes	yes	yes	bank	yes	bank	yes
-sym-LAT-010	J	latin_upper	2 J + 1	yes	yes	yes	yes	bank	yes	bank	no
-sym-LAT-011	K	latin_upper	2 K + 1	yes	yes	yes	yes	bank	yes	bank	no
-sym-LAT-012	L	latin_upper	2 L + 1	yes	yes	yes	yes	bank	yes	bank	yes
-sym-LAT-013	M	latin_upper	2 M + 1	yes	yes	yes	yes	bank	yes	bank	yes
-sym-LAT-014	N	latin_upper	2 N + 1	yes	yes	yes	yes	bank	yes	bank	yes
-sym-LAT-015	O	latin_upper	2 O + 1	yes	yes	yes	yes	bank	yes	bank	no
-sym-LAT-016	P	latin_upper	2 P + 1	yes	yes	yes	yes	bank	yes	bank	yes
-sym-LAT-017	Q	latin_upper	2 Q + 1	yes	yes	yes	yes	bank	yes	bank	no
-sym-LAT-018	R	latin_upper	2 R + 1	yes	yes	yes	yes	bank	yes	bank	yes
-sym-LAT-019	S	latin_upper	2 S + 1	yes	yes	yes	yes	bank	yes	bank	yes
-sym-LAT-020	T	latin_upper	2 T + 1	yes	yes	yes	yes	bank	yes	bank	yes
-sym-LAT-021	U	latin_upper	2 U + 1	yes	yes	yes	yes	bank	yes	bank	no
-sym-LAT-022	V	latin_upper	2 V + 1	yes	yes	yes	yes	bank	yes	bank	no
-sym-LAT-023	W	latin_upper	2 W + 1	yes	yes	yes	yes	bank	yes	bank	no
-sym-LAT-024	X	latin_upper	2 X + 1	yes	yes	yes	yes	bank	yes	bank	yes
-sym-LAT-025	Y	latin_upper	2 Y + 1	yes	yes	yes	yes	bank	yes	bank	yes
-sym-LAT-026	Z	latin_upper	2 Z + 1	yes	yes	yes	yes	bank	yes	bank	yes
-sym-grk-001	\alpha	greek_lower	2 \alpha + 1	yes	yes	yes	yes	bank	yes	bank	no
-sym-grk-002	\beta	greek_lower	2 \beta + 1	yes	yes	yes	yes	bank	yes	bank	no
-sym-grk-003	\gamma	greek_lower	2 \gamma + 1	yes	yes	yes	yes	bank	yes	bank	no
-sym-grk-004	\delta	greek_lower	2 \delta + 1	yes	yes	yes	yes	bank	yes	bank	no
-sym-grk-005	\epsilon	greek_lower	2 \epsilon + 1	yes	yes	yes	yes	bank	yes	bank	no
-sym-grk-006	\varepsilon	greek_lower	2 \varepsilon + 1	no	no	no	yes	bank	yes	bank	no
-sym-grk-007	\zeta	greek_lower	2 \zeta + 1	yes	yes	yes	yes	bank	yes	bank	no
-sym-grk-008	\eta	greek_lower	2 \eta + 1	yes	yes	yes	yes	bank	yes	bank	no
-sym-grk-009	\theta	greek_lower	2 \theta + 1	yes	yes	yes	yes	bank	yes	bank	no
-sym-grk-010	\vartheta	greek_lower	2 \vartheta + 1	yes	yes	yes	yes	bank	yes	bank	no
-sym-grk-011	\iota	greek_lower	2 \iota + 1	yes	yes	yes	yes	bank	yes	bank	no
-sym-grk-012	\kappa	greek_lower	2 \kappa + 1	yes	yes	yes	yes	bank	yes	bank	no
-sym-grk-013	\lambda	greek_lower	2 \lambda + 1	yes	yes	yes	yes	bank	yes	bank	no
-sym-grk-014	\mu	greek_lower	2 \mu + 1	yes	yes	yes	yes	bank	yes	bank	no
-sym-grk-015	\nu	greek_lower	2 \nu + 1	yes	yes	yes	yes	bank	yes	bank	no
-sym-grk-016	\xi	greek_lower	2 \xi + 1	yes	yes	yes	yes	bank	yes	bank	no
-sym-grk-017	\pi	greek_lower	2 \pi + 1	yes	yes	yes	yes	bank	yes	bank	no
-sym-grk-018	\varpi	greek_lower	2 \varpi + 1	yes	yes	yes	yes	bank	yes	bank	no
-sym-grk-019	\rho	greek_lower	2 \rho + 1	yes	yes	yes	yes	bank	yes	bank	no
-sym-grk-020	\varrho	greek_lower	2 \varrho + 1	no	no	no	yes	lookalike	yes	bank+lookalike	no
-sym-grk-021	\sigma	greek_lower	2 \sigma + 1	yes	yes	yes	yes	bank	yes	bank	no
-sym-grk-022	\varsigma	greek_lower	2 \varsigma + 1	yes	yes	yes	yes	bank	yes	bank	no
-sym-grk-023	\tau	greek_lower	2 \tau + 1	yes	yes	yes	yes	bank	yes	bank	no
-sym-grk-024	\upsilon	greek_lower	2 \upsilon + 1	yes	yes	yes	yes	bank	yes	bank	no
-sym-grk-025	\phi	greek_lower	2 \phi + 1	yes	yes	yes	yes	bank	yes	bank	no
-sym-grk-026	\varphi	greek_lower	2 \varphi + 1	yes	yes	yes	yes	bank	yes	bank	no
-sym-grk-027	\chi	greek_lower	2 \chi + 1	yes	yes	yes	yes	bank	yes	bank	no
-sym-grk-028	\psi	greek_lower	2 \psi + 1	yes	yes	yes	yes	bank	yes	bank	no
-sym-grk-029	\omega	greek_lower	2 \omega + 1	yes	yes	yes	yes	bank	yes	bank	no
-sym-GRK-001	\Gamma	greek_upper	2 \Gamma + 1	yes	yes	yes	yes	bank	yes	bank	no
-sym-GRK-002	\Delta	greek_upper	2 \Delta + 1	yes	yes	yes	yes	bank	yes	bank	yes
-sym-GRK-003	\Theta	greek_upper	2 \Theta + 1	yes	yes	yes	yes	bank	yes	bank	no
-sym-GRK-004	\Lambda	greek_upper	2 \Lambda + 1	yes	yes	yes	yes	bank	yes	bank	no
-sym-GRK-005	\Xi	greek_upper	2 \Xi + 1	yes	yes	yes	yes	bank	yes	bank	no
-sym-GRK-006	\Pi	greek_upper	2 \Pi + 1	yes	yes	yes	yes	bank	yes	bank	no
-sym-GRK-007	\Sigma	greek_upper	2 \Sigma + 1	yes	yes	yes	yes	bank	yes	bank	no
-sym-GRK-008	\Upsilon	greek_upper	2 \Upsilon + 1	yes	yes	yes	yes	bank	yes	bank	no
-sym-GRK-009	\Phi	greek_upper	2 \Phi + 1	yes	yes	yes	yes	bank	yes	bank	no
-sym-GRK-010	\Psi	greek_upper	2 \Psi + 1	yes	yes	yes	yes	bank	yes	bank	no
-sym-GRK-011	\Omega	greek_upper	2 \Omega + 1	yes	yes	yes	yes	bank	yes	bank	no
-sym-op-001	+	operator	a + b	yes	yes	yes	yes	bank	yes	bank	yes
-sym-op-002	-	operator	a - b	yes	yes	yes	yes	bank	yes	bank	yes
-sym-op-003	\pm	operator	a \pm b	yes	yes	yes	yes	bank	yes	bank	no
-sym-op-004	\mp	operator	a \mp b	yes	yes	yes	yes	bank	yes	bank	no
-sym-op-005	\times	operator	a \times b	yes	yes	yes	yes	bank	yes	bank	no
-sym-op-006	\div	operator	a \div b	yes	yes	yes	yes	bank	yes	bank	no
-sym-op-007	\cdot	operator	a \cdot b	yes	yes	yes	yes	bank	yes	bank	no
-sym-op-008	*	operator	a * b	yes	yes	yes	yes	bank	yes	bank	no
-sym-op-009	/	operator	a / b	yes	yes	yes	yes	bank	yes	bank	yes
-sym-op-010	\ast	operator	a \ast b	no	no	no	yes	bank	yes	bank	no
-sym-op-011	\star	operator	a \star b	no	no	no	yes	lookalike	yes	bank+lookalike	no
-sym-op-012	\circ	operator	a \circ b	yes	yes	yes	yes	bank	yes	bank	no
-sym-op-013	\bullet	operator	a \bullet b	yes	yes	yes	yes	bank	yes	bank	no
-sym-op-014	\oplus	operator	a \oplus b	yes	yes	yes	yes	bank	yes	bank	no
-sym-op-015	\ominus	operator	a \ominus b	yes	yes	yes	yes	bank	yes	bank	no
-sym-op-016	\otimes	operator	a \otimes b	yes	yes	yes	yes	bank	yes	bank	no
-sym-op-017	\odot	operator	a \odot b	yes	yes	yes	yes	bank	yes	bank	no
-sym-op-018	\oslash	operator	a \oslash b	no	no	no	no	outline	no	bank+outline	no
-sym-op-019	\cap	operator	a \cap b	yes	yes	yes	yes	bank	yes	bank	no
-sym-op-020	\cup	operator	a \cup b	yes	yes	yes	yes	bank	yes	bank	no
-sym-op-021	\setminus	operator	a \setminus b	no	no	no	yes	lookalike	yes	bank+lookalike	no
-sym-op-022	\wedge	operator	a \wedge b	yes	yes	yes	yes	bank	yes	bank	no
-sym-op-023	\vee	operator	a \vee b	yes	yes	yes	yes	bank	yes	bank	no
-sym-op-024	\sqcup	operator	a \sqcup b	no	no	no	no	outline	no	bank+outline	no
-sym-op-025	\sqcap	operator	a \sqcap b	no	no	no	no	outline	no	bank+outline	no
-sym-op-026	\uplus	operator	a \uplus b	no	no	no	no	outline	no	bank+outline	no
-sym-op-027	\dagger	operator	a \dagger b	yes	yes	yes	yes	bank	yes	bank	no
-sym-op-028	\ddagger	operator	a \ddagger b	no	no	no	no	outline	no	bank+outline	no
-sym-op-029	\amalg	operator	a \amalg b	no	no	no	no	outline	no	bank+outline	no
-sym-op-030	\wr	operator	a \wr b	no	no	no	no	outline	no	bank+outline	no
-sym-rel-001	=	relation	a = b	yes	yes	yes	yes	bank	yes	bank	yes
-sym-rel-002	\ne	relation	a \ne b	yes	yes	yes	yes	bank	yes	bank	no
-sym-rel-003	<	relation	a < b	yes	yes	yes	yes	bank	yes	bank	no
-sym-rel-004	>	relation	a > b	yes	yes	yes	yes	bank	yes	bank	no
-sym-rel-005	\le	relation	a \le b	yes	yes	yes	yes	bank	yes	bank	no
-sym-rel-006	\ge	relation	a \ge b	yes	yes	yes	yes	bank	yes	bank	no
-sym-rel-007	\ll	relation	a \ll b	yes	yes	yes	yes	bank	yes	bank	no
-sym-rel-008	\gg	relation	a \gg b	yes	yes	yes	yes	bank	yes	bank	no
-sym-rel-009	\approx	relation	a \approx b	yes	yes	yes	yes	bank	yes	bank	no
-sym-rel-010	\sim	relation	a \sim b	yes	yes	yes	yes	bank	yes	bank	yes
-sym-rel-011	\simeq	relation	a \simeq b	yes	yes	yes	yes	bank	yes	bank	no
-sym-rel-012	\cong	relation	a \cong b	yes	yes	yes	yes	bank	yes	bank	no
-sym-rel-013	\equiv	relation	a \equiv b	yes	yes	yes	yes	bank	yes	bank	no
-sym-rel-014	\propto	relation	a \propto b	yes	yes	yes	yes	bank	yes	bank	no
-sym-rel-015	\doteq	relation	a \doteq b	no	no	no	no	outline	no	bank+outline	no
-sym-rel-016	\prec	relation	a \prec b	no	no	no	no	outline	no	bank+outline	no
-sym-rel-017	\succ	relation	a \succ b	no	no	no	no	outline	no	bank+outline	no
-sym-rel-018	\preceq	relation	a \preceq b	no	no	no	no	outline	no	bank+outline	no
-sym-rel-019	\succeq	relation	a \succeq b	no	no	no	no	outline	no	bank+outline	no
-sym-rel-020	\parallel	relation	a \parallel b	no	no	no	yes	lookalike	yes	bank+lookalike	no
-sym-rel-021	\perp	relation	a \perp b	yes	yes	yes	yes	bank	yes	bank	no
-sym-rel-022	\mid	relation	a \mid b	no	no	no	yes	lookalike	yes	bank+lookalike	no
-sym-rel-023	\nmid	relation	a \nmid b	no	no	no	no	outline	no	bank+outline	no
-sym-rel-024	\models	relation	a \models b	yes	yes	yes	yes	bank	yes	bank	no
-sym-rel-025	\vdash	relation	a \vdash b	yes	yes	yes	yes	bank	yes	bank	no
-sym-rel-026	\Vdash	relation	a \Vdash b	yes	yes	yes	yes	bank	yes	bank	no
-sym-rel-027	\dashv	relation	a \dashv b	no	no	no	no	outline	no	bank+outline	no
-sym-rel-028	\asymp	relation	a \asymp b	no	no	no	no	outline	no	bank+outline	no
-sym-rel-029	\triangleq	relation	a \triangleq b	yes	yes	yes	yes	bank	yes	bank	no
-sym-rel-030	\lesssim	relation	a \lesssim b	no	no	no	no	outline	no	bank+outline	no
-sym-rel-031	\gtrsim	relation	a \gtrsim b	no	no	no	no	outline	no	bank+outline	no
-sym-rel-032	\bowtie	relation	a \bowtie b	no	no	no	no	outline	no	bank+outline	no
-sym-syn-001	\neq	synonym	a \neq b	no	yes	no	yes	bank	yes	bank	no
-sym-syn-002	\leq	synonym	a \leq b	no	yes	no	yes	bank	yes	bank	no
-sym-syn-003	\geq	synonym	a \geq b	no	yes	no	yes	bank	yes	bank	no
-sym-syn-004	\lnot	synonym	\lnot p	no	yes	no	yes	bank	yes	bank	no
-sym-syn-005	\gets	synonym	a \gets b	no	yes	no	yes	bank	yes	bank	no
-sym-syn-006	\lbrace	synonym	\lbrace a \rbrace	no	yes	no	yes	bank	yes	bank	no
-sym-syn-007	\vert	synonym	\vert x \vert	no	yes	no	yes	bank	yes	bank	no
-sym-syn-008	\Vert	synonym	\Vert x \Vert	no	yes	no	yes	bank	yes	bank	no
-sym-set-001	\in	set_logic	x \in A	yes	yes	yes	yes	bank	yes	bank	no
-sym-set-002	\notin	set_logic	x \notin A	yes	yes	yes	yes	bank	yes	bank	no
-sym-set-003	\ni	set_logic	A \ni x	yes	yes	yes	yes	bank	yes	bank	no
-sym-set-004	\subset	set_logic	A \subset B	yes	yes	yes	yes	bank	yes	bank	no
-sym-set-005	\supset	set_logic	A \supset B	yes	yes	yes	yes	bank	yes	bank	no
-sym-set-006	\subseteq	set_logic	A \subseteq B	yes	yes	yes	yes	bank	yes	bank	no
-sym-set-007	\supseteq	set_logic	A \supseteq B	yes	yes	yes	yes	bank	yes	bank	no
-sym-set-008	\subsetneq	set_logic	A \subsetneq B	yes	yes	yes	yes	bank	yes	bank	no
-sym-set-009	\sqsubseteq	set_logic	a \sqsubseteq b	yes	yes	yes	no	outline	no	bank+outline	no
-sym-set-010	\emptyset	set_logic	A = \emptyset	yes	yes	yes	yes	bank	yes	bank	yes
-sym-set-011	\varnothing	set_logic	A = \varnothing	no	no	no	yes	bank	yes	bank	no
-sym-set-012	\forall	set_logic	\forall x P	yes	yes	yes	yes	bank	yes	bank	no
-sym-set-013	\exists	set_logic	\exists x P	yes	yes	yes	yes	bank	yes	bank	no
-sym-set-014	\nexists	set_logic	\nexists x P	no	no	no	no	outline	no	bank+outline	no
-sym-set-015	\neg	set_logic	\neg p	yes	yes	yes	yes	bank	yes	bank	no
-sym-set-016	\land	set_logic	p \land q	no	yes	no	yes	bank	yes	bank	no
-sym-set-017	\lor	set_logic	p \lor q	no	yes	no	yes	bank	yes	bank	no
-sym-set-018	\top	set_logic	p = \top	yes	yes	yes	yes	bank	yes	bank	no
-sym-set-019	\bot	set_logic	p = \bot	no	no	no	yes	bank	yes	bank	no
-sym-set-020	\therefore	set_logic	\therefore p	no	no	no	no	outline	no	bank+outline	no
-sym-set-021	\because	set_logic	\because p	no	no	no	no	outline	no	bank+outline	no
-sym-set-022	\complement	set_logic	A^{\complement}	no	no	no	no	outline	no	bank+outline	no
-sym-arr-001	\to	arrow	a \to b	no	yes	no	yes	bank	yes	bank	no
-sym-arr-002	\rightarrow	arrow	a \rightarrow b	yes	yes	yes	yes	bank	yes	bank	yes
-sym-arr-003	\leftarrow	arrow	a \leftarrow b	yes	yes	yes	yes	bank	yes	bank	no
-sym-arr-004	\leftrightarrow	arrow	a \leftrightarrow b	yes	yes	yes	yes	bank	yes	bank	no
-sym-arr-005	\Rightarrow	arrow	a \Rightarrow b	yes	yes	yes	yes	bank	yes	bank	no
-sym-arr-006	\Leftarrow	arrow	a \Leftarrow b	no	no	no	no	outline	no	bank+outline	no
-sym-arr-007	\Leftrightarrow	arrow	a \Leftrightarrow b	yes	yes	yes	yes	bank	yes	bank	no
-sym-arr-008	\iff	arrow	a \iff b	yes	yes	yes	yes	bank	yes	bank	no
-sym-arr-009	\implies	arrow	a \implies b	no	yes	no	yes	bank	yes	bank	no
-sym-arr-010	\mapsto	arrow	a \mapsto b	yes	yes	yes	yes	bank	yes	bank	no
-sym-arr-011	\longrightarrow	arrow	a \longrightarrow b	yes	yes	yes	yes	bank	yes	bank	no
-sym-arr-012	\longleftarrow	arrow	a \longleftarrow b	no	no	no	yes	lookalike	yes	bank+lookalike	no
-sym-arr-013	\Longrightarrow	arrow	a \Longrightarrow b	no	no	no	yes	lookalike	yes	bank+lookalike	no
-sym-arr-014	\Longleftrightarrow	arrow	a \Longleftrightarrow b	no	no	no	yes	lookalike	yes	bank+lookalike	no
-sym-arr-015	\uparrow	arrow	a \uparrow b	no	no	no	no	outline	no	bank+outline	no
-sym-arr-016	\downarrow	arrow	a \downarrow b	no	no	no	no	outline	no	bank+outline	no
-sym-arr-017	\updownarrow	arrow	a \updownarrow b	no	no	no	no	outline	no	bank+outline	no
-sym-arr-018	\Uparrow	arrow	a \Uparrow b	no	no	no	no	outline	no	bank+outline	no
-sym-arr-019	\Downarrow	arrow	a \Downarrow b	no	no	no	no	outline	no	bank+outline	no
-sym-arr-020	\nearrow	arrow	a \nearrow b	no	no	no	no	outline	no	bank+outline	no
-sym-arr-021	\searrow	arrow	a \searrow b	no	no	no	no	outline	no	bank+outline	no
-sym-arr-022	\swarrow	arrow	a \swarrow b	no	no	no	no	outline	no	bank+outline	no
-sym-arr-023	\nwarrow	arrow	a \nwarrow b	no	no	no	no	outline	no	bank+outline	no
-sym-arr-024	\hookrightarrow	arrow	a \hookrightarrow b	yes	yes	yes	yes	bank	yes	bank	no
-sym-arr-025	\rightleftharpoons	arrow	a \rightleftharpoons b	yes	yes	yes	yes	bank	yes	bank	no
-sym-arr-026	\leadsto	arrow	a \leadsto b	no	no	no	no	outline	no	bank+outline	no
-sym-del-001	(	delimiter	( a + b )	yes	yes	yes	yes	bank	yes	bank	yes
-sym-del-002	)	delimiter	( a + b )	yes	yes	yes	yes	bank	yes	bank	yes
-sym-del-003	[	delimiter	[ a , b ]	yes	yes	yes	yes	bank	yes	bank	yes
-sym-del-004	]	delimiter	[ a , b ]	yes	yes	yes	yes	bank	yes	bank	yes
-sym-del-005	\{	delimiter	\{ a , b \}	yes	yes	yes	yes	bank	yes	bank	yes
-sym-del-006	\}	delimiter	\{ a , b \}	yes	yes	yes	yes	bank	yes	bank	yes
-sym-del-007	|	delimiter	| x |	yes	yes	yes	yes	bank	yes	bank	yes
-sym-del-008	\|	delimiter	\| x \|	yes	yes	yes	yes	bank	yes	bank	no
-sym-del-009	\langle	delimiter	\langle x , y \rangle	yes	yes	yes	yes	bank	yes	bank	no
-sym-del-010	\rangle	delimiter	\langle x , y \rangle	yes	yes	yes	yes	bank	yes	bank	no
-sym-del-011	\lfloor	delimiter	\lfloor x \rfloor	yes	yes	yes	yes	bank	yes	bank	no
-sym-del-012	\rfloor	delimiter	\lfloor x \rfloor	yes	yes	yes	yes	bank	yes	bank	no
-sym-del-013	\lceil	delimiter	\lceil x \rceil	yes	yes	yes	yes	bank	yes	bank	no
-sym-del-014	\rceil	delimiter	\lceil x \rceil	yes	yes	yes	yes	bank	yes	bank	no
-sym-del-015	\backslash	delimiter	A \backslash B	yes	yes	yes	yes	bank	yes	bank	no
-sym-big-001	\sum	big_operator	\sum_{i=1}^{n} a_{i}	yes	yes	yes	yes	bank	yes	bank	yes
-sym-big-002	\prod	big_operator	\prod_{i=1}^{n} a_{i}	yes	yes	yes	yes	bank	yes	bank	no
-sym-big-003	\coprod	big_operator	\coprod_{i=1}^{n} A_{i}	no	no	no	no	outline	no	bank+outline	no
-sym-big-004	\int	big_operator	\int_{0}^{1} f ( x ) d x	yes	yes	yes	yes	bank	yes	bank	no
-sym-big-005	\iint	big_operator	\iint_{D} f d A	yes	yes	yes	yes	bank	yes	bank	no
-sym-big-006	\iiint	big_operator	\iiint_{V} f d V	no	no	no	no	outline	no	bank+outline	no
-sym-big-007	\oint	big_operator	\oint_{C} F d r	yes	yes	yes	yes	bank	yes	bank	no
-sym-big-008	\bigcup	big_operator	\bigcup_{i=1}^{n} A_{i}	yes	yes	yes	yes	bank	yes	bank	no
-sym-big-009	\bigcap	big_operator	\bigcap_{i=1}^{n} A_{i}	yes	yes	yes	yes	bank	yes	bank	no
-sym-big-010	\bigoplus	big_operator	\bigoplus_{i=1}^{n} V_{i}	yes	yes	yes	yes	bank	yes	bank	no
-sym-big-011	\bigotimes	big_operator	\bigotimes_{i=1}^{n} V_{i}	no	no	no	no	outline	no	bank+outline	no
-sym-big-012	\bigvee	big_operator	\bigvee_{i=1}^{n} p_{i}	yes	yes	yes	yes	bank	yes	bank	no
-sym-big-013	\bigwedge	big_operator	\bigwedge_{i=1}^{n} p_{i}	yes	yes	yes	yes	bank	yes	bank	no
-sym-big-014	\bigsqcup	big_operator	\bigsqcup_{i=1}^{n} A_{i}	no	no	no	no	outline	no	bank+outline	no
-sym-big-015	\bigodot	big_operator	\bigodot_{i=1}^{n} V_{i}	no	no	no	no	outline	no	bank+outline	no
-sym-acc-001	\hat{a}	accent	\hat{a} + 1	yes	yes	yes	yes	bank	yes	bank	no
-sym-acc-002	\bar{a}	accent	\bar{a} + 1	no	yes	no	yes	bank+procedural	yes	bank+procedural	no
-sym-acc-003	\tilde{a}	accent	\tilde{a} + 1	yes	yes	yes	yes	bank	yes	bank	no
-sym-acc-004	\vec{a}	accent	\vec{a} + 1	yes	yes	yes	yes	bank	yes	bank	no
-sym-acc-005	\dot{a}	accent	\dot{a} + 1	yes	yes	yes	yes	bank	yes	bank	no
-sym-acc-006	\ddot{a}	accent	\ddot{a} + 1	no	no	no	yes	bank+procedural	yes	bank+procedural	no
-sym-acc-007	\acute{a}	accent	\acute{a} + 1	no	no	no	yes	bank+procedural	yes	bank+procedural	no
-sym-acc-008	\grave{a}	accent	\grave{a} + 1	no	no	no	yes	bank+procedural	yes	bank+procedural	no
-sym-acc-009	\breve{a}	accent	\breve{a} + 1	no	no	no	no	bank+outline	no	bank+outline	no
-sym-acc-010	\check{a}	accent	\check{a} + 1	no	no	no	yes	bank+procedural	yes	bank+procedural	no
-sym-acc-011	\widehat{ab}	accent	\widehat{ab} + 1	no	no	no	yes	bank	yes	bank	no
-sym-acc-012	\widetilde{ab}	accent	\widetilde{ab} + 1	no	no	no	yes	bank	yes	bank	no
-sym-acc-013	a'	accent	f' ( x ) = 0	no	yes	no	yes	bank	yes	bank	no
-sym-acc-014	a''	accent	f'' ( x ) = 0	no	yes	no	yes	bank	yes	bank	no
-sym-acc-015	\prime	accent	f^{\prime} ( x )	yes	yes	yes	yes	bank	yes	bank	no
-sym-dots-001	\ldots	dots	x_{1} , \ldots , x_{n}	no	yes	no	yes	procedural	yes	bank+procedural	no
-sym-dots-002	\cdots	dots	x_{1} + \cdots + x_{n}	no	yes	no	yes	procedural	yes	bank+procedural	no
-sym-dots-003	\dots	dots	x_{1} , \dots , x_{n}	no	yes	no	yes	procedural	yes	bank+procedural	no
-sym-dots-004	\vdots	dots	\begin{matrix} a \\ \vdots \\ b \end{matrix}	yes	yes	yes	yes	bank	yes	bank	no
-sym-dots-005	\ddots	dots	\begin{matrix} a & 0 \\ 0 & \ddots \end{matrix}	no	no	no	yes	procedural	yes	bank+procedural	no
-sym-pun-001	.	punctuation	x = 1 . 5	yes	yes	yes	yes	bank	yes	bank	yes
-sym-pun-002	,	punctuation	f ( x , y )	yes	yes	yes	yes	bank	yes	bank	yes
-sym-pun-003	:	punctuation	f : A \to B	yes	yes	no	yes	bank	yes	bank	no
-sym-pun-004	;	punctuation	f ( x ; y )	yes	yes	yes	yes	bank	yes	bank	no
-sym-pun-005	!	punctuation	n ! = 1	yes	yes	yes	yes	bank	yes	bank	no
-sym-pun-006	?	punctuation	x = ?	yes	yes	yes	yes	bank	yes	bank	no
-sym-pun-007	'	punctuation	x' = 1	no	yes	no	yes	bank	yes	bank	no
-sym-misc-001	\infty	misc	x \to \infty	yes	yes	no	yes	bank	yes	bank	no
-sym-misc-002	\partial	misc	\partial f / \partial x	yes	yes	yes	yes	bank	yes	bank	no
-sym-misc-003	\nabla	misc	\nabla f = 0	yes	yes	yes	yes	bank	yes	bank	no
-sym-misc-004	\hbar	misc	E = \hbar \omega	yes	yes	yes	yes	bank	yes	bank	no
-sym-misc-005	\ell	misc	\ell = 2	no	no	no	yes	lookalike	yes	bank+lookalike	no
-sym-misc-006	\aleph	misc	\aleph_{0} < c	yes	yes	yes	yes	bank	yes	bank	no
-sym-misc-007	\beth	misc	\beth_{1} = c	no	no	no	no	outline	no	bank+outline	no
-sym-misc-008	\Re	misc	\Re z = 0	no	no	no	yes	lookalike	yes	bank+lookalike	no
-sym-misc-009	\Im	misc	\Im z = 0	no	no	no	yes	lookalike	yes	bank+lookalike	no
-sym-misc-010	\wp	misc	\wp ( z )	no	no	no	no	outline	no	bank+outline	no
-sym-misc-011	\angle	misc	\angle A B C	yes	yes	yes	yes	bank	yes	bank	no
-sym-misc-012	\triangle	misc	\triangle A B C	yes	yes	yes	no	outline	no	bank+outline	no
-sym-misc-013	\square	misc	p \square	no	no	no	no	outline	no	bank+outline	no
-sym-misc-014	\diamond	misc	a \diamond b	no	no	no	no	outline	no	bank+outline	no
-sym-misc-015	\bigcirc	misc	a \bigcirc b	yes	yes	yes	no	outline	no	bank+outline	no
-sym-misc-016	\%	misc	50 \%	yes	yes	yes	yes	bank	yes	bank	no
-sym-misc-017	\#	misc	\# A = 3	yes	yes	yes	yes	bank	yes	bank	no
-sym-misc-018	\&	misc	a \& b	yes	yes	yes	yes	bank	yes	bank	no
-sym-misc-019	\_	misc	a \_ b	yes	yes	yes	yes	procedural	yes	bank+procedural	no
-sym-misc-020	\$	misc	5 \$	no	no	no	no	outline	no	bank+outline	no
-sym-misc-021	^{\circ}	misc	90^{\circ}	yes	yes	yes	yes	bank	yes	bank	no
-sym-misc-022	\S	misc	\S 3	no	no	no	no	outline	no	bank+outline	no
-sym-misc-023	\checkmark	misc	p \checkmark	no	no	no	no	outline	no	bank+outline	no
-sym-misc-024	\flat	misc	a \flat	no	no	no	no	outline	no	bank+outline	no
-sym-misc-025	\sharp	misc	a \sharp	no	no	no	no	outline	no	bank+outline	no
-sym-misc-026	\natural	misc	a \natural	no	no	no	no	outline	no	bank+outline	no
-sym-misc-027	\imath	misc	\imath + 1	no	no	no	no	outline	no	bank+outline	no
-sym-misc-028	\jmath	misc	\jmath + 1	no	no	no	no	outline	no	bank+outline	no
-sym-bb-001	\mathbb{A}	blackboard	x \in \mathbb{A}	yes	yes	yes	yes	bank	yes	bank	no
-sym-bb-002	\mathbb{B}	blackboard	x \in \mathbb{B}	yes	yes	yes	yes	lookalike	yes	bank+lookalike	no
-sym-bb-003	\mathbb{C}	blackboard	x \in \mathbb{C}	yes	yes	yes	yes	bank	yes	bank	no
-sym-bb-004	\mathbb{D}	blackboard	x \in \mathbb{D}	yes	yes	yes	yes	lookalike	yes	bank+lookalike	no
-sym-bb-005	\mathbb{E}	blackboard	x \in \mathbb{E}	yes	yes	yes	yes	bank	yes	bank	no
-sym-bb-006	\mathbb{F}	blackboard	x \in \mathbb{F}	yes	yes	yes	yes	bank	yes	bank	no
-sym-bb-007	\mathbb{G}	blackboard	x \in \mathbb{G}	yes	yes	yes	yes	lookalike	yes	bank+lookalike	no
-sym-bb-008	\mathbb{H}	blackboard	x \in \mathbb{H}	yes	yes	yes	yes	lookalike	yes	bank+lookalike	no
-sym-bb-009	\mathbb{I}	blackboard	x \in \mathbb{I}	yes	yes	yes	yes	bank	yes	bank	no
-sym-bb-010	\mathbb{J}	blackboard	x \in \mathbb{J}	yes	yes	yes	yes	lookalike	yes	bank+lookalike	no
-sym-bb-011	\mathbb{K}	blackboard	x \in \mathbb{K}	yes	yes	yes	yes	bank	yes	bank	no
-sym-bb-012	\mathbb{L}	blackboard	x \in \mathbb{L}	yes	yes	yes	yes	bank	yes	bank	no
-sym-bb-013	\mathbb{M}	blackboard	x \in \mathbb{M}	yes	yes	yes	yes	lookalike	yes	bank+lookalike	no
-sym-bb-014	\mathbb{N}	blackboard	x \in \mathbb{N}	yes	yes	yes	yes	bank	yes	bank	no
-sym-bb-015	\mathbb{O}	blackboard	x \in \mathbb{O}	yes	yes	yes	yes	lookalike	yes	bank+lookalike	no
-sym-bb-016	\mathbb{P}	blackboard	x \in \mathbb{P}	yes	yes	yes	yes	bank	yes	bank	no
-sym-bb-017	\mathbb{Q}	blackboard	x \in \mathbb{Q}	yes	yes	yes	yes	bank	yes	bank	no
-sym-bb-018	\mathbb{R}	blackboard	x \in \mathbb{R}	yes	yes	yes	yes	bank	yes	bank	no
-sym-bb-019	\mathbb{S}	blackboard	x \in \mathbb{S}	yes	yes	yes	yes	bank	yes	bank	no
-sym-bb-020	\mathbb{T}	blackboard	x \in \mathbb{T}	yes	yes	yes	yes	bank	yes	bank	no
-sym-bb-021	\mathbb{U}	blackboard	x \in \mathbb{U}	yes	yes	yes	yes	lookalike	yes	bank+lookalike	no
-sym-bb-022	\mathbb{V}	blackboard	x \in \mathbb{V}	yes	yes	yes	yes	lookalike	yes	bank+lookalike	no
-sym-bb-023	\mathbb{W}	blackboard	x \in \mathbb{W}	yes	yes	yes	yes	bank	yes	bank	no
-sym-bb-024	\mathbb{X}	blackboard	x \in \mathbb{X}	yes	yes	yes	yes	bank	yes	bank	no
-sym-bb-025	\mathbb{Y}	blackboard	x \in \mathbb{Y}	yes	yes	yes	yes	lookalike	yes	bank+lookalike	no
-sym-bb-026	\mathbb{Z}	blackboard	x \in \mathbb{Z}	yes	yes	yes	yes	bank	yes	bank	no
-sym-cal-001	\mathcal{A}	calligraphic	x \in \mathcal{A}	no	no	no	yes	bank	yes	bank	no
-sym-cal-002	\mathcal{B}	calligraphic	x \in \mathcal{B}	no	no	no	yes	bank	yes	bank	no
-sym-cal-003	\mathcal{C}	calligraphic	x \in \mathcal{C}	no	no	no	yes	bank	yes	bank	no
-sym-cal-004	\mathcal{D}	calligraphic	x \in \mathcal{D}	no	no	no	yes	bank	yes	bank	no
-sym-cal-005	\mathcal{E}	calligraphic	x \in \mathcal{E}	no	no	no	yes	bank	yes	bank	no
-sym-cal-006	\mathcal{F}	calligraphic	x \in \mathcal{F}	no	no	no	yes	bank	yes	bank	no
-sym-cal-007	\mathcal{G}	calligraphic	x \in \mathcal{G}	no	no	no	yes	bank	yes	bank	no
-sym-cal-008	\mathcal{H}	calligraphic	x \in \mathcal{H}	no	no	no	yes	bank	yes	bank	no
-sym-cal-009	\mathcal{I}	calligraphic	x \in \mathcal{I}	no	no	no	yes	bank	yes	bank	no
-sym-cal-010	\mathcal{J}	calligraphic	x \in \mathcal{J}	no	no	no	yes	bank	yes	bank	no
-sym-cal-011	\mathcal{K}	calligraphic	x \in \mathcal{K}	no	no	no	yes	bank	yes	bank	no
-sym-cal-012	\mathcal{L}	calligraphic	x \in \mathcal{L}	no	no	no	yes	bank	yes	bank	no
-sym-cal-013	\mathcal{M}	calligraphic	x \in \mathcal{M}	no	no	no	yes	bank	yes	bank	no
-sym-cal-014	\mathcal{N}	calligraphic	x \in \mathcal{N}	no	no	no	yes	bank	yes	bank	no
-sym-cal-015	\mathcal{O}	calligraphic	x \in \mathcal{O}	no	no	no	yes	bank	yes	bank	no
-sym-cal-016	\mathcal{P}	calligraphic	x \in \mathcal{P}	no	no	no	yes	bank	yes	bank	no
-sym-cal-017	\mathcal{Q}	calligraphic	x \in \mathcal{Q}	no	no	no	yes	bank	yes	bank	no
-sym-cal-018	\mathcal{R}	calligraphic	x \in \mathcal{R}	no	no	no	yes	bank	yes	bank	no
-sym-cal-019	\mathcal{S}	calligraphic	x \in \mathcal{S}	no	no	no	yes	bank	yes	bank	no
-sym-cal-020	\mathcal{T}	calligraphic	x \in \mathcal{T}	no	no	no	yes	bank	yes	bank	no
-sym-cal-021	\mathcal{U}	calligraphic	x \in \mathcal{U}	no	no	no	yes	bank	yes	bank	no
-sym-cal-022	\mathcal{V}	calligraphic	x \in \mathcal{V}	no	no	no	yes	bank	yes	bank	no
-sym-cal-023	\mathcal{W}	calligraphic	x \in \mathcal{W}	no	no	no	yes	bank	yes	bank	no
-sym-cal-024	\mathcal{X}	calligraphic	x \in \mathcal{X}	no	no	no	yes	bank	yes	bank	no
-sym-cal-025	\mathcal{Y}	calligraphic	x \in \mathcal{Y}	no	no	no	yes	bank	yes	bank	no
-sym-cal-026	\mathcal{Z}	calligraphic	x \in \mathcal{Z}	no	no	no	yes	bank	yes	bank	no
-sym-frak-001	\mathfrak{a}	fraktur	x \in \mathfrak{a}	no	no	no	yes	bank	yes	bank	no
-sym-frak-002	\mathfrak{g}	fraktur	x \in \mathfrak{g}	no	no	no	yes	bank	yes	bank	no
-sym-frak-003	\mathfrak{p}	fraktur	x \in \mathfrak{p}	no	no	no	yes	bank	yes	bank	no
-sym-frak-004	\mathfrak{A}	fraktur	x \in \mathfrak{A}	no	no	no	yes	bank	yes	bank	no
-sym-frak-005	\mathfrak{S}	fraktur	x \in \mathfrak{S}	no	no	no	yes	bank	yes	bank	no
-sym-rm-001	\mathrm{d}	upright	\int f \mathrm{d} x	no	yes	no	yes	bank	yes	bank	no
-sym-rm-002	\mathrm{e}	upright	\mathrm{e}^{x}	no	yes	no	yes	bank	yes	bank	no
-sym-rm-003	\mathrm{i}	upright	\mathrm{i}^{2} = -1	no	yes	no	yes	bank	yes	bank	no
+id	latex	category	carrier	in_model_vocab	in_model_vocab_after_rewrite	carrier_in_model_vocab	in_renderer	renderer_how	carrier_in_renderer	carrier_renderer_how
+sym-dig-001	0	digit	x = 10 - y	yes	yes	yes	yes	bank	yes	bank
+sym-dig-002	1	digit	x = 1 + y	yes	yes	yes	yes	bank	yes	bank
+sym-dig-003	2	digit	x = 2 + y	yes	yes	yes	yes	bank	yes	bank
+sym-dig-004	3	digit	x = 3 + y	yes	yes	yes	yes	bank	yes	bank
+sym-dig-005	4	digit	x = 4 + y	yes	yes	yes	yes	bank	yes	bank
+sym-dig-006	5	digit	x = 5 + y	yes	yes	yes	yes	bank	yes	bank
+sym-dig-007	6	digit	x = 6 + y	yes	yes	yes	yes	bank	yes	bank
+sym-dig-008	7	digit	x = 7 + y	yes	yes	yes	yes	bank	yes	bank
+sym-dig-009	8	digit	x = 8 + y	yes	yes	yes	yes	bank	yes	bank
+sym-dig-010	9	digit	x = 9 + y	yes	yes	yes	yes	bank	yes	bank
+sym-lat-001	a	latin_lower	2 a + 1	yes	yes	yes	yes	bank	yes	bank
+sym-lat-002	b	latin_lower	2 b + 1	yes	yes	yes	yes	bank	yes	bank
+sym-lat-003	c	latin_lower	2 c + 1	yes	yes	yes	yes	bank	yes	bank
+sym-lat-004	d	latin_lower	2 d + 1	yes	yes	yes	yes	bank	yes	bank
+sym-lat-005	e	latin_lower	2 e + 1	yes	yes	yes	yes	bank	yes	bank
+sym-lat-006	f	latin_lower	2 f + 1	yes	yes	yes	yes	bank	yes	bank
+sym-lat-007	g	latin_lower	2 g + 1	yes	yes	yes	yes	bank	yes	bank
+sym-lat-008	h	latin_lower	2 h + 1	yes	yes	yes	yes	bank	yes	bank
+sym-lat-009	i	latin_lower	2 i + 1	yes	yes	yes	yes	bank	yes	bank
+sym-lat-010	j	latin_lower	2 j + 1	yes	yes	yes	yes	bank	yes	bank
+sym-lat-011	k	latin_lower	2 k + 1	yes	yes	yes	yes	bank	yes	bank
+sym-lat-012	l	latin_lower	2 l + 1	yes	yes	yes	yes	bank	yes	bank
+sym-lat-013	m	latin_lower	2 m + 1	yes	yes	yes	yes	bank	yes	bank
+sym-lat-014	n	latin_lower	2 n + 1	yes	yes	yes	yes	bank	yes	bank
+sym-lat-015	o	latin_lower	2 o + 1	yes	yes	yes	yes	bank	yes	bank
+sym-lat-016	p	latin_lower	2 p + 1	yes	yes	yes	yes	bank	yes	bank
+sym-lat-017	q	latin_lower	2 q + 1	yes	yes	yes	yes	bank	yes	bank
+sym-lat-018	r	latin_lower	2 r + 1	yes	yes	yes	yes	bank	yes	bank
+sym-lat-019	s	latin_lower	2 s + 1	yes	yes	yes	yes	bank	yes	bank
+sym-lat-020	t	latin_lower	2 t + 1	yes	yes	yes	yes	bank	yes	bank
+sym-lat-021	u	latin_lower	2 u + 1	yes	yes	yes	yes	bank	yes	bank
+sym-lat-022	v	latin_lower	2 v + 1	yes	yes	yes	yes	bank	yes	bank
+sym-lat-023	w	latin_lower	2 w + 1	yes	yes	yes	yes	bank	yes	bank
+sym-lat-024	x	latin_lower	2 x + 1	yes	yes	yes	yes	bank	yes	bank
+sym-lat-025	y	latin_lower	2 y + 1	yes	yes	yes	yes	bank	yes	bank
+sym-lat-026	z	latin_lower	2 z + 1	yes	yes	yes	yes	bank	yes	bank
+sym-LAT-001	A	latin_upper	2 A + 1	yes	yes	yes	yes	bank	yes	bank
+sym-LAT-002	B	latin_upper	2 B + 1	yes	yes	yes	yes	bank	yes	bank
+sym-LAT-003	C	latin_upper	2 C + 1	yes	yes	yes	yes	bank	yes	bank
+sym-LAT-004	D	latin_upper	2 D + 1	yes	yes	yes	yes	bank	yes	bank
+sym-LAT-005	E	latin_upper	2 E + 1	yes	yes	yes	yes	bank	yes	bank
+sym-LAT-006	F	latin_upper	2 F + 1	yes	yes	yes	yes	bank	yes	bank
+sym-LAT-007	G	latin_upper	2 G + 1	yes	yes	yes	yes	bank	yes	bank
+sym-LAT-008	H	latin_upper	2 H + 1	yes	yes	yes	yes	bank	yes	bank
+sym-LAT-009	I	latin_upper	2 I + 1	yes	yes	yes	yes	bank	yes	bank
+sym-LAT-010	J	latin_upper	2 J + 1	yes	yes	yes	yes	bank	yes	bank
+sym-LAT-011	K	latin_upper	2 K + 1	yes	yes	yes	yes	bank	yes	bank
+sym-LAT-012	L	latin_upper	2 L + 1	yes	yes	yes	yes	bank	yes	bank
+sym-LAT-013	M	latin_upper	2 M + 1	yes	yes	yes	yes	bank	yes	bank
+sym-LAT-014	N	latin_upper	2 N + 1	yes	yes	yes	yes	bank	yes	bank
+sym-LAT-015	O	latin_upper	2 O + 1	yes	yes	yes	yes	bank	yes	bank
+sym-LAT-016	P	latin_upper	2 P + 1	yes	yes	yes	yes	bank	yes	bank
+sym-LAT-017	Q	latin_upper	2 Q + 1	yes	yes	yes	yes	bank	yes	bank
+sym-LAT-018	R	latin_upper	2 R + 1	yes	yes	yes	yes	bank	yes	bank
+sym-LAT-019	S	latin_upper	2 S + 1	yes	yes	yes	yes	bank	yes	bank
+sym-LAT-020	T	latin_upper	2 T + 1	yes	yes	yes	yes	bank	yes	bank
+sym-LAT-021	U	latin_upper	2 U + 1	yes	yes	yes	yes	bank	yes	bank
+sym-LAT-022	V	latin_upper	2 V + 1	yes	yes	yes	yes	bank	yes	bank
+sym-LAT-023	W	latin_upper	2 W + 1	yes	yes	yes	yes	bank	yes	bank
+sym-LAT-024	X	latin_upper	2 X + 1	yes	yes	yes	yes	bank	yes	bank
+sym-LAT-025	Y	latin_upper	2 Y + 1	yes	yes	yes	yes	bank	yes	bank
+sym-LAT-026	Z	latin_upper	2 Z + 1	yes	yes	yes	yes	bank	yes	bank
+sym-grk-001	\alpha	greek_lower	2 \alpha + 1	yes	yes	yes	yes	bank	yes	bank
+sym-grk-002	\beta	greek_lower	2 \beta + 1	yes	yes	yes	yes	bank	yes	bank
+sym-grk-003	\gamma	greek_lower	2 \gamma + 1	yes	yes	yes	yes	bank	yes	bank
+sym-grk-004	\delta	greek_lower	2 \delta + 1	yes	yes	yes	yes	bank	yes	bank
+sym-grk-005	\epsilon	greek_lower	2 \epsilon + 1	yes	yes	yes	yes	bank	yes	bank
+sym-grk-006	\varepsilon	greek_lower	2 \varepsilon + 1	no	no	no	yes	bank	yes	bank
+sym-grk-007	\zeta	greek_lower	2 \zeta + 1	yes	yes	yes	yes	bank	yes	bank
+sym-grk-008	\eta	greek_lower	2 \eta + 1	yes	yes	yes	yes	bank	yes	bank
+sym-grk-009	\theta	greek_lower	2 \theta + 1	yes	yes	yes	yes	bank	yes	bank
+sym-grk-010	\vartheta	greek_lower	2 \vartheta + 1	yes	yes	yes	yes	bank	yes	bank
+sym-grk-011	\iota	greek_lower	2 \iota + 1	yes	yes	yes	yes	bank	yes	bank
+sym-grk-012	\kappa	greek_lower	2 \kappa + 1	yes	yes	yes	yes	bank	yes	bank
+sym-grk-013	\lambda	greek_lower	2 \lambda + 1	yes	yes	yes	yes	bank	yes	bank
+sym-grk-014	\mu	greek_lower	2 \mu + 1	yes	yes	yes	yes	bank	yes	bank
+sym-grk-015	\nu	greek_lower	2 \nu + 1	yes	yes	yes	yes	bank	yes	bank
+sym-grk-016	\xi	greek_lower	2 \xi + 1	yes	yes	yes	yes	bank	yes	bank
+sym-grk-017	\pi	greek_lower	2 \pi + 1	yes	yes	yes	yes	bank	yes	bank
+sym-grk-018	\varpi	greek_lower	2 \varpi + 1	yes	yes	yes	yes	bank	yes	bank
+sym-grk-019	\rho	greek_lower	2 \rho + 1	yes	yes	yes	yes	bank	yes	bank
+sym-grk-020	\varrho	greek_lower	2 \varrho + 1	no	no	no	yes	lookalike	yes	bank+lookalike
+sym-grk-021	\sigma	greek_lower	2 \sigma + 1	yes	yes	yes	yes	bank	yes	bank
+sym-grk-022	\varsigma	greek_lower	2 \varsigma + 1	yes	yes	yes	yes	bank	yes	bank
+sym-grk-023	\tau	greek_lower	2 \tau + 1	yes	yes	yes	yes	bank	yes	bank
+sym-grk-024	\upsilon	greek_lower	2 \upsilon + 1	yes	yes	yes	yes	bank	yes	bank
+sym-grk-025	\phi	greek_lower	2 \phi + 1	yes	yes	yes	yes	bank	yes	bank
+sym-grk-026	\varphi	greek_lower	2 \varphi + 1	yes	yes	yes	yes	bank	yes	bank
+sym-grk-027	\chi	greek_lower	2 \chi + 1	yes	yes	yes	yes	bank	yes	bank
+sym-grk-028	\psi	greek_lower	2 \psi + 1	yes	yes	yes	yes	bank	yes	bank
+sym-grk-029	\omega	greek_lower	2 \omega + 1	yes	yes	yes	yes	bank	yes	bank
+sym-GRK-001	\Gamma	greek_upper	2 \Gamma + 1	yes	yes	yes	yes	bank	yes	bank
+sym-GRK-002	\Delta	greek_upper	2 \Delta + 1	yes	yes	yes	yes	bank	yes	bank
+sym-GRK-003	\Theta	greek_upper	2 \Theta + 1	yes	yes	yes	yes	bank	yes	bank
+sym-GRK-004	\Lambda	greek_upper	2 \Lambda + 1	yes	yes	yes	yes	bank	yes	bank
+sym-GRK-005	\Xi	greek_upper	2 \Xi + 1	yes	yes	yes	yes	bank	yes	bank
+sym-GRK-006	\Pi	greek_upper	2 \Pi + 1	yes	yes	yes	yes	bank	yes	bank
+sym-GRK-007	\Sigma	greek_upper	2 \Sigma + 1	yes	yes	yes	yes	bank	yes	bank
+sym-GRK-008	\Upsilon	greek_upper	2 \Upsilon + 1	yes	yes	yes	yes	bank	yes	bank
+sym-GRK-009	\Phi	greek_upper	2 \Phi + 1	yes	yes	yes	yes	bank	yes	bank
+sym-GRK-010	\Psi	greek_upper	2 \Psi + 1	yes	yes	yes	yes	bank	yes	bank
+sym-GRK-011	\Omega	greek_upper	2 \Omega + 1	yes	yes	yes	yes	bank	yes	bank
+sym-op-001	+	operator	a + b	yes	yes	yes	yes	bank	yes	bank
+sym-op-002	-	operator	a - b	yes	yes	yes	yes	bank	yes	bank
+sym-op-003	\pm	operator	a \pm b	yes	yes	yes	yes	bank	yes	bank
+sym-op-004	\mp	operator	a \mp b	yes	yes	yes	yes	bank	yes	bank
+sym-op-005	\times	operator	a \times b	yes	yes	yes	yes	bank	yes	bank
+sym-op-006	\div	operator	a \div b	yes	yes	yes	yes	bank	yes	bank
+sym-op-007	\cdot	operator	a \cdot b	yes	yes	yes	yes	bank	yes	bank
+sym-op-008	*	operator	a * b	yes	yes	yes	yes	bank	yes	bank
+sym-op-009	/	operator	a / b	yes	yes	yes	yes	bank	yes	bank
+sym-op-010	\ast	operator	a \ast b	no	no	no	yes	bank	yes	bank
+sym-op-011	\star	operator	a \star b	no	no	no	yes	lookalike	yes	bank+lookalike
+sym-op-012	\circ	operator	a \circ b	yes	yes	yes	yes	bank	yes	bank
+sym-op-013	\bullet	operator	a \bullet b	yes	yes	yes	yes	bank	yes	bank
+sym-op-014	\oplus	operator	a \oplus b	yes	yes	yes	yes	bank	yes	bank
+sym-op-015	\ominus	operator	a \ominus b	yes	yes	yes	yes	bank	yes	bank
+sym-op-016	\otimes	operator	a \otimes b	yes	yes	yes	yes	bank	yes	bank
+sym-op-017	\odot	operator	a \odot b	yes	yes	yes	yes	bank	yes	bank
+sym-op-018	\oslash	operator	a \oslash b	no	no	no	no	outline	no	bank+outline
+sym-op-019	\cap	operator	a \cap b	yes	yes	yes	yes	bank	yes	bank
+sym-op-020	\cup	operator	a \cup b	yes	yes	yes	yes	bank	yes	bank
+sym-op-021	\setminus	operator	a \setminus b	no	no	no	yes	lookalike	yes	bank+lookalike
+sym-op-022	\wedge	operator	a \wedge b	yes	yes	yes	yes	bank	yes	bank
+sym-op-023	\vee	operator	a \vee b	yes	yes	yes	yes	bank	yes	bank
+sym-op-024	\sqcup	operator	a \sqcup b	no	no	no	no	outline	no	bank+outline
+sym-op-025	\sqcap	operator	a \sqcap b	no	no	no	no	outline	no	bank+outline
+sym-op-026	\uplus	operator	a \uplus b	no	no	no	no	outline	no	bank+outline
+sym-op-027	\dagger	operator	a \dagger b	yes	yes	yes	yes	bank	yes	bank
+sym-op-028	\ddagger	operator	a \ddagger b	no	no	no	no	outline	no	bank+outline
+sym-op-029	\amalg	operator	a \amalg b	no	no	no	no	outline	no	bank+outline
+sym-op-030	\wr	operator	a \wr b	no	no	no	no	outline	no	bank+outline
+sym-rel-001	=	relation	a = b	yes	yes	yes	yes	bank	yes	bank
+sym-rel-002	\ne	relation	a \ne b	yes	yes	yes	yes	bank	yes	bank
+sym-rel-003	<	relation	a < b	yes	yes	yes	yes	bank	yes	bank
+sym-rel-004	>	relation	a > b	yes	yes	yes	yes	bank	yes	bank
+sym-rel-005	\le	relation	a \le b	yes	yes	yes	yes	bank	yes	bank
+sym-rel-006	\ge	relation	a \ge b	yes	yes	yes	yes	bank	yes	bank
+sym-rel-007	\ll	relation	a \ll b	yes	yes	yes	yes	bank	yes	bank
+sym-rel-008	\gg	relation	a \gg b	yes	yes	yes	yes	bank	yes	bank
+sym-rel-009	\approx	relation	a \approx b	yes	yes	yes	yes	bank	yes	bank
+sym-rel-010	\sim	relation	a \sim b	yes	yes	yes	yes	bank	yes	bank
+sym-rel-011	\simeq	relation	a \simeq b	yes	yes	yes	yes	bank	yes	bank
+sym-rel-012	\cong	relation	a \cong b	yes	yes	yes	yes	bank	yes	bank
+sym-rel-013	\equiv	relation	a \equiv b	yes	yes	yes	yes	bank	yes	bank
+sym-rel-014	\propto	relation	a \propto b	yes	yes	yes	yes	bank	yes	bank
+sym-rel-015	\doteq	relation	a \doteq b	no	no	no	no	outline	no	bank+outline
+sym-rel-016	\prec	relation	a \prec b	no	no	no	no	outline	no	bank+outline
+sym-rel-017	\succ	relation	a \succ b	no	no	no	no	outline	no	bank+outline
+sym-rel-018	\preceq	relation	a \preceq b	no	no	no	no	outline	no	bank+outline
+sym-rel-019	\succeq	relation	a \succeq b	no	no	no	no	outline	no	bank+outline
+sym-rel-020	\parallel	relation	a \parallel b	no	no	no	yes	lookalike	yes	bank+lookalike
+sym-rel-021	\perp	relation	a \perp b	yes	yes	yes	yes	bank	yes	bank
+sym-rel-022	\mid	relation	a \mid b	no	no	no	yes	lookalike	yes	bank+lookalike
+sym-rel-023	\nmid	relation	a \nmid b	no	no	no	no	outline	no	bank+outline
+sym-rel-024	\models	relation	a \models b	yes	yes	yes	yes	bank	yes	bank
+sym-rel-025	\vdash	relation	a \vdash b	yes	yes	yes	yes	bank	yes	bank
+sym-rel-026	\Vdash	relation	a \Vdash b	yes	yes	yes	yes	bank	yes	bank
+sym-rel-027	\dashv	relation	a \dashv b	no	no	no	no	outline	no	bank+outline
+sym-rel-028	\asymp	relation	a \asymp b	no	no	no	no	outline	no	bank+outline
+sym-rel-029	\triangleq	relation	a \triangleq b	yes	yes	yes	yes	bank	yes	bank
+sym-rel-030	\lesssim	relation	a \lesssim b	no	no	no	no	outline	no	bank+outline
+sym-rel-031	\gtrsim	relation	a \gtrsim b	no	no	no	no	outline	no	bank+outline
+sym-rel-032	\bowtie	relation	a \bowtie b	no	no	no	no	outline	no	bank+outline
+sym-syn-001	\neq	synonym	a \neq b	no	yes	no	yes	bank	yes	bank
+sym-syn-002	\leq	synonym	a \leq b	no	yes	no	yes	bank	yes	bank
+sym-syn-003	\geq	synonym	a \geq b	no	yes	no	yes	bank	yes	bank
+sym-syn-004	\lnot	synonym	\lnot p	no	yes	no	yes	bank	yes	bank
+sym-syn-005	\gets	synonym	a \gets b	no	yes	no	yes	bank	yes	bank
+sym-syn-006	\lbrace	synonym	\lbrace a \rbrace	no	yes	no	yes	bank	yes	bank
+sym-syn-007	\vert	synonym	\vert x \vert	no	yes	no	yes	bank	yes	bank
+sym-syn-008	\Vert	synonym	\Vert x \Vert	no	yes	no	yes	bank	yes	bank
+sym-set-001	\in	set_logic	x \in A	yes	yes	yes	yes	bank	yes	bank
+sym-set-002	\notin	set_logic	x \notin A	yes	yes	yes	yes	bank	yes	bank
+sym-set-003	\ni	set_logic	A \ni x	yes	yes	yes	yes	bank	yes	bank
+sym-set-004	\subset	set_logic	A \subset B	yes	yes	yes	yes	bank	yes	bank
+sym-set-005	\supset	set_logic	A \supset B	yes	yes	yes	yes	bank	yes	bank
+sym-set-006	\subseteq	set_logic	A \subseteq B	yes	yes	yes	yes	bank	yes	bank
+sym-set-007	\supseteq	set_logic	A \supseteq B	yes	yes	yes	yes	bank	yes	bank
+sym-set-008	\subsetneq	set_logic	A \subsetneq B	yes	yes	yes	yes	bank	yes	bank
+sym-set-009	\sqsubseteq	set_logic	a \sqsubseteq b	yes	yes	yes	no	outline	no	bank+outline
+sym-set-010	\emptyset	set_logic	A = \emptyset	yes	yes	yes	yes	bank	yes	bank
+sym-set-011	\varnothing	set_logic	A = \varnothing	no	no	no	yes	bank	yes	bank
+sym-set-012	\forall	set_logic	\forall x P	yes	yes	yes	yes	bank	yes	bank
+sym-set-013	\exists	set_logic	\exists x P	yes	yes	yes	yes	bank	yes	bank
+sym-set-014	\nexists	set_logic	\nexists x P	no	no	no	no	outline	no	bank+outline
+sym-set-015	\neg	set_logic	\neg p	yes	yes	yes	yes	bank	yes	bank
+sym-set-016	\land	set_logic	p \land q	no	yes	no	yes	bank	yes	bank
+sym-set-017	\lor	set_logic	p \lor q	no	yes	no	yes	bank	yes	bank
+sym-set-018	\top	set_logic	p = \top	yes	yes	yes	yes	bank	yes	bank
+sym-set-019	\bot	set_logic	p = \bot	no	no	no	yes	bank	yes	bank
+sym-set-020	\therefore	set_logic	\therefore p	no	no	no	no	outline	no	bank+outline
+sym-set-021	\because	set_logic	\because p	no	no	no	no	outline	no	bank+outline
+sym-set-022	\complement	set_logic	A^{\complement}	no	no	no	no	outline	no	bank+outline
+sym-arr-001	\to	arrow	a \to b	no	yes	no	yes	bank	yes	bank
+sym-arr-002	\rightarrow	arrow	a \rightarrow b	yes	yes	yes	yes	bank	yes	bank
+sym-arr-003	\leftarrow	arrow	a \leftarrow b	yes	yes	yes	yes	bank	yes	bank
+sym-arr-004	\leftrightarrow	arrow	a \leftrightarrow b	yes	yes	yes	yes	bank	yes	bank
+sym-arr-005	\Rightarrow	arrow	a \Rightarrow b	yes	yes	yes	yes	bank	yes	bank
+sym-arr-006	\Leftarrow	arrow	a \Leftarrow b	no	no	no	no	outline	no	bank+outline
+sym-arr-007	\Leftrightarrow	arrow	a \Leftrightarrow b	yes	yes	yes	yes	bank	yes	bank
+sym-arr-008	\iff	arrow	a \iff b	yes	yes	yes	yes	bank	yes	bank
+sym-arr-009	\implies	arrow	a \implies b	no	yes	no	yes	bank	yes	bank
+sym-arr-010	\mapsto	arrow	a \mapsto b	yes	yes	yes	yes	bank	yes	bank
+sym-arr-011	\longrightarrow	arrow	a \longrightarrow b	yes	yes	yes	yes	bank	yes	bank
+sym-arr-012	\longleftarrow	arrow	a \longleftarrow b	no	no	no	yes	lookalike	yes	bank+lookalike
+sym-arr-013	\Longrightarrow	arrow	a \Longrightarrow b	no	no	no	yes	lookalike	yes	bank+lookalike
+sym-arr-014	\Longleftrightarrow	arrow	a \Longleftrightarrow b	no	no	no	yes	lookalike	yes	bank+lookalike
+sym-arr-015	\uparrow	arrow	a \uparrow b	no	no	no	no	outline	no	bank+outline
+sym-arr-016	\downarrow	arrow	a \downarrow b	no	no	no	no	outline	no	bank+outline
+sym-arr-017	\updownarrow	arrow	a \updownarrow b	no	no	no	no	outline	no	bank+outline
+sym-arr-018	\Uparrow	arrow	a \Uparrow b	no	no	no	no	outline	no	bank+outline
+sym-arr-019	\Downarrow	arrow	a \Downarrow b	no	no	no	no	outline	no	bank+outline
+sym-arr-020	\nearrow	arrow	a \nearrow b	no	no	no	no	outline	no	bank+outline
+sym-arr-021	\searrow	arrow	a \searrow b	no	no	no	no	outline	no	bank+outline
+sym-arr-022	\swarrow	arrow	a \swarrow b	no	no	no	no	outline	no	bank+outline
+sym-arr-023	\nwarrow	arrow	a \nwarrow b	no	no	no	no	outline	no	bank+outline
+sym-arr-024	\hookrightarrow	arrow	a \hookrightarrow b	yes	yes	yes	yes	bank	yes	bank
+sym-arr-025	\rightleftharpoons	arrow	a \rightleftharpoons b	yes	yes	yes	yes	bank	yes	bank
+sym-arr-026	\leadsto	arrow	a \leadsto b	no	no	no	no	outline	no	bank+outline
+sym-del-001	(	delimiter	( a + b )	yes	yes	yes	yes	bank	yes	bank
+sym-del-002	)	delimiter	( a + b )	yes	yes	yes	yes	bank	yes	bank
+sym-del-003	[	delimiter	[ a , b ]	yes	yes	yes	yes	bank	yes	bank
+sym-del-004	]	delimiter	[ a , b ]	yes	yes	yes	yes	bank	yes	bank
+sym-del-005	\{	delimiter	\{ a , b \}	yes	yes	yes	yes	bank	yes	bank
+sym-del-006	\}	delimiter	\{ a , b \}	yes	yes	yes	yes	bank	yes	bank
+sym-del-007	|	delimiter	| x |	yes	yes	yes	yes	bank	yes	bank
+sym-del-008	\|	delimiter	\| x \|	yes	yes	yes	yes	bank	yes	bank
+sym-del-009	\langle	delimiter	\langle x , y \rangle	yes	yes	yes	yes	bank	yes	bank
+sym-del-010	\rangle	delimiter	\langle x , y \rangle	yes	yes	yes	yes	bank	yes	bank
+sym-del-011	\lfloor	delimiter	\lfloor x \rfloor	yes	yes	yes	yes	bank	yes	bank
+sym-del-012	\rfloor	delimiter	\lfloor x \rfloor	yes	yes	yes	yes	bank	yes	bank
+sym-del-013	\lceil	delimiter	\lceil x \rceil	yes	yes	yes	yes	bank	yes	bank
+sym-del-014	\rceil	delimiter	\lceil x \rceil	yes	yes	yes	yes	bank	yes	bank
+sym-del-015	\backslash	delimiter	A \backslash B	yes	yes	yes	yes	bank	yes	bank
+sym-big-001	\sum	big_operator	\sum_{i=1}^{n} a_{i}	yes	yes	yes	yes	bank	yes	bank
+sym-big-002	\prod	big_operator	\prod_{i=1}^{n} a_{i}	yes	yes	yes	yes	bank	yes	bank
+sym-big-003	\coprod	big_operator	\coprod_{i=1}^{n} A_{i}	no	no	no	no	outline	no	bank+outline
+sym-big-004	\int	big_operator	\int_{0}^{1} f ( x ) d x	yes	yes	yes	yes	bank	yes	bank
+sym-big-005	\iint	big_operator	\iint_{D} f d A	yes	yes	yes	yes	bank	yes	bank
+sym-big-006	\iiint	big_operator	\iiint_{V} f d V	no	no	no	no	outline	no	bank+outline
+sym-big-007	\oint	big_operator	\oint_{C} F d r	yes	yes	yes	yes	bank	yes	bank
+sym-big-008	\bigcup	big_operator	\bigcup_{i=1}^{n} A_{i}	yes	yes	yes	yes	bank	yes	bank
+sym-big-009	\bigcap	big_operator	\bigcap_{i=1}^{n} A_{i}	yes	yes	yes	yes	bank	yes	bank
+sym-big-010	\bigoplus	big_operator	\bigoplus_{i=1}^{n} V_{i}	yes	yes	yes	yes	bank	yes	bank
+sym-big-011	\bigotimes	big_operator	\bigotimes_{i=1}^{n} V_{i}	no	no	no	no	outline	no	bank+outline
+sym-big-012	\bigvee	big_operator	\bigvee_{i=1}^{n} p_{i}	yes	yes	yes	yes	bank	yes	bank
+sym-big-013	\bigwedge	big_operator	\bigwedge_{i=1}^{n} p_{i}	yes	yes	yes	yes	bank	yes	bank
+sym-big-014	\bigsqcup	big_operator	\bigsqcup_{i=1}^{n} A_{i}	no	no	no	no	outline	no	bank+outline
+sym-big-015	\bigodot	big_operator	\bigodot_{i=1}^{n} V_{i}	no	no	no	no	outline	no	bank+outline
+sym-acc-001	\hat{a}	accent	\hat{a} + 1	yes	yes	yes	yes	bank	yes	bank
+sym-acc-002	\bar{a}	accent	\bar{a} + 1	no	yes	no	yes	bank+procedural	yes	bank+procedural
+sym-acc-003	\tilde{a}	accent	\tilde{a} + 1	yes	yes	yes	yes	bank	yes	bank
+sym-acc-004	\vec{a}	accent	\vec{a} + 1	yes	yes	yes	yes	bank	yes	bank
+sym-acc-005	\dot{a}	accent	\dot{a} + 1	yes	yes	yes	yes	bank	yes	bank
+sym-acc-006	\ddot{a}	accent	\ddot{a} + 1	no	no	no	yes	bank+procedural	yes	bank+procedural
+sym-acc-007	\acute{a}	accent	\acute{a} + 1	no	no	no	yes	bank+procedural	yes	bank+procedural
+sym-acc-008	\grave{a}	accent	\grave{a} + 1	no	no	no	yes	bank+procedural	yes	bank+procedural
+sym-acc-009	\breve{a}	accent	\breve{a} + 1	no	no	no	no	bank+outline	no	bank+outline
+sym-acc-010	\check{a}	accent	\check{a} + 1	no	no	no	yes	bank+procedural	yes	bank+procedural
+sym-acc-011	\widehat{ab}	accent	\widehat{ab} + 1	no	no	no	yes	bank	yes	bank
+sym-acc-012	\widetilde{ab}	accent	\widetilde{ab} + 1	no	no	no	yes	bank	yes	bank
+sym-acc-013	a'	accent	a' ( x ) = 0	no	yes	no	yes	bank	yes	bank
+sym-acc-014	a''	accent	a'' ( x ) = 0	no	yes	no	yes	bank	yes	bank
+sym-acc-015	\prime	accent	f^{\prime} ( x )	yes	yes	yes	yes	bank	yes	bank
+sym-dots-001	\ldots	dots	x_{1} , \ldots , x_{n}	no	yes	no	yes	procedural	yes	bank+procedural
+sym-dots-002	\cdots	dots	x_{1} + \cdots + x_{n}	no	yes	no	yes	procedural	yes	bank+procedural
+sym-dots-003	\dots	dots	x_{1} , \dots , x_{n}	no	yes	no	yes	procedural	yes	bank+procedural
+sym-dots-004	\vdots	dots	\begin{matrix} a \\ \vdots \\ b \end{matrix}	yes	yes	yes	yes	bank	yes	bank
+sym-dots-005	\ddots	dots	\begin{matrix} a & 0 \\ 0 & \ddots \end{matrix}	no	no	no	yes	procedural	yes	bank+procedural
+sym-pun-001	.	punctuation	x = 1 . 5	yes	yes	yes	yes	bank	yes	bank
+sym-pun-002	,	punctuation	f ( x , y )	yes	yes	yes	yes	bank	yes	bank
+sym-pun-003	:	punctuation	f : A \to B	yes	yes	no	yes	bank	yes	bank
+sym-pun-004	;	punctuation	f ( x ; y )	yes	yes	yes	yes	bank	yes	bank
+sym-pun-005	!	punctuation	n ! = 1	yes	yes	yes	yes	bank	yes	bank
+sym-pun-006	?	punctuation	x = ?	yes	yes	yes	yes	bank	yes	bank
+sym-pun-007	'	punctuation	x' = 1	no	yes	no	yes	bank	yes	bank
+sym-misc-001	\infty	misc	x \to \infty	yes	yes	no	yes	bank	yes	bank
+sym-misc-002	\partial	misc	\partial f / \partial x	yes	yes	yes	yes	bank	yes	bank
+sym-misc-003	\nabla	misc	\nabla f = 0	yes	yes	yes	yes	bank	yes	bank
+sym-misc-004	\hbar	misc	E = \hbar \omega	yes	yes	yes	yes	bank	yes	bank
+sym-misc-005	\ell	misc	\ell = 2	no	no	no	yes	lookalike	yes	bank+lookalike
+sym-misc-006	\aleph	misc	\aleph_{0} < c	yes	yes	yes	yes	bank	yes	bank
+sym-misc-007	\beth	misc	\beth_{1} = c	no	no	no	no	outline	no	bank+outline
+sym-misc-008	\Re	misc	\Re z = 0	no	no	no	yes	lookalike	yes	bank+lookalike
+sym-misc-009	\Im	misc	\Im z = 0	no	no	no	yes	lookalike	yes	bank+lookalike
+sym-misc-010	\wp	misc	\wp ( z )	no	no	no	no	outline	no	bank+outline
+sym-misc-011	\angle	misc	\angle A B C	yes	yes	yes	yes	bank	yes	bank
+sym-misc-012	\triangle	misc	\triangle A B C	yes	yes	yes	no	outline	no	bank+outline
+sym-misc-013	\square	misc	p \square	no	no	no	no	outline	no	bank+outline
+sym-misc-014	\diamond	misc	a \diamond b	no	no	no	no	outline	no	bank+outline
+sym-misc-015	\bigcirc	misc	a \bigcirc b	yes	yes	yes	no	outline	no	bank+outline
+sym-misc-016	\%	misc	50 \%	yes	yes	yes	yes	bank	yes	bank
+sym-misc-017	\#	misc	\# A = 3	yes	yes	yes	yes	bank	yes	bank
+sym-misc-018	\&	misc	a \& b	yes	yes	yes	yes	bank	yes	bank
+sym-misc-019	\_	misc	a \_ b	yes	yes	yes	yes	procedural	yes	bank+procedural
+sym-misc-020	\$	misc	5 \$	no	no	no	no	outline	no	bank+outline
+sym-misc-021	^{\circ}	misc	90^{\circ}	yes	yes	yes	yes	bank	yes	bank
+sym-misc-022	\S	misc	\S 3	no	no	no	no	outline	no	bank+outline
+sym-misc-023	\checkmark	misc	p \checkmark	no	no	no	no	outline	no	bank+outline
+sym-misc-024	\flat	misc	a \flat	no	no	no	no	outline	no	bank+outline
+sym-misc-025	\sharp	misc	a \sharp	no	no	no	no	outline	no	bank+outline
+sym-misc-026	\natural	misc	a \natural	no	no	no	no	outline	no	bank+outline
+sym-misc-027	\imath	misc	\imath + 1	no	no	no	no	outline	no	bank+outline
+sym-misc-028	\jmath	misc	\jmath + 1	no	no	no	no	outline	no	bank+outline
+sym-bb-001	\mathbb{A}	blackboard	x \in \mathbb{A}	yes	yes	yes	yes	bank	yes	bank
+sym-bb-002	\mathbb{B}	blackboard	x \in \mathbb{B}	yes	yes	yes	yes	lookalike	yes	bank+lookalike
+sym-bb-003	\mathbb{C}	blackboard	x \in \mathbb{C}	yes	yes	yes	yes	bank	yes	bank
+sym-bb-004	\mathbb{D}	blackboard	x \in \mathbb{D}	yes	yes	yes	yes	lookalike	yes	bank+lookalike
+sym-bb-005	\mathbb{E}	blackboard	x \in \mathbb{E}	yes	yes	yes	yes	bank	yes	bank
+sym-bb-006	\mathbb{F}	blackboard	x \in \mathbb{F}	yes	yes	yes	yes	bank	yes	bank
+sym-bb-007	\mathbb{G}	blackboard	x \in \mathbb{G}	yes	yes	yes	yes	lookalike	yes	bank+lookalike
+sym-bb-008	\mathbb{H}	blackboard	x \in \mathbb{H}	yes	yes	yes	yes	lookalike	yes	bank+lookalike
+sym-bb-009	\mathbb{I}	blackboard	x \in \mathbb{I}	yes	yes	yes	yes	bank	yes	bank
+sym-bb-010	\mathbb{J}	blackboard	x \in \mathbb{J}	yes	yes	yes	yes	lookalike	yes	bank+lookalike
+sym-bb-011	\mathbb{K}	blackboard	x \in \mathbb{K}	yes	yes	yes	yes	bank	yes	bank
+sym-bb-012	\mathbb{L}	blackboard	x \in \mathbb{L}	yes	yes	yes	yes	bank	yes	bank
+sym-bb-013	\mathbb{M}	blackboard	x \in \mathbb{M}	yes	yes	yes	yes	lookalike	yes	bank+lookalike
+sym-bb-014	\mathbb{N}	blackboard	x \in \mathbb{N}	yes	yes	yes	yes	bank	yes	bank
+sym-bb-015	\mathbb{O}	blackboard	x \in \mathbb{O}	yes	yes	yes	yes	lookalike	yes	bank+lookalike
+sym-bb-016	\mathbb{P}	blackboard	x \in \mathbb{P}	yes	yes	yes	yes	bank	yes	bank
+sym-bb-017	\mathbb{Q}	blackboard	x \in \mathbb{Q}	yes	yes	yes	yes	bank	yes	bank
+sym-bb-018	\mathbb{R}	blackboard	x \in \mathbb{R}	yes	yes	yes	yes	bank	yes	bank
+sym-bb-019	\mathbb{S}	blackboard	x \in \mathbb{S}	yes	yes	yes	yes	bank	yes	bank
+sym-bb-020	\mathbb{T}	blackboard	x \in \mathbb{T}	yes	yes	yes	yes	bank	yes	bank
+sym-bb-021	\mathbb{U}	blackboard	x \in \mathbb{U}	yes	yes	yes	yes	lookalike	yes	bank+lookalike
+sym-bb-022	\mathbb{V}	blackboard	x \in \mathbb{V}	yes	yes	yes	yes	lookalike	yes	bank+lookalike
+sym-bb-023	\mathbb{W}	blackboard	x \in \mathbb{W}	yes	yes	yes	yes	bank	yes	bank
+sym-bb-024	\mathbb{X}	blackboard	x \in \mathbb{X}	yes	yes	yes	yes	bank	yes	bank
+sym-bb-025	\mathbb{Y}	blackboard	x \in \mathbb{Y}	yes	yes	yes	yes	lookalike	yes	bank+lookalike
+sym-bb-026	\mathbb{Z}	blackboard	x \in \mathbb{Z}	yes	yes	yes	yes	bank	yes	bank
+sym-cal-001	\mathcal{A}	calligraphic	x \in \mathcal{A}	no	no	no	yes	bank	yes	bank
+sym-cal-002	\mathcal{B}	calligraphic	x \in \mathcal{B}	no	no	no	yes	bank	yes	bank
+sym-cal-003	\mathcal{C}	calligraphic	x \in \mathcal{C}	no	no	no	yes	bank	yes	bank
+sym-cal-004	\mathcal{D}	calligraphic	x \in \mathcal{D}	no	no	no	yes	bank	yes	bank
+sym-cal-005	\mathcal{E}	calligraphic	x \in \mathcal{E}	no	no	no	yes	bank	yes	bank
+sym-cal-006	\mathcal{F}	calligraphic	x \in \mathcal{F}	no	no	no	yes	bank	yes	bank
+sym-cal-007	\mathcal{G}	calligraphic	x \in \mathcal{G}	no	no	no	yes	bank	yes	bank
+sym-cal-008	\mathcal{H}	calligraphic	x \in \mathcal{H}	no	no	no	yes	bank	yes	bank
+sym-cal-009	\mathcal{I}	calligraphic	x \in \mathcal{I}	no	no	no	yes	bank	yes	bank
+sym-cal-010	\mathcal{J}	calligraphic	x \in \mathcal{J}	no	no	no	yes	bank	yes	bank
+sym-cal-011	\mathcal{K}	calligraphic	x \in \mathcal{K}	no	no	no	yes	bank	yes	bank
+sym-cal-012	\mathcal{L}	calligraphic	x \in \mathcal{L}	no	no	no	yes	bank	yes	bank
+sym-cal-013	\mathcal{M}	calligraphic	x \in \mathcal{M}	no	no	no	yes	bank	yes	bank
+sym-cal-014	\mathcal{N}	calligraphic	x \in \mathcal{N}	no	no	no	yes	bank	yes	bank
+sym-cal-015	\mathcal{O}	calligraphic	x \in \mathcal{O}	no	no	no	yes	bank	yes	bank
+sym-cal-016	\mathcal{P}	calligraphic	x \in \mathcal{P}	no	no	no	yes	bank	yes	bank
+sym-cal-017	\mathcal{Q}	calligraphic	x \in \mathcal{Q}	no	no	no	yes	bank	yes	bank
+sym-cal-018	\mathcal{R}	calligraphic	x \in \mathcal{R}	no	no	no	yes	bank	yes	bank
+sym-cal-019	\mathcal{S}	calligraphic	x \in \mathcal{S}	no	no	no	yes	bank	yes	bank
+sym-cal-020	\mathcal{T}	calligraphic	x \in \mathcal{T}	no	no	no	yes	bank	yes	bank
+sym-cal-021	\mathcal{U}	calligraphic	x \in \mathcal{U}	no	no	no	yes	bank	yes	bank
+sym-cal-022	\mathcal{V}	calligraphic	x \in \mathcal{V}	no	no	no	yes	bank	yes	bank
+sym-cal-023	\mathcal{W}	calligraphic	x \in \mathcal{W}	no	no	no	yes	bank	yes	bank
+sym-cal-024	\mathcal{X}	calligraphic	x \in \mathcal{X}	no	no	no	yes	bank	yes	bank
+sym-cal-025	\mathcal{Y}	calligraphic	x \in \mathcal{Y}	no	no	no	yes	bank	yes	bank
+sym-cal-026	\mathcal{Z}	calligraphic	x \in \mathcal{Z}	no	no	no	yes	bank	yes	bank
+sym-frak-001	\mathfrak{a}	fraktur	x \in \mathfrak{a}	no	no	no	yes	bank	yes	bank
+sym-frak-002	\mathfrak{g}	fraktur	x \in \mathfrak{g}	no	no	no	yes	bank	yes	bank
+sym-frak-003	\mathfrak{p}	fraktur	x \in \mathfrak{p}	no	no	no	yes	bank	yes	bank
+sym-frak-004	\mathfrak{A}	fraktur	x \in \mathfrak{A}	no	no	no	yes	bank	yes	bank
+sym-frak-005	\mathfrak{S}	fraktur	x \in \mathfrak{S}	no	no	no	yes	bank	yes	bank
+sym-rm-001	\mathrm{d}	upright	\int f \mathrm{d} x	no	yes	no	yes	bank	yes	bank
+sym-rm-002	\mathrm{e}	upright	\mathrm{e}^{x}	no	yes	no	yes	bank	yes	bank
+sym-rm-003	\mathrm{i}	upright	\mathrm{i}^{2} = -1	no	yes	no	yes	bank	yes	bank

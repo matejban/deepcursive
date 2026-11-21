@@ -28,7 +28,7 @@ not a column.
 
 - `symbols.tsv`: `id, latex, category, carrier, in_model_vocab,
   in_model_vocab_after_rewrite, carrier_in_model_vocab, in_renderer,
-  renderer_how, carrier_in_renderer, carrier_renderer_how, in_tinf_bank`.
+  renderer_how, carrier_in_renderer, carrier_renderer_how`.
 - `formulas.tsv`: `id, level, constructs, latex, tokens_in_model_vocab,
   in_model_vocab_after_rewrite, in_renderer, renderer_how, n_tokens,
   oov_tokens`.
@@ -49,8 +49,8 @@ Flags were computed, not written by hand (2026-11-21):
   example `\mathcal{A}` written as a plain `A`), so `yes` is not a pass.
   `\begin{aligned}` is handled by the document renderer, not the formula
   engine, so it is `no` here.
-- `in_tinf_bank`: the personal style pack `tinf` has this exact label; other
-  symbols fall back to the generic hand.
+- Personal style pack membership (for `style:IME`) is computed at run time
+  from the loaded style pack rather than stored as a static TSV column.
 
 ### Model input rewrite rules (`rewrite_for_model`)
 
@@ -88,6 +88,18 @@ their meaning stay out-of-vocabulary (`izvan rječnika`).
    `\overbrace`, `\underbrace`, `\overset`, `\stackrel`, `\xrightarrow`,
    `\substack`. Stripping `\mathbf{x}` to `x` or `\operatorname{...}` to
    variable letters changes the formula, so those items remain out-of-vocab.
+
+### Benchmark-only equivalent spellings (`bench_canonicalize`)
+
+Model canonicalization (`deepcursive.latexnorm.canonicalize`) is NOT modified
+for these cases. When scoring judge predictions in the benchmark, the runner
+additionally treats the following visually identical spellings as equivalent:
+
+- `\iff` ↔ `\Leftrightarrow`
+- `\perp` ↔ `\bot`
+- `\longrightarrow` ↔ `\rightarrow`
+- Decimal comma between digits (`3{,}14`, `3,14`) ↔ decimal point (`3.14`);
+  non-decimal commas (e.g. `f(x, y)`) are unaffected.
 
 ### Frequency weights
 

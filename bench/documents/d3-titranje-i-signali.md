@@ -24,7 +24,7 @@ $$x(t) = \frac{a_0}{2} + \sum_{n=1}^{\infty} \left( a_n \cos \frac{2\pi n t}{T} 
 
 Za pravokutni signal amplitude 1 vrijedi $b_n = \frac{4}{\pi n}$ za neparne $n$, inače $0$:
 
-$$x(t) = \frac{4}{\pi} \left( \sin \omega t + \frac{1}{3} \sin 3\omega t + \frac{1}{5} \sin 5\omega t + \frac{1}{7} \sin 7\omega t + \frac{1}{9} \sin 9\omega t + \frac{1}{11} \sin 11\omega t + \frac{1}{13} \sin 13\omega t + \cdots \right).$$
+$$x(t) = \frac{4}{\pi} \sin \omega t + \frac{4}{3\pi} \sin 3\omega t + \frac{4}{5\pi} \sin 5\omega t + \frac{4}{7\pi} \sin 7\omega t + \frac{4}{9\pi} \sin 9\omega t + \frac{4}{11\pi} \sin 11\omega t + \frac{4}{13\pi} \sin 13\omega t + \cdots.$$
 
 | veličina | oznaka | jedinica |
 |---|---|---|

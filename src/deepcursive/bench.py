@@ -121,7 +121,6 @@ class SymbolBenchItem:
     renderer_how: str
     carrier_in_renderer: bool
     carrier_renderer_how: str
-    in_tinf_bank: bool
 
 
 @dataclass(frozen=True)
@@ -179,7 +178,6 @@ def load_symbols_tsv(path: str | Path | None = None, *, limit: int | None = None
                 renderer_how=r["renderer_how"],
                 carrier_in_renderer=_yn(r["carrier_in_renderer"]),
                 carrier_renderer_how=r["carrier_renderer_how"],
-                in_tinf_bank=_yn(r["in_tinf_bank"]),
             )
         )
     return items
@@ -397,6 +395,36 @@ def rewrite_for_model(latex: str) -> str:
 
 
 # ---------------------------------------------------------------------------
+# Benchmark-only equivalent spellings (latexnorm.canonicalize is untouched)
+# ---------------------------------------------------------------------------
+
+BENCH_EQUIVALENT_TOKENS: dict[str, str] = {
+    r"\iff": r"\Leftrightarrow",
+    r"\bot": r"\perp",
+    r"\longrightarrow": r"\rightarrow",
+}
+
+_BENCH_EQUIV_CMD_RE = re.compile(r"\\(?:iff|bot|longrightarrow)(?![a-zA-Z])")
+_BENCH_DECIMAL_COMMA_RE = re.compile(r"(?<=\d),(?=\d)")
+
+
+def bench_canonicalize(latex: str) -> str:
+    """Canonicalize LaTeX for benchmark scoring only (does not alter ``latexnorm``).
+
+    Applies :func:`deepcursive.latexnorm.canonicalize` followed by the
+    benchmark-only equivalent spellings documented in ``bench/README.md``:
+    - ``\\iff`` <-> ``\\Leftrightarrow``
+    - ``\\perp`` <-> ``\\bot``
+    - ``\\longrightarrow`` <-> ``\\rightarrow``
+    - decimal comma between digits (``3{,}14`` / ``3,14``) <-> decimal point (``3.14``).
+    """
+    s = canonicalize(latex)
+    s = _BENCH_EQUIV_CMD_RE.sub(lambda m: BENCH_EQUIVALENT_TOKENS[m.group(0)], s)
+    s = _BENCH_DECIMAL_COMMA_RE.sub(".", s)
+    return s
+
+
+# ---------------------------------------------------------------------------
 # Symbol alignment and pass rules
 # ---------------------------------------------------------------------------
 
@@ -498,9 +526,9 @@ def symbol_matched_in_carrier(
     pred_latex: str,
 ) -> bool:
     """Return True if the target symbol is matched at the right place in ``carrier_latex``."""
-    sym_canon = canonicalize(symbol_latex)
-    ref_canon = canonicalize(carrier_latex)
-    pred_canon = canonicalize(pred_latex)
+    sym_canon = bench_canonicalize(symbol_latex)
+    ref_canon = bench_canonicalize(carrier_latex)
+    pred_canon = bench_canonicalize(pred_latex)
     sym_toks = tokenize(sym_canon)
     ref_toks = tokenize(ref_canon)
     pred_toks = tokenize(pred_canon)
@@ -525,8 +553,8 @@ def symbol_matched_in_carrier(
 
 def symbol_alone_matched(symbol_latex: str, pred_latex: str) -> bool:
     """Return True if a standalone symbol prediction matches (allowing confusable groups)."""
-    ref_c = canonicalize(symbol_latex).strip()
-    pred_c = canonicalize(pred_latex).strip()
+    ref_c = bench_canonicalize(symbol_latex).strip()
+    pred_c = bench_canonicalize(pred_latex).strip()
     if not ref_c or not pred_c:
         return False
     if ref_c == pred_c:
@@ -1420,7 +1448,7 @@ def _evaluate_symbol_items(
         seed_preds: list[str] = []
         seed_passed: list[bool] = []
         seed_cers: list[float] = []
-        ref_canon = canonicalize(item.carrier)
+        ref_canon = bench_canonicalize(item.carrier)
         ref_toks = tokenize(ref_canon)
 
         if supported:
@@ -1429,7 +1457,7 @@ def _evaluate_symbol_items(
                 seed_preds.append(pred_raw)
                 ok = symbol_matched_in_carrier(item.latex, item.carrier, pred_raw)
                 seed_passed.append(ok)
-                ops = token_edit_ops(ref_toks, tokenize(canonicalize(pred_raw)))
+                ops = token_edit_ops(ref_toks, tokenize(bench_canonicalize(pred_raw)))
                 seed_cers.append(ops.distance / max(len(ref_toks), 1))
 
         pass_count = sum(seed_passed)
@@ -1444,7 +1472,7 @@ def _evaluate_symbol_items(
                 "pass_count": pass_count,
                 "supported": supported,
                 "font_substituted": _uses_font_substitution(item.latex, item.carrier_renderer_how),
-                "pred_canon": canonicalize(seed_preds[0]) if seed_preds else None,
+                "pred_canon": bench_canonicalize(seed_preds[0]) if seed_preds else None,
             }
             new_print_cal[item.id] = p_entry
             p_cal = p_entry
@@ -1477,14 +1505,14 @@ def _evaluate_symbol_items(
                     else "nepodržano"
                 )
             elif _uses_font_substitution(item.latex, item.carrier_renderer_how) and is_renderer:
-                detail = f"zamjena u rendereru ({item.renderer_how}) -> pročitano: {canonicalize(first_fail_pred) if first_fail_pred else ''}"
+                detail = f"zamjena u rendereru ({item.renderer_how}) -> pročitano: {bench_canonicalize(first_fail_pred) if first_fail_pred else ''}"
             else:
-                pred_sample = canonicalize(first_fail_pred) if first_fail_pred else ""
+                pred_sample = bench_canonicalize(first_fail_pred) if first_fail_pred else ""
                 detail = f"pročitano '{pred_sample}' umjesto '{ref_canon}' ({pass_count}/{num_seeds} sjemena)"
 
         matches_print_pred: bool | None = None
         if supported and seed_preds and p_cal and p_cal.get("pred_canon"):
-            matches_print_pred = canonicalize(seed_preds[0]) == p_cal["pred_canon"]
+            matches_print_pred = bench_canonicalize(seed_preds[0]) == p_cal["pred_canon"]
 
         # Standalone personal check for style:IME
         sym_in_personal = False
@@ -1557,7 +1585,7 @@ def _evaluate_symbol_items(
                         pr = fb_preds.get((idx, k), "")
                         fb_seed_preds.append(pr)
                         fb_seed_passed.append(symbol_matched_in_carrier(item.latex, item.carrier, pr))
-                        ops = token_edit_ops(ref_toks, tokenize(canonicalize(pr)))
+                        ops = token_edit_ops(ref_toks, tokenize(bench_canonicalize(pr)))
                         fb_seed_cers.append(ops.distance / max(len(ref_toks), 1))
                 fb_pc = sum(fb_seed_passed)
                 fb_pass = fb_sup and (fb_pc >= thresh)
@@ -1783,9 +1811,10 @@ def _evaluate_formula_items(
 
     for idx, item in enumerate(items):
         weight = formula_frequency_weight(item.latex, token_freqs)
-        ref_canon = canonicalize(item.latex)
+        model_ref_canon = canonicalize(item.latex)
+        ref_canon = bench_canonicalize(item.latex)
         ref_toks = tokenize(ref_canon)
-        content_toks = [t for t in ref_toks if t not in ("{", "}")]
+        content_toks = [t for t in tokenize(model_ref_canon) if t not in ("{", "}")]
         p_cal = print_cal.get(item.id)
         cands = candidates_per_item[idx]
         supported = bool(cands and cands[0].supported and all(c.supported for c in cands))
@@ -1798,7 +1827,7 @@ def _evaluate_formula_items(
             for k in range(len(seeds)):
                 pred_raw = main_preds.get((idx, k), "")
                 seed_preds.append(pred_raw)
-                pred_canon = canonicalize(pred_raw)
+                pred_canon = bench_canonicalize(pred_raw)
                 ops = token_edit_ops(ref_toks, tokenize(pred_canon))
                 seed_passed.append(ops.distance == 0)
                 seed_cers.append(ops.distance / max(len(ref_toks), 1))
@@ -1816,7 +1845,7 @@ def _evaluate_formula_items(
                 "pass_count": pass_count,
                 "supported": supported,
                 "font_substituted": _uses_font_substitution(item.latex, item.renderer_how),
-                "pred_canon": canonicalize(seed_preds[0]) if seed_preds else None,
+                "pred_canon": bench_canonicalize(seed_preds[0]) if seed_preds else None,
             }
             new_print_cal[item.id] = p_entry
             p_cal = p_entry
@@ -1849,9 +1878,9 @@ def _evaluate_formula_items(
                     else "nepodržano"
                 )
             elif _uses_font_substitution(item.latex, item.renderer_how) and is_renderer:
-                detail = f"zamjena u rendereru ({item.renderer_how}) -> pročitano: {canonicalize(first_fail_pred) if first_fail_pred else ''}"
+                detail = f"zamjena u rendereru ({item.renderer_how}) -> pročitano: {bench_canonicalize(first_fail_pred) if first_fail_pred else ''}"
             else:
-                pred_sample = canonicalize(first_fail_pred) if first_fail_pred else ""
+                pred_sample = bench_canonicalize(first_fail_pred) if first_fail_pred else ""
                 detail = (
                     f"CER={mean_cer:.3f}, točno {pass_count}/{num_seeds} sjemena "
                     f"(pročitano: '{pred_sample[:60]}')"
@@ -1861,9 +1890,9 @@ def _evaluate_formula_items(
 
         matches_print_pred: bool | None = None
         if supported and seed_preds and p_cal and p_cal.get("pred_canon"):
-            matches_print_pred = canonicalize(seed_preds[0]) == p_cal["pred_canon"]
+            matches_print_pred = bench_canonicalize(seed_preds[0]) == p_cal["pred_canon"]
 
-        seen_in_train = ref_canon in train_seen_labels if train_seen_labels else None
+        seen_in_train = model_ref_canon in train_seen_labels if train_seen_labels else None
 
         rec = {
             "id": item.id,
@@ -1924,7 +1953,7 @@ def _evaluate_formula_items(
                     for k in range(len(seeds)):
                         pr = fb_preds.get((idx, k), "")
                         fb_seed_preds.append(pr)
-                        ops = token_edit_ops(ref_toks, tokenize(canonicalize(pr)))
+                        ops = token_edit_ops(ref_toks, tokenize(bench_canonicalize(pr)))
                         fb_seed_passed.append(ops.distance == 0)
                         fb_seed_cers.append(ops.distance / max(len(ref_toks), 1))
                 fb_pc = sum(fb_seed_passed)
