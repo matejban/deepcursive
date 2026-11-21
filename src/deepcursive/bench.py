@@ -700,32 +700,24 @@ def load_or_build_token_frequencies(
     return freqs
 
 
-DEFAULT_UNKNOWN_TOKEN_WEIGHT = 1e-7
-
-
-def _unknown_token_floor(token_freqs: Mapping[str, float]) -> float:
-    """Smallest positive frequency in ``token_freqs`` (or fixed small floor if none)."""
-    positives = [float(v) for v in token_freqs.values() if float(v) > 0.0]
-    return min(positives) if positives else DEFAULT_UNKNOWN_TOKEN_WEIGHT
-
-
 def symbol_frequency_weight(symbol_latex: str, token_freqs: Mapping[str, float]) -> float | None:
     """Relative frequency weight of a symbol in MathWriting ``train``.
 
-    Returns ``None`` when ``token_freqs`` is empty (dataset unavailable).
-    Otherwise returns the observed relative frequency of the symbol's primary
-    token, or the smallest observed positive frequency in ``token_freqs``
-    (never ``0.0``) when the token is absent or has non-positive frequency.
+    Returns ``None`` when ``token_freqs`` is empty (dataset unavailable) or
+    when any token of the symbol (after :func:`rewrite_for_model`) is absent
+    from ``token_freqs`` or has non-positive frequency. Otherwise returns the
+    observed relative frequency of the symbol's primary token.
     """
     if not token_freqs:
         return None
-    floor = _unknown_token_floor(token_freqs)
     rew = rewrite_for_model(symbol_latex)
     toks = [t for t in tokenize(rew) if t not in ("{", "}", "^", "_")]
     if not toks:
         toks = tokenize(rew) or tokenize(symbol_latex)
     if not toks:
-        return floor
+        return None
+    if any(float(token_freqs.get(t, 0.0)) <= 0.0 for t in toks):
+        return None
     # Primary token of the symbol (e.g. \hat for \hat{a}, \prime for a')
     primary = toks[0]
     for tok in toks:
@@ -733,30 +725,30 @@ def symbol_frequency_weight(symbol_latex: str, token_freqs: Mapping[str, float])
             primary = tok
             break
     val = float(token_freqs.get(primary, 0.0))
-    return val if val > 0.0 else floor
+    return val if val > 0.0 else None
 
 
 def formula_frequency_weight(formula_latex: str, token_freqs: Mapping[str, float]) -> float | None:
     """Geometric mean of token frequencies of a formula in MathWriting ``train``.
 
-    Returns ``None`` when ``token_freqs`` is empty (dataset unavailable).
-    Each token (after :func:`rewrite_for_model`, excluding ``{`` and ``}``) uses
-    its observed relative frequency in ``train``; any token absent from
-    ``train`` or with non-positive frequency receives the smallest observed
-    positive frequency in ``token_freqs`` so an item's weight is never ``0.0``
-    and rare or unseen items remain in the weighted-coverage denominator.
+    Returns ``None`` when ``token_freqs`` is empty (dataset unavailable) or
+    when any token of the formula (after :func:`rewrite_for_model`, excluding
+    ``{`` and ``}``) is absent from ``token_freqs`` or has non-positive
+    frequency. Weighted coverage is computed strictly over items where all
+    tokens are known in ``train``.
     """
     if not token_freqs:
         return None
-    floor = _unknown_token_floor(token_freqs)
     rew = rewrite_for_model(formula_latex)
     toks = [t for t in tokenize(rew) if t not in ("{", "}")]
     if not toks:
-        return floor
-    vals = [
-        v if (v := float(token_freqs.get(t, 0.0))) > 0.0 else floor
-        for t in toks
-    ]
+        return None
+    vals: list[float] = []
+    for t in toks:
+        v = float(token_freqs.get(t, 0.0))
+        if v <= 0.0:
+            return None
+        vals.append(v)
     return float(math.exp(sum(math.log(v) for v in vals) / len(vals)))
 
 
@@ -1237,6 +1229,10 @@ def _aggregation_summary(
             "possible": 0,
             "coverage": 0.0,
             "weighted_coverage": None,
+            "weighted_count": 0,
+            "unweighted_count": 0,
+            "unweighted_passed": 0,
+            "unweighted_coverage": None,
             "possible_coverage": 0.0,
             "coverage_excluding_blind": 0.0,
             "relative_to_print_matches": 0,
@@ -1253,12 +1249,18 @@ def _aggregation_summary(
     passed = sum(1 for r in records if r["passed"])
     possible = sum(1 for r in records if r["possible"])
 
-    if all(r.get("weight") is not None for r in records):
-        w_total = sum(float(r["weight"]) for r in records)
-        w_pass = sum(float(r["weight"]) for r in records if r["passed"])
+    weighted_records = [r for r in records if r.get("weight") is not None]
+    unweighted_records = [r for r in records if r.get("weight") is None]
+    weighted_count = len(weighted_records)
+    unweighted_count = len(unweighted_records)
+    if weighted_records:
+        w_total = sum(float(r["weight"]) for r in weighted_records)
+        w_pass = sum(float(r["weight"]) for r in weighted_records if r["passed"])
         weighted_cov = (w_pass / w_total) if w_total > 0.0 else None
     else:
         weighted_cov = None
+    unweighted_passed = sum(1 for r in unweighted_records if r["passed"])
+    unweighted_cov = (unweighted_passed / unweighted_count) if unweighted_count > 0 else None
 
     non_blind = total - judge_blind
     cov_no_blind = (passed / non_blind) if non_blind > 0 else 0.0
@@ -1282,6 +1284,10 @@ def _aggregation_summary(
         "possible": possible,
         "coverage": round(passed / total, 4),
         "weighted_coverage": round(weighted_cov, 4) if weighted_cov is not None else None,
+        "weighted_count": weighted_count,
+        "unweighted_count": unweighted_count,
+        "unweighted_passed": unweighted_passed,
+        "unweighted_coverage": round(unweighted_cov, 4) if unweighted_cov is not None else None,
         "possible_coverage": round(possible / total, 4),
         "coverage_excluding_blind": round(cov_no_blind, 4),
         "mean_cer": round(sum(cers) / len(cers), 4) if cers else None,
@@ -1667,12 +1673,19 @@ def _evaluate_symbol_items(
 
     result: dict[str, Any] = {
         "summary": summary,
+        "unweighted_summary": _aggregation_summary([r for r in records if r.get("weight") is None]),
         "by_category": by_category,
         "items": records,
     }
     if sys_spec.kind == "model":
         result["strict_summary"] = _aggregation_summary(strict_records)
         result["fallback_summary"] = _aggregation_summary(fallback_records)
+        result["strict_unweighted_summary"] = _aggregation_summary(
+            [r for r in strict_records if r.get("weight") is None]
+        )
+        result["fallback_unweighted_summary"] = _aggregation_summary(
+            [r for r in fallback_records if r.get("weight") is None]
+        )
     return result
 
 
@@ -2081,6 +2094,7 @@ def _evaluate_formula_items(
 
     result: dict[str, Any] = {
         "summary": _aggregation_summary(records),
+        "unweighted_summary": _aggregation_summary([r for r in records if r.get("weight") is None]),
         "by_level": by_level,
         "by_construct": by_construct,
         "level4_stress": level4_stress,
@@ -2089,6 +2103,12 @@ def _evaluate_formula_items(
     if sys_spec.kind == "model":
         result["strict_summary"] = _aggregation_summary(strict_records)
         result["fallback_summary"] = _aggregation_summary(fallback_records)
+        result["strict_unweighted_summary"] = _aggregation_summary(
+            [r for r in strict_records if r.get("weight") is None]
+        )
+        result["fallback_unweighted_summary"] = _aggregation_summary(
+            [r for r in fallback_records if r.get("weight") is None]
+        )
         if train_seen_labels:
             result["seen_in_train_summary"] = _aggregation_summary(
                 [r for r in records if r.get("seen_in_train") is True]
@@ -2361,10 +2381,27 @@ def _pct(val: float | None) -> str:
     return f"{100.0 * val:.1f} %"
 
 
-def _pct_weighted(val: float | None, weights_available: bool) -> str:
+def _hr_nad_stavkama(n: int) -> str:
+    if n % 10 == 1 and n % 100 != 11:
+        return f"nad {n} stavkom"
+    if 2 <= (n % 10) <= 4 and not (12 <= (n % 100) <= 14):
+        return f"nad {n} stavke"
+    return f"nad {n} stavki"
+
+
+def _pct_weighted_summary(summary: Mapping[str, Any], weights_available: bool) -> str:
     if not weights_available:
         return "težine nisu dostupne"
-    return _pct(val)
+    w_cov = summary.get("weighted_coverage")
+    w_n = int(summary.get("weighted_count", 0))
+    u_n = int(summary.get("unweighted_count", 0))
+    return f"{_pct(w_cov)} ({_hr_nad_stavkama(w_n)}; {u_n} bez težine)"
+
+
+def _get_unweighted_summary(part_data: Mapping[str, Any]) -> dict[str, Any]:
+    if "unweighted_summary" in part_data:
+        return part_data["unweighted_summary"]
+    return _aggregation_summary([r for r in part_data.get("items", []) if r.get("weight") is None])
 
 
 def format_bench_report_markdown(report: Mapping[str, Any]) -> str:
@@ -2375,7 +2412,6 @@ def format_bench_report_markdown(report: Mapping[str, Any]) -> str:
     seeds = cfg["seeds"]
     thresh = cfg["reliable_threshold"]
     weights_available = bool(cfg.get("weighted_by_mathwriting_train", False))
-    weight_floor = cfg.get("weight_unknown_token_floor")
 
     lines: list[str] = [
         f"# Izvještaj benchmarka pokrivenosti: `{sys_label}`",
@@ -2403,8 +2439,15 @@ def format_bench_report_markdown(report: Mapping[str, Any]) -> str:
         lines.append(
             f"| {part_titles[pkey]} | {s['total']} | {s['unsupported']} | {s['out_of_vocab']} | "
             f"{s['judge_blind']} | {s['misread']} | {s['passed']} | {s['possible']} | "
-            f"{_pct(s['coverage'])} | {_pct_weighted(s['weighted_coverage'], weights_available)} |"
+            f"{_pct(s['coverage'])} | {_pct_weighted_summary(s, weights_available)} |"
         )
+        if weights_available and int(s.get("unweighted_count", 0)) > 0:
+            u = _get_unweighted_summary(parts[pkey])
+            lines.append(
+                f"| ↳ {part_titles[pkey]} — stavke bez težine | {u['total']} | {u['unsupported']} | "
+                f"{u['out_of_vocab']} | {u['judge_blind']} | {u['misread']} | {u['passed']} | "
+                f"{u['possible']} | {_pct(u['coverage'])} | — (bez težine) |"
+            )
 
     for tkey, ttitle in (("text_hr", "Tekst HR"), ("text_en", "Tekst EN")):
         if tkey in parts:
@@ -2425,13 +2468,13 @@ def format_bench_report_markdown(report: Mapping[str, Any]) -> str:
 
     lines.append("")
     if weights_available:
-        floor_txt = f"`{weight_floor:.2e}`" if isinstance(weight_floor, (int, float)) else "najmanju opaženu učestalost"
         lines.append(
-            "> **Značenje težina (`Ponderirana %`):** za simbole relativna učestalost primarnog tokena u "
-            "MathWriting `train`; za formule geometrijska sredina relativnih učestalosti tokena formule "
-            "(nakon prepisivanja, bez `{` i `}`) u MathWriting `train`. Svaki token kojeg nema u `train` "
-            f"(ili ima učestalost 0) dobiva najmanju opaženu učestalost u `train` ({floor_txt}), tako da "
-            "težina stavke nikad nije 0 i rijetke/nepoznate stavke ostaju u nazivniku."
+            "> **Značenje težina (`Ponderirana %`):** glavna brojka je neponderirana (`Pokrivenost %`). "
+            "Ponderirana pokrivenost računa se **samo** nad stavkama kojima su svi tokeni poznati u "
+            "MathWriting `train` (za simbole relativna učestalost primarnog tokena; za formule geometrijska "
+            "sredina relativnih učestalosti tokena nakon prepisivanja, bez `{` i `}`). Uz svaku ponderiranu "
+            "brojku navedeno je nad koliko je stavki izračunata i koliko ih je bez težine; stavke s nepoznatim "
+            "tokenom nemaju težinu i prikazane su u vlastitom retku s neponderiranom pokrivenošću."
         )
     else:
         lines.append(
@@ -2466,8 +2509,21 @@ def format_bench_report_markdown(report: Mapping[str, Any]) -> str:
                 lines.append(
                     f"| {ptitle} | {mlabel} | {ms['supported']}/{ms['total']} | {unavail} | "
                     f"{ms['passed']} | {ms['possible']} | {_pct(ms['coverage'])} | "
-                    f"{_pct_weighted(ms['weighted_coverage'], weights_available)} |"
+                    f"{_pct_weighted_summary(ms, weights_available)} |"
                 )
+            if weights_available and int(pdata["summary"].get("unweighted_count", 0)) > 0:
+                for ukey, ulabel in (
+                    ("unweighted_summary", "↳ Stavke bez težine (model sam)"),
+                    ("fallback_unweighted_summary", "↳ Stavke bez težine (s rezervom)"),
+                ):
+                    us = pdata.get(ukey)
+                    if not us or us.get("total", 0) == 0:
+                        continue
+                    unavail = us["unsupported"] + us["out_of_vocab"]
+                    lines.append(
+                        f"| {ptitle} | {ulabel} | {us['supported']}/{us['total']} | {unavail} | "
+                        f"{us['passed']} | {us['possible']} | {_pct(us['coverage'])} | — (bez težine) |"
+                    )
 
         if "formulas" in parts and "seen_in_train_summary" in parts["formulas"]:
             s_seen = parts["formulas"]["seen_in_train_summary"]
@@ -2536,7 +2592,14 @@ def format_bench_report_markdown(report: Mapping[str, Any]) -> str:
             lines.append(
                 f"| `{cat}` | {cs['total']} | {cs['unsupported']} | {cs['out_of_vocab']} | "
                 f"{cs['judge_blind']} | {cs['misread']} | {cs['passed']} | {cs['possible']} | "
-                f"{_pct(cs['coverage'])} | {_pct_weighted(cs['weighted_coverage'], weights_available)} |"
+                f"{_pct(cs['coverage'])} | {_pct_weighted_summary(cs, weights_available)} |"
+            )
+        if weights_available and int(sdata["summary"].get("unweighted_count", 0)) > 0:
+            su = _get_unweighted_summary(sdata)
+            lines.append(
+                f"| **Stavke bez težine (ukupno)** | {su['total']} | {su['unsupported']} | "
+                f"{su['out_of_vocab']} | {su['judge_blind']} | {su['misread']} | {su['passed']} | "
+                f"{su['possible']} | {_pct(su['coverage'])} | — (bez težine) |"
             )
 
     # Formulas breakdown by level and construct
@@ -2556,7 +2619,15 @@ def format_bench_report_markdown(report: Mapping[str, Any]) -> str:
             lines.append(
                 f"| Razina {lvl} | {ls['total']} | {ls['unsupported']} | {ls['out_of_vocab']} | "
                 f"{ls['judge_blind']} | {ls['misread']} | {ls['passed']} | {ls['possible']} | "
-                f"{_pct(ls['coverage'])} | {_pct_weighted(ls['weighted_coverage'], weights_available)} | {cer_str} |"
+                f"{_pct(ls['coverage'])} | {_pct_weighted_summary(ls, weights_available)} | {cer_str} |"
+            )
+        if weights_available and int(fdata["summary"].get("unweighted_count", 0)) > 0:
+            fu = _get_unweighted_summary(fdata)
+            fu_cer = f"{fu['mean_cer']:.4f}" if fu.get("mean_cer") is not None else "—"
+            lines.append(
+                f"| **Stavke bez težine (ukupno)** | {fu['total']} | {fu['unsupported']} | "
+                f"{fu['out_of_vocab']} | {fu['judge_blind']} | {fu['misread']} | {fu['passed']} | "
+                f"{fu['possible']} | {_pct(fu['coverage'])} | — (bez težine) | {fu_cer} |"
             )
 
         l4 = fdata.get("level4_stress", {})
@@ -2943,7 +3014,6 @@ def run_benchmark(
             "judge": active_judge.name,
             "raster": dict(raster_cfg),
             "weighted_by_mathwriting_train": bool(token_freqs),
-            "weight_unknown_token_floor": _unknown_token_floor(token_freqs) if token_freqs else None,
             "timestamp_utc": datetime.now(timezone.utc).isoformat(),
             "elapsed_seconds": elapsed,
         },

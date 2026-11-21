@@ -106,17 +106,22 @@ additionally treats the following visually identical spellings as equivalent:
 
 ### Frequency weights
 
-When MathWriting `train` token frequencies are available, weighted coverage
-uses:
-- **Symbols:** relative frequency of the symbol's primary token in `train`.
+The headline metric is always **unweighted** coverage (`Pokrivenost %`). When
+MathWriting `train` token frequencies are available, weighted coverage is
+computed **only** over items whose tokens are all known (with positive
+frequency) in `train`:
+- **Symbols:** relative frequency of the symbol's primary token in `train`
+  (returns `None` if any token of the symbol after `rewrite_for_model` is
+  absent from `train`).
 - **Formulas:** geometric mean of the relative frequencies of the formula's
-  tokens (after `rewrite_for_model`, excluding `{` and `}`) in `train`.
+  tokens (after `rewrite_for_model`, excluding `{` and `}`) in `train`
+  (returns `None` if any token is absent from `train`).
 
-Any token absent from `train` (or with frequency 0) receives the smallest
-observed positive frequency in `train`, so no item ever gets weight 0 and
-rare/unseen items remain in the weighted denominator. When token frequencies
-are unavailable (no dataset), weights are `None` and reports show
-`težine nisu dostupne`.
+Every weighted percentage in `report.md` states how many items it was computed
+over and how many items lacked a weight (e.g. `80.2 % (nad 229 stavki; 33 bez
+težine)`), and items without a weight get their own row with unweighted
+coverage. When token frequencies are unavailable (no dataset), weights are
+`None` and reports show `težine nisu dostupne`.
 
 ### Level 2 design
 

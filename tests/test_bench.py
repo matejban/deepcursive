@@ -365,90 +365,154 @@ def test_bench_model_system_with_oov_and_fallback(tmp_path: Path, synthetic_bank
     assert f_part["fallback_summary"]["supported"] == 5
 
 
-def test_frequency_weights_never_zero_and_geometric_mean():
+def test_frequency_weights_known_tokens_only_and_geometric_mean():
     import math
 
-    freqs = {"x": 0.2, "+": 0.1, "1": 0.05, r"\rare": 1e-5, r"\zero": 0.0}
+    freqs = {"x": 0.2, "+": 0.1, "1": 0.05, r"\hat": 0.01, "a": 0.08, r"\zero": 0.0}
 
-    # Known symbol gets its observed frequency
+    # Known symbol gets its observed primary-token frequency
     assert symbol_frequency_weight("x", freqs) == pytest.approx(0.2)
-    # Missing or zero-frequency symbol gets smallest observed positive frequency (never 0)
-    assert symbol_frequency_weight(r"\oslash", freqs) == pytest.approx(1e-5)
-    assert symbol_frequency_weight(r"\zero", freqs) == pytest.approx(1e-5)
-    # All-zero frequency map still falls back to a positive constant (never 0)
-    w_all_zero = symbol_frequency_weight(r"\oslash", {r"\zero": 0.0})
-    assert w_all_zero is not None and w_all_zero > 0.0
+    assert symbol_frequency_weight(r"\hat{a}", freqs) == pytest.approx(0.01)
+    # Missing or zero-frequency token -> None (no artificial floor)
+    assert symbol_frequency_weight(r"\oslash", freqs) is None
+    assert symbol_frequency_weight(r"\zero", freqs) is None
+    assert symbol_frequency_weight(r"\hat{z}", freqs) is None
+    assert symbol_frequency_weight(r"\oslash", {r"\zero": 0.0}) is None
 
-    # Formula weight is geometric mean of token frequencies
+    # Formula weight is geometric mean when ALL tokens are known
     expected_known = math.exp((math.log(0.2) + math.log(0.1) + math.log(0.05)) / 3.0)
     assert formula_frequency_weight("x + 1", freqs) == pytest.approx(expected_known)
 
-    # Formula containing missing or zero-frequency token still gets positive geometric mean
-    expected_mixed = math.exp((math.log(0.2) + math.log(0.1) + math.log(1e-5)) / 3.0)
-    w_mixed = formula_frequency_weight(r"x + \oslash", freqs)
-    assert w_mixed == pytest.approx(expected_mixed)
-    assert 0.0 < w_mixed < expected_known
-
-    w_zero_tok = formula_frequency_weight(r"x + \zero", freqs)
-    assert w_zero_tok == pytest.approx(expected_mixed)
-
-    w_f_all_zero = formula_frequency_weight(r"\oslash", {r"\zero": 0.0})
-    assert w_f_all_zero is not None and w_f_all_zero > 0.0
+    # Formula with any missing or zero-frequency token gets weight None
+    assert formula_frequency_weight(r"x + \oslash", freqs) is None
+    assert formula_frequency_weight(r"x + \zero", freqs) is None
+    assert formula_frequency_weight(r"\oslash", {r"\zero": 0.0}) is None
 
     # Without dataset (empty token_freqs), weights are unavailable (None)
     assert symbol_frequency_weight("x", {}) is None
     assert formula_frequency_weight("x + 1", {}) is None
 
 
-def test_weighted_coverage_includes_unknown_items_and_no_dataset_report(
+def test_weighted_coverage_excludes_unknown_tokens_and_reports_unweighted_row(
     tmp_path: Path, synthetic_bank, monkeypatch: pytest.MonkeyPatch
 ):
-    # 1) With token frequencies where item 2 ("2") is missing/unknown:
-    #    item 0 ("0") passes, item 1 ("1") passes, item 2 ("2") fails.
-    #    Item 2 must still have positive weight (floor = 0.2) and lower weighted_coverage below 1.0.
-    cache_with_freqs = tmp_path / "cache_freqs"
-    cache_with_freqs.mkdir(parents=True)
-    (cache_with_freqs / "mathwriting_train_token_freqs.json").write_text(
-        json.dumps({"frequencies": {"0": 0.5, "1": 0.2}}),
+    import math
+
+    # Synthetic frequencies where "0", "1", "x", "+" are known and "2" is unknown
+    # (no artificial floor; "2" is supported by renderer so we can flip its pass/fail).
+    bdir = tmp_path / "mini_w"
+    bdir.mkdir()
+    (bdir / "symbols.tsv").write_text(
+        "id\tlatex\tcategory\tcarrier\tin_model_vocab\tin_model_vocab_after_rewrite\t"
+        "carrier_in_model_vocab\tin_renderer\trenderer_how\tcarrier_in_renderer\t"
+        "carrier_renderer_how\n"
+        "s0\t0\tdigit\tx = 0 + y\tyes\tyes\tyes\tyes\tbank\tyes\tbank\n"
+        "s1\t1\tdigit\tx = 1 + y\tyes\tyes\tyes\tyes\tbank\tyes\tbank\n"
+        "s2\t2\tdigit\tx = 2 + y\tyes\tyes\tyes\tyes\tbank\tyes\tbank\n",
         encoding="utf-8",
     )
-    syms3 = load_symbols_tsv(limit=3)
-    judge = FakeJudge([syms3[0].carrier, syms3[1].carrier, "z = 999"], name="fake")
-    out_weighted = tmp_path / "out_weighted"
-    rep_w = run_benchmark(
+    (bdir / "formulas.tsv").write_text(
+        "id\tlevel\tconstructs\tlatex\ttokens_in_model_vocab\tin_model_vocab_after_rewrite\t"
+        "in_renderer\trenderer_how\tn_tokens\toov_tokens\n"
+        "f0\t1\tadd\tx + 0\tyes\tyes\tyes\tbank\t3\t\n"
+        "f1\t1\tadd\tx + 1\tyes\tyes\tyes\tbank\t3\t\n"
+        "f2\t1\tadd\tx + 2\tyes\tyes\tyes\tbank\t3\t\n",
+        encoding="utf-8",
+    )
+
+    cache_with_freqs = tmp_path / "cache_freqs"
+    cache_with_freqs.mkdir(parents=True)
+    freqs = {"0": 0.6, "1": 0.4, "x": 0.3, "+": 0.2}
+    (cache_with_freqs / "mathwriting_train_token_freqs.json").write_text(
+        json.dumps({"frequencies": freqs}),
+        encoding="utf-8",
+    )
+
+    expected_f0_w = math.exp((math.log(0.3) + math.log(0.2) + math.log(0.6)) / 3.0)
+    expected_f1_w = math.exp((math.log(0.3) + math.log(0.2) + math.log(0.4)) / 3.0)
+    expected_form_wcov = round(expected_f0_w / (expected_f0_w + expected_f1_w), 4)
+
+    # Run 1: known item 0 passes, known item 1 fails, unknown-token item 2 FAILS
+    judge_fail = FakeJudge(
+        ["x = 0 + y", "z = 9", "z = 9", "x + 0", "z", "z"],
+        name="fake",
+    )
+    out_fail = tmp_path / "out_fail"
+    rep_fail = run_benchmark(
         system="print",
-        parts="symbols",
-        out_dir=out_weighted,
+        parts="symbols,formulas",
+        out_dir=out_fail,
         seeds=[0],
-        limit=3,
-        judge=judge,
+        judge=judge_fail,
+        bench_dir=bdir,
         bank=synthetic_bank,
         cache_dir=cache_with_freqs,
     )
-    assert rep_w["config"]["weighted_by_mathwriting_train"] is True
-    sym_items = rep_w["parts"]["symbols"]["items"]
-    assert sym_items[2]["weight"] == pytest.approx(0.2)
-    # (0.5 + 0.2) / (0.5 + 0.2 + 0.2) = 0.7 / 0.9 = 0.7778
-    assert rep_w["parts"]["symbols"]["summary"]["weighted_coverage"] == pytest.approx(
-        round(0.7 / 0.9, 4)
-    )
-    md_w = (out_weighted / "report.md").read_text(encoding="utf-8")
-    assert "geometrijska sredina" in md_w.lower()
-    assert "najmanju opaženu učestalost" in md_w.lower()
 
-    # 2) Without dataset (DEEPCURSIVE_DATA=/nonexistent and empty cache):
-    #    weights are None and report explicitly says "težine nisu dostupne".
+    # Run 2: known item 0 passes, known item 1 fails, unknown-token item 2 PASSES
+    judge_pass = FakeJudge(
+        ["x = 0 + y", "z = 9", "x = 2 + y", "x + 0", "z", "x + 2"],
+        name="fake",
+    )
+    out_pass = tmp_path / "out_pass"
+    rep_pass = run_benchmark(
+        system="print",
+        parts="symbols,formulas",
+        out_dir=out_pass,
+        seeds=[0],
+        judge=judge_pass,
+        bench_dir=bdir,
+        bank=synthetic_bank,
+        cache_dir=cache_with_freqs,
+    )
+
+    for rep, unk_passed in ((rep_fail, False), (rep_pass, True)):
+        assert rep["config"]["weighted_by_mathwriting_train"] is True
+        # Symbols: item s2 has weight None and NEVER changes weighted_coverage (0.6 / 1.0 = 0.6)
+        s_part = rep["parts"]["symbols"]
+        assert s_part["items"][2]["weight"] is None
+        s_sum = s_part["summary"]
+        assert s_sum["weighted_coverage"] == pytest.approx(0.6)
+        assert s_sum["weighted_count"] == 2
+        assert s_sum["unweighted_count"] == 1
+        assert s_sum["coverage"] == pytest.approx(round((2 if unk_passed else 1) / 3, 4))
+        assert s_part["unweighted_summary"]["total"] == 1
+        assert s_part["unweighted_summary"]["passed"] == (1 if unk_passed else 0)
+        assert s_part["unweighted_summary"]["coverage"] == pytest.approx(1.0 if unk_passed else 0.0)
+
+        # Formulas: item f2 has weight None and NEVER changes weighted_coverage
+        f_part = rep["parts"]["formulas"]
+        assert f_part["items"][2]["weight"] is None
+        f_sum = f_part["summary"]
+        assert f_sum["weighted_coverage"] == pytest.approx(expected_form_wcov)
+        assert f_sum["weighted_count"] == 2
+        assert f_sum["unweighted_count"] == 1
+        assert f_sum["coverage"] == pytest.approx(round((2 if unk_passed else 1) / 3, 4))
+        assert f_part["unweighted_summary"]["total"] == 1
+        assert f_part["unweighted_summary"]["passed"] == (1 if unk_passed else 0)
+        assert f_part["unweighted_summary"]["coverage"] == pytest.approx(1.0 if unk_passed else 0.0)
+
+    md_fail = (out_fail / "report.md").read_text(encoding="utf-8")
+    md_pass = (out_pass / "report.md").read_text(encoding="utf-8")
+    assert "nad 2 stavke; 1 bez težine" in md_fail
+    assert "stavke bez težine" in md_fail.lower()
+    assert "0.0 %" in md_fail
+    assert "100.0 %" in md_pass
+    assert "najmanju opaženu učestalost" not in md_fail.lower()
+
+    # Without dataset (DEEPCURSIVE_DATA=/nonexistent and empty cache):
+    # weights are None and report explicitly says "težine nisu dostupne".
     monkeypatch.setenv("DEEPCURSIVE_DATA", "/nonexistent")
     empty_cache = tmp_path / "empty_cache"
     out_nodata = tmp_path / "out_nodata"
-    judge2 = FakeJudge([syms3[0].carrier, syms3[1].carrier, "z = 999"], name="fake")
+    judge_nd = FakeJudge(["x = 0 + y", "z = 9", "z = 9"], name="fake")
     rep_nd = run_benchmark(
         system="print",
         parts="symbols",
         out_dir=out_nodata,
         seeds=[0],
-        limit=3,
-        judge=judge2,
+        judge=judge_nd,
+        bench_dir=bdir,
         bank=synthetic_bank,
         cache_dir=empty_cache,
     )
