@@ -381,7 +381,7 @@ def test_mine_notes_script_is_generic(synthetic_bank, data_dir, tmp_path, capsys
     pdf.write_bytes(make_pdf([{"contents": [("\n".join(ops).encode("ascii"), False)],
                                "attrs": f"/MediaBox [0 0 400 {int(page_h)}]"}]))
 
-    # Self-contained transcriptions JSON (no retci.json / transkripcija.json needed).
+    # Self-contained transcriptions JSON (no separate lines file needed).
     all_pts = np.concatenate(sim.strokes)
     bbox = [float(all_pts[:, 0].min()) - 2, float(all_pts[:, 1].min()) - 2,
             float(all_pts[:, 0].max()) + 2, float(all_pts[:, 1].max()) + 2]
