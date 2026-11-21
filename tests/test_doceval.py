@@ -42,7 +42,7 @@ from deepcursive.doceval.runner import (
     resolve_inputs,
 )
 from deepcursive.document import Issue
-from deepcursive.layout import LayoutOptions, LineBaseline, PlacedBlock
+from deepcursive.layout import LayoutOptions, LineBaseline, PlacedBlock, layout_preset
 from deepcursive.pdf import GRID_PITCH, PAGE_HEIGHT, PAGE_WIDTH, STROKE_WIDTH, Page, render_pdf
 from deepcursive.remarkable import extract_strokes
 from deepcursive.render import kind_of, parse, render_document
@@ -175,15 +175,20 @@ x = 1
 
 
 def test_layout_instrumentation_keeps_pdf_byte_identical(synthetic_bank):
-    """Adding LayoutInfo must not alter any stroke, RNG draw, or PDF byte."""
+    """Adding LayoutInfo must not alter any stroke, RNG draw, or PDF byte in airy or compact layouts."""
     expected_sha256 = {
-        0: "ec3b3be2c919113ec3c972ec3d75d1ba1cd85f961515b305e628f9cc3470aec0",
-        1: "bbd89033466c8538a19a03b7229c40451e55095a8c920eb6f877538a9e922d4f",
+        ("airy", 0): "6f43b07989f32011c1152dfbd11e3d205797ae02c3cefd7e6f761fde6c4199d1",
+        ("airy", 1): "dd42d933623737ccd5d01e224de377d2014fe9b9abf92403cd62ae5ac34d1edd",
+        ("compact", 0): "ec3b3be2c919113ec3c972ec3d75d1ba1cd85f961515b305e628f9cc3470aec0",
+        ("compact", 1): "bbd89033466c8538a19a03b7229c40451e55095a8c920eb6f877538a9e922d4f",
     }
     doc = parse(_SAMPLE_TEX, "latex")
-    for seed, expected in expected_sha256.items():
-        res = render_document(doc, seed=seed, bank=synthetic_bank)
+    for (preset, seed), expected in expected_sha256.items():
+        res = render_document(doc, seed=seed, bank=synthetic_bank, options=layout_preset(preset))
         assert hashlib.sha256(res.pdf).hexdigest() == expected
+        if preset == "airy":
+            res_default = render_document(doc, seed=seed, bank=synthetic_bank)
+            assert res_default.pdf == res.pdf
         assert res.layout is not None
         assert res.layout.table_cells_source == 4
         assert res.layout.table_cells_rendered == 4
@@ -193,19 +198,77 @@ def test_layout_instrumentation_keeps_pdf_byte_identical(synthetic_bank):
         assert {"table_rule", "footnote_rule"} <= roles
         assert all(len(b.strokes) > 0 for b in res.layout.blocks)
         assert len(res.layout.baselines) >= 10
+        # Every rendered page stroke is accounted for in LayoutInfo.blocks.
+        for p_idx, page in enumerate(res.pages):
+            recorded = sum(len(b.strokes) for b in res.layout.blocks if b.page == p_idx)
+            assert recorded == len(page.strokes)
+
+
+def test_layout_info_records_airy_paths(synthetic_bank):
+    """LayoutInfo passively records geometry for airy-specific layout paths."""
+    tex = r"""\documentclass{article}\begin{document}
+\section{Poglavlje s g i y}
+Odlomak s prvom bilješkom\footnote{Prva kratka bilješka.} i drugom\footnote{Druga bilješka s razlomkom $\frac{a+b}{c+d}$.}.
+\begin{itemize}\item Prva stavka\item Druga stavka\end{itemize}
+\begin{tabular}{|p{4cm}|p{4cm}|}
+\hline
+Dugi tekst u prvoj ćeliji koji se mora prelomiti u više redaka & Kratko \\
+\hline
+\end{tabular}
+\begin{verbatim}
+very_long_monospaced_identifier_name_that_triggers_sheared_fit_scaling = 1234567890
+\end{verbatim}
+\end{document}"""
+    doc = parse(tex, "latex")
+    opt = layout_preset("airy")
+    res = render_document(doc, seed=0, bank=synthetic_bank, options=opt)
+    assert res.layout is not None
+
+    # Every stroke on every page is captured in LayoutInfo.blocks.
+    for p_idx, page in enumerate(res.pages):
+        recorded = sum(len(b.strokes) for b in res.layout.blocks if b.page == p_idx)
+        assert recorded == len(page.strokes)
+
+    # Tall footnotes use _note_layout non-uniform grid baselines.
+    fn_baselines = [b.y for b in res.layout.baselines if b.kind == "footnote"]
+    assert len(fn_baselines) >= 2
+    assert any((b - a) > opt.pitch + 1e-3 for a, b in zip(fn_baselines, fn_baselines[1:]))
+
+    # Multi-line table cells in airy layout record per-line baselines using ys (>= 2 rows when unscaled).
+    cell_baselines = [b.y for b in res.layout.baselines if b.kind == "cell"]
+    assert len(cell_baselines) >= 3
+    assert any((b - a) >= 2.0 * opt.pitch - 1e-3 for a, b in zip(cell_baselines, cell_baselines[1:]))
+    assert res.layout.table_cells_source == res.layout.table_cells_rendered == 2
+
+    # Sheared/scaled code line is recorded as kind="code".
+    code_blocks = [b for b in res.layout.blocks if b.kind == "code"]
+    assert len(code_blocks) == 1 and len(code_blocks[0].strokes) > 0
 
 
 @pytest.mark.data
 def test_layout_instrumentation_keeps_real_docs_byte_identical():
+    """PDF bytes match main byte-for-byte for public docs, seeds 0 & 1, airy & compact."""
     expected = {
-        "examples/primjer.md": "da8a24be6788490580b92aaeb888a4e378dc1c25bc2e12813b415c6a2715d2b9",
-        "examples/zadaca.tex": "72fee332d3e3e352efe1bebeb837a6fae69e006534afae96a74e6761fdc02d76",
+        ("examples/primjer.md", "airy", 0): "c336b453c3d8bba13b7fcad693e67eeffadc9acfdb89236a9c9d60ad899f39d3",
+        ("examples/primjer.md", "airy", 1): "4370ef42042be1923d9a8d5b5937ad63f6cab8cbfe1fadbc23501fe6dc7ce26e",
+        ("examples/primjer.md", "compact", 0): "da8a24be6788490580b92aaeb888a4e378dc1c25bc2e12813b415c6a2715d2b9",
+        ("examples/primjer.md", "compact", 1): "c0cd4f52df17b6e704686be7d16093cef35ae666006a24f823a6c699acf94e00",
+        ("examples/zadaca.tex", "airy", 0): "cb6cdff85e303b9cc3f37719a2d39b97f23a222ec186840d3041bbbaddcb3c64",
+        ("examples/zadaca.tex", "airy", 1): "d2afa90bab4575581bc1cb092c2e60919e79154a7299840407d28170caddd805",
+        ("examples/zadaca.tex", "compact", 0): "72fee332d3e3e352efe1bebeb837a6fae69e006534afae96a74e6761fdc02d76",
+        ("examples/zadaca.tex", "compact", 1): "c72db9408a81483c0c7c162c89088cd659ab6bcc4e7d911fbbf0a0232f1fa6fc",
     }
-    for rel, sha in expected.items():
-        path = REPO_ROOT / rel
-        doc = parse(path.read_text(encoding="utf-8"), kind_of(path))
-        res = render_document(doc, seed=0)
-        assert hashlib.sha256(res.pdf).hexdigest() == sha
+    docs = {
+        rel: parse((REPO_ROOT / rel).read_text(encoding="utf-8"), kind_of(REPO_ROOT / rel))
+        for rel in ("examples/primjer.md", "examples/zadaca.tex")
+    }
+    for (rel, preset, seed), sha in expected.items():
+        res = render_document(docs[rel], seed=seed, options=layout_preset(preset))
+        assert hashlib.sha256(res.pdf).hexdigest() == sha, f"{rel} {preset} seed={seed}"
+        assert res.layout is not None
+        for p_idx, page in enumerate(res.pages):
+            recorded = sum(len(b.strokes) for b in res.layout.blocks if b.page == p_idx)
+            assert recorded == len(page.strokes), f"{rel} {preset} seed={seed} page={p_idx}"
 
 
 # --------------------------------------------------------------------------
