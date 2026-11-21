@@ -6,6 +6,7 @@ import asyncio
 import json
 import os
 import sys
+import unicodedata
 import zipfile
 from pathlib import Path
 
@@ -228,6 +229,29 @@ def test_default_allowed_roots_excludes_filesystem_root(tmp_path, monkeypatch, f
         mcp_tools.napisi(SAMPLE_MD, output_dir="/")
     with pytest.raises(ValueError, match="filesystem root"):
         mcp_tools.napisi(SAMPLE_MD, output_dir=out_dir, allowed_dirs=["/"])
+
+
+def test_napisi_accepts_unicode_nfd_path_under_nfc_root(tmp_path, fake_default_bank):
+    nfc_root = tmp_path / unicodedata.normalize("NFC", "bilješke")
+    nfc_root.mkdir()
+    note = nfc_root / "test.md"
+    note.write_text(SAMPLE_MD, encoding="utf-8")
+
+    nfd_note = tmp_path / unicodedata.normalize("NFD", "bilješke") / "test.md"
+    if not nfd_note.is_file():
+        pytest.skip("filesystem distinguishes NFC and NFD path names")
+
+    out_dir = nfc_root / unicodedata.normalize("NFC", "izlaž")
+    nfd_izlaz = tmp_path / unicodedata.normalize("NFD", "bilješke") / unicodedata.normalize("NFD", "izlaž") / "gotovo.pdf"
+
+    res = mcp_tools.napisi(
+        putanja=nfd_note,
+        izlaz=nfd_izlaz,
+        output_dir=out_dir,
+        allowed_dirs=[nfc_root],
+    )
+    assert Path(res["putanja"]).is_file()
+    assert Path(res["putanja"]).read_bytes().startswith(b"%PDF")
 
 
 def test_popis_stilova_and_dodaj_stil_stub(tmp_path, monkeypatch, synthetic_bank):

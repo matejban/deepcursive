@@ -142,7 +142,7 @@ def _is_within(target: Path, root: Path, *, fold_case: bool = False) -> bool:
 
 
 def _is_within_any(target: Path, roots: Sequence[Path]) -> bool:
-    return any(target == r or target.is_relative_to(r) for r in roots)
+    return any(_is_within(target, r) for r in roots)
 
 
 def _check_protected_output_path(path: Path) -> None:
@@ -214,7 +214,7 @@ def _resolve_output_path(
         else:
             target = base_output_dir / p
     resolved = target.resolve()
-    if not (resolved == base_output_dir or resolved.is_relative_to(base_output_dir)):
+    if not _is_within(resolved, base_output_dir):
         raise ValueError(
             f"output path {str(izlaz)!r} escapes the allowed output directory {str(base_output_dir)!r}"
         )
