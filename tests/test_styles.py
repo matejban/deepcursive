@@ -3,9 +3,11 @@ template -> fill -> export -> build-style -> render with the style."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import zlib
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -788,14 +790,29 @@ def test_shape_features_and_generic_clustering(data_tmp, monkeypatch):
     assert all(info[n].description for n in styles.GENERIC_STYLES)
 
 
-def test_generic_remains_byte_identical_and_generic_styles_differ(data_tmp, synthetic_bank, monkeypatch):
+def test_generic_remains_byte_identical_and_generic_styles_differ(data_tmp, tmp_path, synthetic_bank, monkeypatch):
+    from deepcursive import cli
+    from deepcursive.glyphs import GlyphWriter
+
     monkeypatch.setattr(render_mod, "default_bank", lambda: synthetic_bank)
     monkeypatch.setattr(styles, "default_bank", lambda: _diverse_synthetic_bank())
-    doc = parse("a b x $a + b = x$", "markdown")
+    src = "a b x $a + b = x$\n"
+    doc = parse(src, "markdown")
+    md = tmp_path / "doc.md"
+    md.write_text(src, encoding="utf-8")
     for seed in (0, 3):
-        pdf_default = render_document(doc, seed=seed).pdf
-        pdf_generic = render_document(doc, seed=seed, writer=load_style("generic", seed=seed)).pdf
-        assert pdf_default == pdf_generic
+        # Baseline: explicit GlyphWriter + default layout_preset(), no styles module involvement.
+        baseline = render_document(
+            doc,
+            seed=seed,
+            writer=GlyphWriter(synthetic_bank, style_seed=seed),
+            options=layout_preset(),
+        ).pdf
+        assert load_style("generic", seed=seed) is None
+        out_pdf = tmp_path / f"generic_{seed}.pdf"
+        assert cli.main(["render", str(md), "-o", str(out_pdf), "--style", "generic", "--seed", str(seed)]) == 0
+        assert out_pdf.read_bytes() == baseline
+        assert render_document(doc, seed=seed, writer=load_style("generic", seed=seed)).pdf == baseline
     pdfs = {}
     for name in styles.GENERIC_STYLES:
         w = load_style(name, seed=0)
@@ -807,12 +824,122 @@ def test_generic_remains_byte_identical_and_generic_styles_differ(data_tmp, synt
     assert len(set(pdfs.values())) == len(styles.GENERIC_STYLES)
 
 
+def test_generic_style_meta_isolation_and_max_variants(tmp_path, monkeypatch):
+    # Disk-backed styles in dir A.
+    dir_a = tmp_path / "data_a"
+    dir_b = tmp_path / "data_b"
+    bank_a = _diverse_synthetic_bank()
+    monkeypatch.setenv("DEEPCURSIVE_DATA", str(dir_a))
+    monkeypatch.setattr(styles, "default_bank", lambda: bank_a)
+
+    packs_a = styles.build_generic_styles(min_variants=2, max_variants=3)
+    assert all(len(b.variants("a")) <= 3 for b in packs_a.values())
+    meta_a1 = json.loads((dir_a / "styles" / "generic-1" / "meta.json").read_text(encoding="utf-8"))
+    assert meta_a1["max_variants"] == 3
+
+    # Changing max_variants must invalidate both memory cache and disk meta.json.
+    packs_a5 = styles.build_generic_styles(min_variants=2, max_variants=5)
+    assert any(len(b.variants("a")) > 3 for b in packs_a5.values())
+    meta_a1_5 = json.loads((dir_a / "styles" / "generic-1" / "meta.json").read_text(encoding="utf-8"))
+    assert meta_a1_5["max_variants"] == 5
+
+    # Give dir A a custom description & slant on disk, then run an in-memory build on another bank:
+    # the in-memory build must not pollute _GENERIC_STYLE_META, load_style, or list_styles.
+    meta_path = dir_a / "styles" / "generic-1" / "meta.json"
+    custom = json.loads(meta_path.read_text(encoding="utf-8"))
+    custom["description"] = "custom-dir-a"
+    custom["default_slant"] = 7.25
+    meta_path.write_text(json.dumps(custom), encoding="utf-8")
+
+    # Build an in-memory bank with completely different slant/shape profile.
+    other_inks = {
+        "a": [
+            Ink([np.array([[0.0, 0.0], [10.0, 20.0]], dtype=np.float32) + k])
+            for k in range(10)
+        ]
+    }
+    other_bank = SymbolBank.from_inks(other_inks, name="other")
+    styles.build_generic_styles(other_bank, min_variants=1, max_variants=2)
+    # min_variants=0 with an empty cluster must not raise IndexError.
+    styles.build_generic_styles(other_bank, min_variants=0, max_variants=2)
+
+    w_a = load_style("generic-1", seed=0)
+    assert w_a is not None and w_a.default_slant == 7.25
+    info_a = {s.name: s for s in list_styles()}
+    assert info_a["generic-1"].description == "custom-dir-a"
+
+    # Switching DEEPCURSIVE_DATA to dir_b must not leak dir_a metadata.
+    monkeypatch.setenv("DEEPCURSIVE_DATA", str(dir_b))
+    assert styles._style_meta("generic-1") == {}
+    assert styles._default_description("generic-1", "generic") == ""
+
+
+def test_preview_styles_preserves_closed_loops_and_renders_single_point_dots(data_tmp, tmp_path, monkeypatch):
+    from PIL import Image
+
+    # 1. Closed loops (e.g. font-outline fallback for "O a" on an empty bank) must not collapse to dots.
+    empty_bank = SymbolBank({}, name="empty")
+    doc_oa = parse("O a\n", "markdown")
+    res_oa = render_document(doc_oa, seed=0, bank=empty_bank)
+    raw_strokes = res_oa.pages[0].strokes
+    assert len(raw_strokes) >= 4
+    lines, dots = styles._split_preview_strokes(raw_strokes)
+    assert len(lines) == len(raw_strokes)
+    assert len(dots) == 0
+
+    monkeypatch.setattr(styles, "default_bank", lambda: empty_bank)
+    monkeypatch.setattr(render_mod, "default_bank", lambda: empty_bank)
+    out_loops = tmp_path / "loops"
+    written = styles.preview_styles(out_loops, sentence="O a", formula="")
+    assert (out_loops / "generic.png") in written
+    im_loops = np.asarray(Image.open(out_loops / "generic.png"))
+    # Body area below the title must contain substantial ink from the 4 closed contours (far more than 4 dots).
+    assert int((im_loops[65:, :, 0] < 180).sum()) > 150
+
+    # 2. Single-point strokes (dots and colons) must be visibly drawn in preview PNGs.
+    dot_inks = {
+        ".": [Ink([np.array([[0.0, 0.0]], dtype=np.float32)]) for _ in range(5)],
+        ":": [
+            Ink([
+                np.array([[0.0, 0.0]], dtype=np.float32),
+                np.array([[0.0, 10.0]], dtype=np.float32),
+            ])
+            for _ in range(5)
+        ],
+    }
+    dot_bank = SymbolBank.from_inks(dot_inks, name="dots")
+    monkeypatch.setattr(styles, "default_bank", lambda: dot_bank)
+    monkeypatch.setattr(render_mod, "default_bank", lambda: dot_bank)
+    out_dots = tmp_path / "dots"
+    styles.preview_styles(out_dots, sentence=": : :", formula="")
+    im_dots = np.asarray(Image.open(out_dots / "generic-5.png"))
+    body = im_dots[65:, :, 0]
+    dark_y, dark_x = np.where(body < 180)
+    # Three colons = 6 single-point dots -> clearly visible dark pixels in the body.
+    assert len(dark_x) >= 30
+
+
+# Reference SHA-256 of examples/primjer.md rendered with seed=0 on clean main
+# (commit 895b9a20d4b7b1833eac31ee2ea4560b899f41a5), computed from a temporary
+# `git archive main` checkout in /tmp with DEEPCURSIVE_DATA pointing to the
+# MathWriting data directory.
+_MAIN_PRIMJER_SEED0_SHA256 = "c336b453c3d8bba13b7fcad693e67eeffadc9acfdb89236a9c9d60ad899f39d3"
+
+
 @pytest.mark.data
-def test_mathwriting_generic_styles_consistency_and_byte_identity(tmp_path):
+def test_mathwriting_generic_styles_consistency_and_byte_identity(tmp_path, monkeypatch):
     from deepcursive.symbols import default_bank
 
+    # Real byte-identity check: generic style must match current main byte-for-byte.
+    primjer_path = Path(__file__).resolve().parents[1] / "examples" / "primjer.md"
+    primjer_doc = parse(primjer_path.read_text(encoding="utf-8"), "markdown")
+    generic_pdf = render_document(primjer_doc, seed=0, writer=load_style("generic", seed=0)).pdf
+    assert hashlib.sha256(generic_pdf).hexdigest() == _MAIN_PRIMJER_SEED0_SHA256
+
     base = default_bank()
-    packs = styles.build_generic_styles(base, min_variants=4)
+    monkeypatch.setenv("DEEPCURSIVE_DATA", str(tmp_path / "data"))
+    monkeypatch.setattr(styles, "default_bank", lambda: base)
+    packs = styles.build_generic_styles(min_variants=4)
     assert len(packs) == 5
     gen_stats = styles.style_consistency(base)
     descriptions = []
@@ -828,23 +955,14 @@ def test_mathwriting_generic_styles_consistency_and_byte_identity(tmp_path):
         descriptions.append(meta.get("description", ""))
     assert any("uspravan" in d and "okrugao" in d for d in descriptions), descriptions
 
-    # Existing generic stays byte-identical for the same seed.
     doc = parse("Entropija $H(X) = -\\sum p_i \\log_2 p_i$ i čćšžđ.", "markdown")
-    assert render_document(doc, seed=0).pdf == render_document(doc, seed=0, writer=load_style("generic")).pdf
     style_pdfs = {
         name: render_document(
             doc,
             seed=0,
-            writer=StyleWriter(
-                sbank,
-                {lab: name for lab in sbank.labels()},
-                name,
-                personal_pool=2,
-                ordered=True,
-                default_slant=styles._style_meta(name).get("default_slant"),
-            ),
+            writer=load_style(name, seed=0),
         ).pdf
-        for name, sbank in packs.items()
+        for name in packs
     }
     assert len(set(style_pdfs.values())) == 5
-    assert render_document(doc, seed=0).pdf not in style_pdfs.values()
+    assert render_document(doc, seed=0, bank=base).pdf not in style_pdfs.values()

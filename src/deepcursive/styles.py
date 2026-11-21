@@ -983,8 +983,8 @@ def _fit_style_centers(
     return C[order]
 
 
-_GENERIC_STYLE_CACHE: dict[tuple[str, int, int, int], dict[str, SymbolBank]] = {}
-_GENERIC_STYLE_META: dict[str, dict] = {}
+_GENERIC_STYLE_CACHE: dict[tuple[str, int, int, int, int], dict[str, SymbolBank]] = {}
+_GENERIC_STYLE_META: dict[tuple[str, str], dict] = {}
 
 
 def build_generic_styles(
@@ -1006,14 +1006,16 @@ def build_generic_styles(
     use_disk = bank is None
     base = bank if bank is not None else default_bank()
     names = tuple(f"generic-{i}" for i in range(1, num_styles + 1))
-    cache_key = (str(data_dir()) if use_disk else f"mem:{id(base)}", len(base), num_styles, min_variants)
-    if not force and cache_key in _GENERIC_STYLE_CACHE:
+    data_key = str(data_dir())
+    cache_key = (data_key, len(base), num_styles, min_variants, max_variants)
+    if use_disk and not force and cache_key in _GENERIC_STYLE_CACHE:
         cached = _GENERIC_STYLE_CACHE[cache_key]
-        if not use_disk or all((style_dir(n) / "bank.npz").is_file() for n in names):
+        if all((style_dir(n) / "bank.npz").is_file() for n in names):
             return cached
 
     if use_disk and not force:
         loaded: dict[str, SymbolBank] = {}
+        loaded_meta: dict[str, dict] = {}
         ok = True
         for name in names:
             bpath = style_dir(name) / "bank.npz"
@@ -1027,15 +1029,18 @@ def build_generic_styles(
                     meta.get("version") != BANK_VERSION
                     or meta.get("source_variants") != len(base)
                     or meta.get("min_variants") != min_variants
+                    or meta.get("max_variants") != max_variants
                 ):
                     ok = False
                     break
                 loaded[name] = SymbolBank.load(bpath, name=name)
-                _GENERIC_STYLE_META[name] = meta
+                loaded_meta[name] = meta
             except (OSError, ValueError, KeyError):
                 ok = False
                 break
         if ok and len(loaded) == num_styles:
+            for name, meta in loaded_meta.items():
+                _GENERIC_STYLE_META[(data_key, name)] = meta
             _GENERIC_STYLE_CACHE[cache_key] = loaded
             return loaded
 
@@ -1124,6 +1129,8 @@ def build_generic_styles(
                         chosen.append(ii)
                         if len(chosen) >= target:
                             break
+            if not chosen:
+                continue
             anchor = chosen[0]
             rest = sorted(
                 chosen[1:],
@@ -1148,11 +1155,12 @@ def build_generic_styles(
             "symbols": len(sbank.labels()),
             "variants": len(sbank),
             "min_variants": min_variants,
+            "max_variants": max_variants,
             "source_variants": len(base),
             "license": "CC BY-NC-SA 4.0 (derived from Google MathWriting); non-commercial use only",
         }
-        _GENERIC_STYLE_META[name] = meta
         if use_disk:
+            _GENERIC_STYLE_META[(data_key, name)] = meta
             out = style_dir(name)
             try:
                 out.mkdir(parents=True, exist_ok=True)
@@ -1162,7 +1170,8 @@ def build_generic_styles(
                 )
             except OSError:
                 pass
-    _GENERIC_STYLE_CACHE[cache_key] = out_banks
+    if use_disk:
+        _GENERIC_STYLE_CACHE[cache_key] = out_banks
     return out_banks
 
 
@@ -1224,8 +1233,9 @@ def _count_jsonl_lines(path: Path) -> int:
 def _default_description(name: str, kind: str) -> str:
     if name in ("generic", "generic-excerpt"):
         return GENERIC_DESCRIPTION
-    if name in _GENERIC_STYLE_META:
-        return str(_GENERIC_STYLE_META[name].get("description", ""))
+    meta = _GENERIC_STYLE_META.get((str(data_dir()), name))
+    if meta:
+        return str(meta.get("description", ""))
     return "osobni rukopis" if kind == "personal" else ""
 
 
@@ -1591,17 +1601,16 @@ def _typical(variants: Sequence[Symbol]) -> list[Symbol]:
 
 
 def _style_meta(name: str) -> dict:
-    if name in _GENERIC_STYLE_META:
-        return _GENERIC_STYLE_META[name]
+    key = (str(data_dir()), name)
     mpath = style_dir(name) / "meta.json"
     if mpath.is_file():
         try:
             meta = json.loads(mpath.read_text(encoding="utf-8"))
-            _GENERIC_STYLE_META[name] = meta
+            _GENERIC_STYLE_META[key] = meta
             return meta
         except (OSError, ValueError):
             pass
-    return {}
+    return _GENERIC_STYLE_META.get(key, {})
 
 
 def load_style(
@@ -1654,6 +1663,30 @@ PREVIEW_SENTENCE = "Entropija diskretnog izvora i očekivana duljina koda:"
 PREVIEW_FORMULA = r"H(X) = -\sum_{i=1}^{n} p(x_i) \log_2 p(x_i) \leq \log_2 n"
 
 
+def _split_preview_strokes(strokes: Sequence[np.ndarray]) -> tuple[list[np.ndarray], np.ndarray]:
+    """Split page strokes into polylines and dot centers for matplotlib preview.
+
+    Checks the full bounding-box span (``np.ptp``) rather than endpoint
+    distance so closed loops (e.g. ``o`` or font-outline fallbacks) are never
+    collapsed to dots. Single-point and tiny strokes are returned separately so
+    they can be drawn as round dots without disappearing under Agg pixel
+    snapping.
+    """
+    lines: list[np.ndarray] = []
+    dot_centers: list[np.ndarray] = []
+    for s in strokes:
+        arr = np.asarray(s, dtype=np.float64)
+        if arr.ndim != 2 or len(arr) == 0:
+            continue
+        span = float(np.hypot(*np.ptp(arr, axis=0))) if len(arr) > 1 else 0.0
+        if len(arr) == 1 or span < 0.25:
+            dot_centers.append(arr.mean(axis=0))
+        else:
+            lines.append(arr)
+    dots = np.asarray(dot_centers, dtype=np.float64) if dot_centers else np.zeros((0, 2), dtype=np.float64)
+    return lines, dots
+
+
 def preview_styles(
     out_dir: str | Path,
     *,
@@ -1692,7 +1725,7 @@ def preview_styles(
             desc = by_name[gname].description if gname in by_name else _default_description(gname, "generic")
             preview_items.append((gname, desc, w))
     for s in installed:
-        if s.name not in ("generic", "generic-excerpt", *GENERIC_STYLES):
+        if s.name not in ("generic", "generic-excerpt", *GENERIC_STYLES) and (s.path / "bank.npz").is_file():
             w = load_style(s.name, seed=seed, warn=lambda _: None)
             preview_items.append((s.name, s.description, w))
 
@@ -1701,31 +1734,43 @@ def preview_styles(
 
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
-    doc = parse(f"{sentence}\n\n$${formula}$$\n", "markdown")
+    source = f"{sentence}\n\n$${formula}$$\n" if formula else f"{sentence}\n"
+    doc = parse(source, "markdown")
     written: list[Path] = []
     for name, desc, writer in preview_items:
         slant = getattr(writer, "default_slant", None) if writer is not None else None
         options = layout_preset("airy", slant=slant)
         res = render_document(doc, seed=seed, writer=writer, options=options, bank=gen_bank)
         strokes = res.pages[0].strokes if res.pages else []
-        lines = []
-        for s in strokes:
-            if len(s) == 0:
-                continue
-            span = float(np.hypot(*(s[-1] - s[0]))) if len(s) > 1 else 0.0
-            if len(s) == 1 or span < 0.25:
-                c = s.mean(axis=0)
-                lines.append(np.array([c - [0.15, 0.0], c + [0.15, 0.0]], dtype=np.float64))
-            else:
-                lines.append(np.asarray(s, dtype=np.float64))
+        lines, dots = _split_preview_strokes(strokes)
         fig, ax = plt.subplots(figsize=(7.5, 2.7), dpi=150)
         fig.patch.set_facecolor("white")
         ax.set_facecolor("white")
-        if lines:
-            pts = np.concatenate(lines, axis=0)
+        all_pts = list(lines)
+        if len(dots):
+            all_pts.append(dots)
+        if all_pts:
+            pts = np.concatenate(all_pts, axis=0)
             y_top = float(pts[:, 1].min()) - 10.0
-            lc = LineCollection(lines, colors="#1a1a1a", linewidths=1.4, capstyle="round", joinstyle="round")
-            ax.add_collection(lc)
+            if lines:
+                lc = LineCollection(
+                    lines,
+                    colors="#1a1a1a",
+                    linewidths=1.4,
+                    capstyle="round",
+                    joinstyle="round",
+                    snap=False,
+                )
+                ax.add_collection(lc)
+            if len(dots):
+                ax.scatter(
+                    dots[:, 0],
+                    dots[:, 1],
+                    s=1.6**2,
+                    c="#1a1a1a",
+                    linewidths=0,
+                    zorder=3,
+                )
         else:
             y_top = 20.0
         ax.set_xlim(20.0, 425.0)
