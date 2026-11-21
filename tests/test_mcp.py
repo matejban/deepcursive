@@ -175,6 +175,36 @@ def test_napisi_blocks_path_traversal_and_outside_dirs(tmp_path, fake_default_ba
         mcp_tools.napisi(SAMPLE_MD, izlaz="evil.py", output_dir=allowed, allowed_dirs=[allowed])
 
 
+def test_napisi_blocks_case_insensitive_protected_dirs_and_file_symlink(tmp_path, fake_default_bank):
+    repo_root = mcp_tools.REPO_ROOT.resolve()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    allowed = tmp_path / "workspace"
+    allowed.mkdir()
+
+    # Protected directory names in mixed/upper case (macOS APFS case-insensitive bypass)
+    with pytest.raises(ValueError, match="protected directory"):
+        mcp_tools.napisi(SAMPLE_MD, izlaz=".GIT/evil.pdf", output_dir=allowed, allowed_dirs=[allowed])
+    with pytest.raises(ValueError, match="protected directory"):
+        mcp_tools.napisi(SAMPLE_MD, izlaz=".Venv/evil.pdf", output_dir=allowed, allowed_dirs=[allowed])
+    with pytest.raises(ValueError, match="protected directory"):
+        mcp_tools.napisi(SAMPLE_MD, output_dir=repo_root / ".GIT", allowed_dirs=[repo_root])
+
+    # Package source directory in upper/mixed case
+    with pytest.raises(ValueError, match="package source directory"):
+        mcp_tools.napisi(SAMPLE_MD, output_dir=repo_root / "SRC", allowed_dirs=[repo_root])
+    with pytest.raises(ValueError, match="package source directory"):
+        mcp_tools.napisi(SAMPLE_MD, izlaz="SRC/deepcursive/evil.pdf", output_dir=repo_root, allowed_dirs=[repo_root])
+
+    # Output file itself is a symlink pointing outside allowed output directory
+    target_outside = outside / "pwn.pdf"
+    link_file = allowed / "dokument.pdf"
+    link_file.symlink_to(target_outside)
+    with pytest.raises(ValueError, match="escapes the allowed output directory"):
+        mcp_tools.napisi(SAMPLE_MD, output_dir=allowed, allowed_dirs=[allowed])
+    assert not target_outside.exists()
+
+
 def test_popis_stilova_and_dodaj_stil_stub(tmp_path, monkeypatch, synthetic_bank):
     monkeypatch.setenv("DEEPCURSIVE_DATA", str(tmp_path))
     style_dir = tmp_path / "styles" / "moj_stil"

@@ -14,6 +14,7 @@ import contextlib
 import dataclasses
 import re
 import sys
+import unicodedata
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -107,8 +108,31 @@ def _check_no_traversal(raw: str | Path, label: str = "path") -> Path:
     return p
 
 
+def _norm_parts(path: Path, *, fold_case: bool = False) -> tuple[str, ...]:
+    parts = [unicodedata.normalize("NFC", part) for part in path.parts]
+    if fold_case:
+        parts = [part.casefold() for part in parts]
+    return tuple(parts)
+
+
+def _is_within(target: Path, root: Path, *, fold_case: bool = False) -> bool:
+    t_parts = _norm_parts(target, fold_case=fold_case)
+    r_parts = _norm_parts(root, fold_case=fold_case)
+    return len(t_parts) >= len(r_parts) and t_parts[: len(r_parts)] == r_parts
+
+
 def _is_within_any(target: Path, roots: Sequence[Path]) -> bool:
     return any(target == r or target.is_relative_to(r) for r in roots)
+
+
+def _check_protected_output_path(path: Path) -> None:
+    folded_parts = _norm_parts(path, fold_case=True)
+    for raw_part, folded_part in zip(path.parts, folded_parts):
+        if folded_part in _FORBIDDEN_DIR_NAMES:
+            raise ValueError(f"refusing to write into protected directory {raw_part!r}")
+    src_root = (REPO_ROOT / "src").resolve()
+    if _is_within(path, src_root, fold_case=True):
+        raise ValueError("refusing to write outputs inside package source directory")
 
 
 def _validate_input_path(raw: str | Path, allowed_roots: Sequence[Path]) -> Path:
@@ -140,12 +164,7 @@ def _resolve_output_dir(
             f"output directory {str(output_dir or DEFAULT_OUTPUT_SUBDIR)!r} resolves outside "
             f"allowed directories ({allowed_str})"
         )
-    for part in base.parts:
-        if part in _FORBIDDEN_DIR_NAMES:
-            raise ValueError(f"refusing to write into protected directory {part!r}")
-    src_root = (REPO_ROOT / "src").resolve()
-    if base == src_root or base.is_relative_to(src_root):
-        raise ValueError("refusing to write outputs inside package source directory")
+    _check_protected_output_path(base)
     return base
 
 
@@ -181,12 +200,7 @@ def _resolve_output_path(
         )
     if not _is_within_any(resolved, allowed_roots):
         raise ValueError(f"output path {str(izlaz)!r} resolves outside allowed directories")
-    for part in resolved.parts:
-        if part in _FORBIDDEN_DIR_NAMES:
-            raise ValueError(f"refusing to write into protected directory {part!r}")
-    src_root = (REPO_ROOT / "src").resolve()
-    if resolved == src_root or resolved.is_relative_to(src_root):
-        raise ValueError("refusing to write outputs inside package source directory")
+    _check_protected_output_path(resolved)
     return resolved
 
 
