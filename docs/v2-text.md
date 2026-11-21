@@ -1,0 +1,98 @@
+# DeepCursive v2 / alpha1: Cursive Text Model
+
+This document covers the cursive text backend (`deepcursive.textmodel`),
+licensing constraints, general Croatian diacritic handling (`č ć š ž đ`), and
+the fine-tuning workflow (`scripts/finetune_text.py`).
+
+## 1. Model Choice & Licensing
+
+- **Model:** `Levos06/Scrawler-open` (`bilingual` checkpoint: `u4s2` + `planner7` + `semb4` + `ctc6` + `stylecls`, ~95 MB total).
+- **Installation location (never committed to git):**
+  - Checkout & weights: `data/ext/Scrawler-open/`
+  - Dedicated Python 3.11 environment: `data/ext/venv-text/` (separate from `.venv/`).
+- **Licences:**
+  - DeepCursive source code: **MIT**.
+  - Scrawler-open source code: **Apache-2.0**.
+  - Scrawler-open `bilingual` weights (`ckpt_dl/u4s2`, `ckpt_semb4`, `ckpt_ctc6`) and the **BRUSH** dataset (Brown University, 170 writers, 27,649 online samples, public Google Drive ZIP without registration): **CC BY-NC 4.0 + non-commercial research use only**.
+  - Any weights or checkpoints fine-tuned from `bilingual` inherit the **non-commercial research only** restriction and are never shipped in the git repository (downloaded/trained locally under `$DEEPCURSIVE_DATA`).
+
+## 2. General Multi-Document Input & Style Storage
+
+`deepcursive.textmodel` is writer- and document-agnostic:
+
+- `deepcursive style add <file_or_dir>... --name NAME [--transcriptions tr1.json ...]`
+  extracts/loads lines from one or multiple reMarkable vector PDFs, `.json`,
+  `.jsonl`, or directories, selects up to 5 clean reference lines maximizing
+  unique letter coverage, mines writer-specific diacritic strokes when
+  transcriptions are available, and stores the style under
+  `$DEEPCURSIVE_DATA/styles/NAME/` (`text_style.json`, `ref_lines.jsonl`,
+  `ref_primary.npy`, optional `diacritics.json`, optional `text_ckpt.pt`).
+- `deepcursive.textmodel.write_line(text, style, ...)` returns `list[Stroke]`
+  (or `WriteResult` with `return_result=True`).
+
+## 3. Croatian Diacritics (`č ć š ž đ Č Ć Š Ž Đ`)
+
+Stock `Scrawler-open` (`bilingual`, 362 tokens) has no Croatian diacritics;
+`SiteModel.clean()` silently drops them (`"Šećer, đak, žaba, čvor, ćup"`
+becomes `"eer, ak, aba, vor, up"`).
+
+### Path A — Zero-training workaround (works immediately for any new writer)
+`write_line(..., diacritics="overlay")` (default when the model vocab lacks
+Croatian tokens):
+1. Folds missing Croatian letters to their ASCII base (`č/ć→c`, `š→s`, `ž→z`, `đ→d`).
+2. Generates the line with Scrawler and inspects Scrawler's exact per-character
+   `durations` array to find the point slice `[p0:p1]` of each folded letter.
+3. Places a writer-mined (or fallback parametric) caron, acute, or `đ`-crossbar
+   stroke directly over/across that letter.
+
+### Path B — General native diacritics (all writers, without forgetting)
+Built into `deepcursive.textmodel.training` and `scripts/finetune_text.py`:
+1. **Vocabulary expansion (`--expand-hr-vocab`, default on):** expands
+   `SiteDenoiser` (`ec`, `ep`, `en`, keeping `null_token` at the last row) and
+   `Planner.emb` by +10 tokens (`č ć š ž đ Č Ć Š Ž Đ`), initialized from their
+   ASCII base-letter embeddings (`č←c`, `ć←c`, `š←s`, `ž←z`, `đ←d`) + `1e-3` noise.
+2. **Anti-forgetting multi-writer replay (`--brush-dir` / `--replay-lines` + `--replay-ratio 0.5`):**
+   mixes multi-writer English/Russian samples (BRUSH is downloadable directly
+   from Google Drive without registration: 566.6 MB ZIP, non-commercial research
+   only) with Croatian lines, pairing every sample with a *different* line of
+   the same `writer_id` as reference. Because the style conditioning stays
+   multi-writer, the model learns the 10 Croatian characters while preserving
+   zero-shot style transfer for unseen writers.
+3. **Selective-freeze / adapter mode (`--train-mode adapter` or `embeddings`):**
+   freezes the ConvNeXt + BiGRU backbone and updates only character embeddings,
+   style/reference cross-attention projections, and the output head (~10–15% of
+   parameters), giving a low-risk alternative when replay data is not present.
+
+## 4. Fine-Tuning Command (M4 MPS, ready once GPU is free)
+
+Personal fine-tuning (single writer, one or more documents):
+
+```bash
+PYTHONPATH=src data/ext/venv-text/bin/python scripts/finetune_text.py \
+  --name matej \
+  --lines data/tinf/retci.json \
+  --transcriptions data/tinf/transkripcija.json \
+  --holdout-ids p26-024 p34-014 \
+  --steps 2000 --batch-size 4 --grad-accum 4 \
+  --lr 1e-4 --new-token-lr-mult 3.0 --warmup-steps 50 \
+  --planner-steps 300 --sample-every 250 --save-every 250 \
+  --device mps
+```
+
+General Croatian diacritic fine-tuning with BRUSH replay (for alpha1 unseen writers):
+
+```bash
+PYTHONPATH=src data/ext/venv-text/bin/python scripts/finetune_text.py \
+  --name hr-base \
+  --lines data/tinf/retci.json \
+  --transcriptions data/tinf/transkripcija.json \
+  --brush-dir data/ext/brush/writers \
+  --replay-ratio 0.5 \
+  --steps 3000 --batch-size 4 --grad-accum 4 \
+  --planner-steps 400 --sample-every 300 --save-every 300 \
+  --device mps
+```
+
+Resume after interruption by adding `--resume` with the same `--name`.
+Progress is logged to `$DEEPCURSIVE_DATA/styles/<NAME>/loss.jsonl` and periodic
+6-sentence snapshots to `$DEEPCURSIVE_DATA/styles/<NAME>/samples/step_NNNNNN.png`.
