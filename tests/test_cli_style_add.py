@@ -97,6 +97,40 @@ def test_cli_style_add_pages_force_append_and_directory(data_tmp, tmp_path, caps
     capsys.readouterr()
     wlines = read_lines_jsonl(data_tmp / "styles" / "writer_a" / "lines.jsonl")
     assert {ln.source for ln in wlines} == {"f1.inkml", "f2.inkml"}
+    # Finding 3: every line ID includes the source and is unique across multiple files and --append.
+    assert len({ln.id for ln in wlines}) == len(wlines)
+    assert all(ln.id.startswith(("f1:", "f2:")) for ln in wlines)
+
+    # Appending the same file again must still produce unique IDs in lines.jsonl.
+    assert cli.main(["style", "add", str(folder / "f1.inkml"), "--name", "writer_a", "--append"]) == 0
+    capsys.readouterr()
+    wlines_appended = read_lines_jsonl(data_tmp / "styles" / "writer_a" / "lines.jsonl")
+    assert len(wlines_appended) == len(wlines) + 1
+    assert len({ln.id for ln in wlines_appended}) == len(wlines_appended)
+
+    # Unified CLI flags --transcriptions and --max-refs work and attach text to lines.jsonl.
+    tr_file = tmp_path / "tr.json"
+    tr_file.write_text(json.dumps({"lines": {"f1:p01-001": "a + b"}}), encoding="utf-8")
+    assert (
+        cli.main(
+            [
+                "style",
+                "add",
+                str(folder / "f1.inkml"),
+                "--name",
+                "writer_tr",
+                "--transcriptions",
+                str(tr_file),
+                "--max-refs",
+                "3",
+            ]
+        )
+        == 0
+    )
+    capsys.readouterr()
+    tr_lines = read_lines_jsonl(data_tmp / "styles" / "writer_tr" / "lines.jsonl")
+    assert tr_lines[0].id == "f1:p01-001"
+    assert tr_lines[0].text == "a + b"
 
 
 def test_cli_style_add_preserves_existing_symbol_bank(data_tmp, capsys):

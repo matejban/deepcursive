@@ -22,7 +22,7 @@ from __future__ import annotations
 import json
 import re
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -864,6 +864,9 @@ class StyleLinesSummary:
     strokes: int
     drawings_skipped: int = 0
     total_lines: int = 0
+    transcribed: int = 0
+    #: The lines written by this call (ids unique within the style), for follow-up builders.
+    new_lines: list = field(default_factory=list)
 
     def summary(self) -> str:
         fmt_str = ", ".join(self.formats) if self.formats else "unknown"
@@ -877,6 +880,8 @@ class StyleLinesSummary:
             base += f" ({self.drawings_skipped} drawing stroke{'s' if self.drawings_skipped != 1 else ''} skipped)"
         if self.total_lines and self.total_lines != self.lines:
             base += f" [total stored: {self.total_lines} lines]"
+        if self.transcribed:
+            base += f", {self.transcribed} with transcription"
         return base + f"\n  wrote {self.path}"
 
 
@@ -913,10 +918,19 @@ def add_style_lines(
     min_width: float | None = None,
     max_gap: float | None = None,
     filter_drawings: bool = True,
+    transcriptions: Mapping[str, str] | str | Path | Sequence[str | Path] | None = None,
+    max_refs: int | None = None,
 ) -> StyleLinesSummary:
-    """Read strokes from any supported format, cut lines, and store ``lines.jsonl``."""
+    """Read strokes from any supported format, cut lines, and store ``lines.jsonl``.
+
+    Line ids are ``<source stem>:pNN-NNN``; when the stem is already used in the style (another
+    file with the same name, or ``--append`` of the same file) it becomes ``<stem>~2``, ``~3`` ...
+    so ids are unique across the whole file. ``transcriptions`` (mapping or JSON/JSONL path(s))
+    fills ``Line.text``. ``max_refs`` is stored in ``meta.json`` for text-style builders
+    (see ``deepcursive.cli_style``); it does not change how lines are cut.
+    """
     from .inkio import InkFormatError, read_ink
-    from .lines import Line, LineOptions, cut_lines, write_lines_jsonl
+    from .lines import Line, LineOptions, apply_transcriptions, cut_lines, load_transcriptions, read_lines_jsonl, write_lines_jsonl
 
     check_style_name(name)
     raw_list: Sequence[str | Path] = [inputs] if isinstance(inputs, (str, Path)) else list(inputs)
@@ -930,6 +944,19 @@ def add_style_lines(
         raise StyleError(
             f"style '{name}' already has lines in {lines_path}; use --force to replace or --append to add"
         )
+
+    tr_map: dict[str, str] = {}
+    if isinstance(transcriptions, Mapping):
+        tr_map = {str(k): str(v) for k, v in transcriptions.items()}
+    elif isinstance(transcriptions, (str, Path)):
+        tr_map = load_transcriptions(transcriptions)
+    elif transcriptions is not None:
+        for tp in transcriptions:
+            tr_map.update(load_transcriptions(tp))
+
+    used_prefixes: set[str] = set()
+    if append and lines_path.is_file():
+        used_prefixes = {ln.id.split(":", 1)[0] for ln in read_lines_jsonl(lines_path) if ":" in ln.id}
 
     opts = LineOptions(max_gap=max_gap, filter_drawings=filter_drawings)
     all_lines: list[Line] = []
@@ -951,12 +978,25 @@ def add_style_lines(
         except ValueError as exc:
             raise StyleError(str(exc)) from None
         total_pages += len(page_results)
+        stem = Path(fpath.name).stem
+        prefix, n_dup = stem, 1
+        while prefix in used_prefixes:
+            n_dup += 1
+            prefix = f"{stem}~{n_dup}"
+        used_prefixes.add(prefix)
+        file_lines: list[Line] = []
         for pr in page_results:
             total_drawings += len(pr.drawings)
-            all_lines.extend(pr.lines)
+            file_lines.extend(pr.lines)
+        for ln in file_lines:
+            if prefix != stem and ln.id.startswith(f"{stem}:"):
+                ln.id = f"{prefix}:{ln.id[len(stem) + 1:]}"
+        all_lines.extend(file_lines)
 
     if not all_lines:
         raise StyleError("no handwritten lines found in the given input(s)")
+
+    transcribed = apply_transcriptions(all_lines, tr_map, allow_unprefixed=len(files) == 1) if tr_map else 0
 
     out.mkdir(parents=True, exist_ok=True)
     write_lines_jsonl(lines_path, all_lines, append=append)
@@ -987,6 +1027,8 @@ def add_style_lines(
     meta["lines_strokes"] = (int(meta.get("lines_strokes", 0)) if append else 0) + total_strokes
     meta["lines_formats"] = list(dict.fromkeys((meta.get("lines_formats", []) if append else []) + formats_seen))
     meta["lines_sources"] = merged_sources[:50]
+    if max_refs is not None:
+        meta["max_refs"] = int(max_refs)
     meta_path.write_text(json.dumps(meta, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
     return StyleLinesSummary(
@@ -999,6 +1041,8 @@ def add_style_lines(
         strokes=total_strokes,
         drawings_skipped=total_drawings,
         total_lines=stored_lines,
+        transcribed=transcribed,
+        new_lines=all_lines,
     )
 
 

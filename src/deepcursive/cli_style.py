@@ -61,6 +61,12 @@ def add_commands(sub) -> None:
                        help="maximum horizontal gap between words on the same line (default: auto)")
     add_p.add_argument("--keep-drawings", action="store_true",
                        help="do not filter out tall drawing strokes (braces, arrows, boxes)")
+    add_p.add_argument("--transcriptions", nargs="*", type=Path, default=None,
+                       help="optional transcription file(s) (.json / .jsonl) mapping line id -> text; "
+                            "written into lines.jsonl as 'text'")
+    add_p.add_argument("--max-refs", type=int, default=None,
+                       help="maximum number of reference lines for a text style (used by the text-style "
+                            "builder when installed; recorded in meta.json)")
 
 
 def _run_template(args: argparse.Namespace) -> int:
@@ -154,6 +160,10 @@ def _run_style_add(args: argparse.Namespace) -> int:
         if not p.exists():
             print(f"error: {p} does not exist", file=sys.stderr)
             return 2
+    for tp in args.transcriptions or []:
+        if not tp.is_file():
+            print(f"error: transcription file {tp} does not exist", file=sys.stderr)
+            return 2
     try:
         rep = add_style_lines(
             args.inputs,
@@ -164,11 +174,38 @@ def _run_style_add(args: argparse.Namespace) -> int:
             min_width=args.min_width,
             max_gap=args.max_gap,
             filter_drawings=not args.keep_drawings,
+            transcriptions=args.transcriptions or None,
+            max_refs=args.max_refs,
         )
-    except (StyleError, RmSceneUnavailable) as exc:
+    except (StyleError, RmSceneUnavailable, ValueError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     print(rep.summary(), file=sys.stderr)
+    return _build_text_style(args, rep)
+
+
+#: Extension point for the text-style builder (branch ``feat/v2-text``). If the module
+#: ``deepcursive.textmodel`` defines ``add_style_from_lines(lines, name, *, max_refs, overwrite)``
+#: it is called with the lines just written to ``lines.jsonl`` (``deepcursive.lines.Line`` objects,
+#: ``Line.text`` filled from ``--transcriptions``). Without it, ``--max-refs`` has no effect.
+def _build_text_style(args: argparse.Namespace, rep) -> int:
+    try:
+        from .textmodel import add_style_from_lines  # type: ignore[attr-defined]
+    except ImportError:
+        if args.max_refs is not None:
+            print("note: --max-refs ignored (no text-style builder installed)", file=sys.stderr)
+        return 0
+    try:
+        result = add_style_from_lines(
+            rep.new_lines,
+            args.name,
+            max_refs=args.max_refs if args.max_refs is not None else 5,
+            overwrite=args.force or args.append,
+        )
+    except Exception as exc:  # builder-specific errors (e.g. TextStyleError) are reported, not raised
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    print(str(result), file=sys.stderr)
     return 0
 
 
