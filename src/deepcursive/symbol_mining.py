@@ -130,48 +130,168 @@ def _overlap_1d(a0, a1, b0, b1) -> float:
 
 def _flat(box, unit) -> bool:
     w, h = box[2] - box[0], box[3] - box[1]
-    return w > 2.5 * max(h, 0.05 * unit) and h < 0.35 * unit
+    return w > 2.2 * max(h, 0.05 * unit) and h < 0.42 * unit
 
 
 def _tiny(box, unit) -> bool:
     return max(box[2] - box[0], box[3] - box[1]) < 0.3 * unit
 
 
-def _belongs(box, cbox, cflat: bool, unit: float) -> bool:
-    """Does a stroke with ``box`` continue the symbol with box ``cbox``?"""
+def _point_to_segments_min_dist(pts: np.ndarray, seg_a: np.ndarray, seg_b: np.ndarray) -> float:
+    """Minimum Euclidean distance from points ``pts (M, 2)`` to segments ``seg_a -> seg_b (N, 2)``."""
+    ab = seg_b - seg_a
+    len2 = (ab * ab).sum(axis=1)
+    ap = pts[:, None, :] - seg_a[None, :, :]
+    t = np.clip((ap * ab[None, :, :]).sum(axis=2) / np.maximum(len2[None, :], 1e-18), 0.0, 1.0)
+    diff = ap - t[:, :, None] * ab[None, :, :]
+    return float(np.sqrt((diff * diff).sum(axis=2).min()))
+
+
+def _segments_intersect(a0: np.ndarray, a1: np.ndarray, b0: np.ndarray, b1: np.ndarray) -> bool:
+    """Whether any segment in ``a0 -> a1`` crosses any segment in ``b0 -> b1``."""
+    d1 = a1 - a0  # (M, 2)
+    d2 = b1 - b0  # (N, 2)
+    denom = d1[:, None, 0] * d2[None, :, 1] - d1[:, None, 1] * d2[None, :, 0]
+    ok = np.abs(denom) > 1e-12
+    if not ok.any():
+        return False
+    r = b0[None, :, :] - a0[:, None, :]
+    safe = np.where(ok, denom, 1.0)
+    t = (r[:, :, 0] * d2[None, :, 1] - r[:, :, 1] * d2[None, :, 0]) / safe
+    u = (r[:, :, 0] * d1[:, None, 1] - r[:, :, 1] * d1[:, None, 0]) / safe
+    return bool((ok & (t >= 0.0) & (t <= 1.0) & (u >= 0.0) & (u <= 1.0)).any())
+
+
+def _polyline_min_dist(a: np.ndarray, b: np.ndarray) -> float:
+    """Exact minimum Euclidean distance between two polylines ``a`` and ``b``."""
+    if len(a) == 0 or len(b) == 0:
+        return float("inf")
+    if len(a) == 1 and len(b) == 1:
+        return float(np.hypot(*(a[0] - b[0])))
+    if len(a) == 1:
+        return _point_to_segments_min_dist(a, b[:-1], b[1:])
+    if len(b) == 1:
+        return _point_to_segments_min_dist(b, a[:-1], a[1:])
+    if _segments_intersect(a[:-1], a[1:], b[:-1], b[1:]):
+        return 0.0
+    return min(
+        _point_to_segments_min_dist(a, b[:-1], b[1:]),
+        _point_to_segments_min_dist(b, a[:-1], a[1:]),
+    )
+
+
+def _cluster_min_dist(stroke: np.ndarray, cluster_strokes: Sequence[np.ndarray]) -> float:
+    best = float("inf")
+    for other in cluster_strokes:
+        d = _polyline_min_dist(stroke, other)
+        if d < best:
+            best = d
+            if best == 0.0:
+                return 0.0
+    return best
+
+
+def _bar_belongs(bar_box, bar_strokes: Sequence[np.ndarray], other_box, other_strokes: Sequence[np.ndarray],
+                 unit: float) -> bool:
+    """Whether a flat bar (or pair of flat bars like '=') joins a non-flat stroke."""
+    bw, bh = bar_box[2] - bar_box[0], bar_box[3] - bar_box[1]
+    ow, oh = other_box[2] - other_box[0], other_box[3] - other_box[1]
+    ox = _overlap_1d(bar_box[0], bar_box[2], other_box[0], other_box[2])
+    oy = _overlap_1d(bar_box[1], bar_box[3], other_box[1], other_box[3])
+    if ox < -0.25 * unit or oy < -0.5 * unit:
+        return False
+    d_min = min(_cluster_min_dist(s, other_strokes) for s in bar_strokes)
+    # Bar crossing or straddling the other stroke (+, H, t, A, \neq, \rightarrow, \Rightarrow).
+    if oy > 0.0:
+        return d_min < 0.15 * unit and ox > -0.15 * unit and (bw <= 2.2 * unit or d_min < 0.02 * unit)
+    bar_cy = 0.5 * (bar_box[1] + bar_box[3])
+    other_cy = 0.5 * (other_box[1] + other_box[3])
+    if bar_cy > other_cy:
+        # Bar below the symbol: <= / >= (similar width, strong x-overlap) or touching serif/bottom bar.
+        if ow >= 0.25 * unit and 0.55 <= bw / max(ow, 1e-6) <= 1.6 and ox >= 0.55 * min(bw, ow) and -oy <= 0.45 * unit:
+            return True
+        return d_min < 0.06 * unit and bw <= 1.8 * max(ow, 0.3 * unit) and ox >= -0.1 * unit
+    # Bar above the symbol: \pi, T, 7, 5 (never a wide fraction bar above a disconnected denominator).
+    other_cx = 0.5 * (other_box[0] + other_box[2])
+    in_x = (bar_box[0] - 0.1 * unit <= other_cx <= bar_box[2] + 0.1 * unit) or (
+        min(bw, ow) > 0 and ox >= 0.2 * min(bw, ow)
+    )
+    return bw <= 1.6 * unit and in_x and -oy <= 0.15 * unit and d_min <= 0.15 * unit
+
+
+def _is_closed_loop(pts: np.ndarray, box, unit: float) -> bool:
+    if len(pts) < 4:
+        return False
+    ext = max(box[2] - box[0], box[3] - box[1])
+    return ext > 0.2 * unit and float(np.hypot(*(pts[0] - pts[-1]))) < 0.12 * ext
+
+
+def _belongs(stroke: np.ndarray, box, cstrokes: Sequence[np.ndarray], cstroke_boxes: Sequence[tuple],
+             cbox, cflat: bool, unit: float) -> bool:
+    """Does ``stroke`` (with ``box``) continue the symbol with ``cstrokes`` / ``cbox``?"""
     sflat = _flat(box, unit)
     ox = _overlap_1d(box[0], box[2], cbox[0], cbox[2])
     oy = _overlap_1d(box[1], box[3], cbox[1], cbox[3])
-    narrow = min(box[2] - box[0], cbox[2] - cbox[0])
+    if ox < -0.3 * unit or oy < -0.75 * unit:
+        return False
     if sflat and cflat:
         # Two parallel bars of similar length close together: "=".
         wa, wb = box[2] - box[0], cbox[2] - cbox[0]
         similar = 0.55 <= wa / max(wb, 1e-6) <= 1.8
-        return similar and ox > 0.6 * min(wa, wb) and -oy < 0.6 * unit
+        return similar and ox >= 0.6 * min(wa, wb) and -oy < 0.6 * unit
     if _tiny(box, unit) and not sflat:
-        # A dot right above (i, j) or below the symbol.
-        return ox > -0.15 * unit and -oy < 0.7 * unit and (box[3] <= cbox[1] + 0.3 * unit)
-    if sflat or cflat:
-        # A bar crossing the other stroke (+, t-like plus, pi top bar, H bar).
-        return ox > 0.2 * narrow and oy > -0.12 * unit
-    # Strokes that overlap a lot (x, k, 4, H legs joined later).
-    if ox <= 0 or oy <= 0:
-        return False
-    a = (box[2] - box[0]) * (box[3] - box[1])
-    b = (cbox[2] - cbox[0]) * (cbox[3] - cbox[1])
-    inter = ox * oy
-    return inter > 0.3 * max(min(a, b), 1e-6)
+        # A dot right above the symbol (i, j); never attach a dot to a flat bar.
+        return not cflat and ox > -0.15 * unit and -oy < 0.7 * unit and (box[3] <= cbox[1] + 0.3 * unit)
+    if sflat:
+        return _bar_belongs(box, [stroke], cbox, cstrokes, unit)
+    if cflat:
+        return _bar_belongs(cbox, cstrokes, box, [stroke], unit)
+    # If the existing cluster contains a flat bar (e.g. \pi or H started with its bar), check it directly.
+    for cs, cb in zip(cstrokes, cstroke_boxes):
+        if _flat(cb, unit) and _bar_belongs(cb, [cs], box, [stroke], unit):
+            return True
+    # Two non-flat strokes: require real stroke proximity (prevents radicals swallowing inner symbols
+    # and base letters swallowing subscripts), plus geometric agreement.
+    sw, sh = box[2] - box[0], box[3] - box[1]
+    cw, ch = cbox[2] - cbox[0], cbox[3] - cbox[1]
+    d_min = _cluster_min_dist(stroke, cstrokes)
+    if d_min < 0.12 * unit:
+        # Crossing strokes (x, 4, \neq) or strongly overlapping nearby strokes.
+        if d_min == 0.0 and ox > 0.15 * min(sw, cw) and oy > 0.15 * min(sh, ch):
+            return True
+        if ox > 0 and oy > 0 and ox * oy > 0.3 * max(min(sw * sh, cw * ch), 1e-6):
+            return True
+        # Straight vertical stem touching a right-hand arm/loop (K, B, D, P, R, 4),
+        # strict enough not to merge adjacent brackets like '[' + '1' or 'x' + ')'.
+        narrow_stem = (
+            (sw < 0.22 * unit and sh > 3.5 * max(sw, 1e-6))
+            or (cw < 0.22 * unit and ch > 3.5 * max(cw, 1e-6))
+        )
+        if narrow_stem and d_min < 0.08 * unit and oy > 0.4 * min(sh, ch):
+            return True
+    # Concentric closed contours (e.g. inner hole of a font-outline glyph in synthetic tests).
+    if ox > 0 and oy > 0 and _is_closed_loop(stroke, box, unit):
+        for cs, cb in zip(cstrokes, cstroke_boxes):
+            if _is_closed_loop(cs, cb, unit):
+                a = sw * sh
+                b = (cb[2] - cb[0]) * (cb[3] - cb[1])
+                inter = _overlap_1d(box[0], box[2], cb[0], cb[2]) * _overlap_1d(box[1], box[3], cb[1], cb[3])
+                if inter > 0.7 * max(min(a, b), 1e-6):
+                    return True
+    return False
 
 
 def cluster_symbols(strokes: Sequence, unit: float | None = None) -> list[list[int]]:
     """Group consecutive strokes (writing order) into written symbols.
 
     A stroke is compared with the last two clusters; if it belongs to both
-    (the bar of an ``H`` written after both legs) they are merged.
+    (the bar of an ``H`` written after both legs, or the top bar of ``\\pi``)
+    they are merged.
     """
     if unit is None:
         unit = estimate_unit(strokes)
-    boxes = [tuple(float(v) for v in b) for b in stroke_boxes(strokes)]
+    pts = [np.asarray(s, dtype=np.float64) for s in strokes]
+    boxes = [tuple(float(v) for v in b) for b in stroke_boxes(pts)]
     clusters: list[list[int]] = []
     cboxes: list[tuple] = []
     for i, box in enumerate(boxes):
@@ -180,7 +300,9 @@ def cluster_symbols(strokes: Sequence, unit: float | None = None) -> list[list[i
             if k < 0:
                 continue
             cflat = all(_flat(boxes[j], unit) for j in clusters[k])
-            if _belongs(box, cboxes[k], cflat, unit):
+            cstrokes = [pts[j] for j in clusters[k]]
+            csboxes = [boxes[j] for j in clusters[k]]
+            if _belongs(pts[i], box, cstrokes, csboxes, cboxes[k], cflat, unit):
                 hits.append(k)
         if not hits:
             clusters.append([i])

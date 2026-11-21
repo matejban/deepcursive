@@ -182,3 +182,73 @@ def test_stacked_x_knots_do_not_distort_item_width():
     _, _, w, h = _item_dims(it, frame)
     assert w == pytest.approx(20.0 * 0.15, rel=1e-6)
     assert h == pytest.approx(20.0 * 0.50, rel=1e-6)
+
+
+def test_cluster_symbols_radicals_fractions_subscripts_and_multistroke():
+    u = 10.0
+    # 1. Radical must not swallow symbols under its roof.
+    rad = np.array([[0.0, 8.0], [2.0, 12.0], [5.0, 0.0], [22.0, 0.0]])
+    x1 = np.array([[8.0, 3.0], [16.0, 11.0]])
+    x2 = np.array([[16.0, 3.0], [8.0, 11.0]])
+    assert cluster_symbols([rad, x1, x2], unit=u) == [[0], [1, 2]]
+
+    # 2. Close fraction bar must not merge with numerator or denominator.
+    num = np.array([[4.0, 0.0], [5.0, 7.0]])
+    fbar = np.array([[0.0, 8.0], [10.0, 8.0]])
+    den = np.array([[3.0, 10.0], [7.0, 17.0]])
+    assert cluster_symbols([num, fbar, den], unit=u) == [[0], [1], [2]]
+
+    # 3. Subscript overlapping the corner of a wide base's bbox without touching stays separate.
+    base_p = np.array([[0.0, 0.0], [0.0, 16.0], [0.0, 2.0], [8.0, 2.0], [8.0, 8.0], [0.0, 8.0]])
+    sub_i = np.array([[5.5, 11.0], [5.5, 15.5]])
+    sub_dot = np.array([[5.5, 9.5], [5.6, 9.6]])
+    assert cluster_symbols([base_p, sub_i, sub_dot], unit=u) == [[0], [1, 2]]
+
+    # 4. Two-stroke K (vertical stem + touching right arm) stays together.
+    k_stem = np.array([[0.0, 0.0], [0.5, 12.0]])
+    k_arm = np.array([[7.0, 1.0], [0.4, 6.0], [8.0, 12.0]])
+    assert cluster_symbols([k_stem, k_arm], unit=u) == [[0, 1]]
+
+    # 5. <= with normal vertical gap (0.25 * unit) stays together.
+    lt = np.array([[7.0, 0.0], [0.0, 4.0], [7.0, 8.0]])
+    under = np.array([[0.0, 10.5], [7.5, 10.5]])
+    assert cluster_symbols([lt, under], unit=u) == [[0, 1]]
+
+    # 6. \pi with strictly vertical legs (w=0) stays together in both stroke orders.
+    top = np.array([[0.0, 0.0], [10.0, 0.0]])
+    leg1 = np.array([[3.0, 1.3], [3.0, 9.5]])
+    leg2 = np.array([[7.0, 1.3], [7.0, 9.5]])
+    assert cluster_symbols([top, leg1, leg2], unit=u) == [[0, 1, 2]]
+    assert cluster_symbols([leg1, leg2, top], unit=u) == [[0, 1, 2]]
+
+    # 7. \Rightarrow (= + > at right tip) stays together.
+    eq1 = np.array([[0.0, 3.0], [10.0, 3.0]])
+    eq2 = np.array([[0.0, 7.0], [10.0, 7.0]])
+    head = np.array([[9.5, 1.0], [14.0, 5.0], [9.5, 9.0]])
+    assert cluster_symbols([eq1, eq2, head], unit=u) == [[0, 1, 2]]
+
+    # 8. Slightly tilted "=" bars stay together.
+    teq1 = np.array([[0.0, 0.0], [10.0, 3.6]])
+    teq2 = np.array([[0.0, 4.5], [10.0, 8.1]])
+    assert cluster_symbols([teq1, teq2], unit=u) == [[0, 1]]
+
+
+def test_align_formula_with_radical_keeps_inner_symbol(synthetic_bank):
+    rng = np.random.default_rng(4)
+    sim = write_formula(r"y=\sqrt{x}", synthetic_bank, rng, size=22.0)
+    # Build a single-stroke handwritten radical over the simulated x so the roof wraps x.
+    y_st = [s for s, lab in zip(sim.strokes, sim.labels) if lab == "y"]
+    eq_st = [s for s, lab in zip(sim.strokes, sim.labels) if lab == "="]
+    x_st = [s for s, lab in zip(sim.strokes, sim.labels) if lab == "x"]
+    x_pts = np.concatenate(x_st)
+    xx0, xy0 = x_pts.min(axis=0)
+    xx1, xy1 = x_pts.max(axis=0)
+    rad = np.array([
+        [xx0 - 11.0, xy0 + 0.5 * (xy1 - xy0)],
+        [xx0 - 8.0, xy1 + 1.0],
+        [xx0 - 4.0, xy0 - 4.5],
+        [xx1 + 2.0, xy0 - 4.5],
+    ])
+    al = align_formula(y_st + eq_st + [rad] + x_st, r"y=\sqrt{x}", reference=synthetic_bank)
+    assert al.status == "full"
+    assert {"y", "=", "x"} <= {m.label for m in al.accepted}
