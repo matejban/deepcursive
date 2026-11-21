@@ -395,7 +395,7 @@ def train(config: TrainConfig, log=print) -> dict:
         val_losses = validation_loss(model, valid, val_indices, device, autocast, config.max_tokens)
         val = val_losses["all"]
         release_cache()
-        improved = state["best_val_loss"] is None or val < state["best_val_loss"]
+        improved = math.isfinite(val) and (state["best_val_loss"] is None or val < state["best_val_loss"])
         if improved:
             state["best_val_loss"] = val
             _atomic_save(checkpoint_payload(), run_dir / "best.pt")
@@ -525,7 +525,8 @@ def train(config: TrainConfig, log=print) -> dict:
                     save_last()
                     last_checkpoint = time.monotonic()
                     if state["step"] == config.eval_every:
-                        announce(f"prva evaluacija: val gubitak {state['best_val_loss']:.3f}")
+                        first = state["best_val_loss"]
+                        announce(f"prva evaluacija: val gubitak {'nije konačan' if first is None else f'{first:.3f}'}")
                 elif (
                     state["step"] % config.checkpoint_every == 0
                     or time.monotonic() - last_checkpoint > config.checkpoint_minutes * 60
@@ -581,7 +582,9 @@ def train(config: TrainConfig, log=print) -> dict:
     save_last_if_consistent()
     log(f"peak memory {guard.peak_gb:.2f} GB")
     if stop_reason == "finished":
-        announce(f"trening gotov: {state['step']} koraka, {state['hours']:.1f} h, najbolji val {state['best_val_loss']:.3f}")
+        best = state["best_val_loss"]
+        best_text = "nema (nijedan konačan)" if best is None else f"{best:.3f}"
+        announce(f"trening gotov: {state['step']} koraka, {state['hours']:.1f} h, najbolji val {best_text}")
     else:
         announce(f"trening zaustavljen ({stop_reason}) na koraku {state['step']}, {state['hours']:.1f} h; nastavlja se istom naredbom")
     return {"stop_reason": stop_reason, "peak_memory_gb": guard.peak_gb, **state}

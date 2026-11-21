@@ -505,3 +505,13 @@ def test_training_variants_run_and_resume(prepared_dir, tmp_path, tiny_preset, o
     summary = train(config, log=lambda *_: None)
     assert summary["stop_reason"] == "finished" and summary["step"] == 12
     assert np.isfinite(summary["best_val_loss"])
+
+
+def test_non_finite_validation_loss_is_never_best(prepared_dir, tmp_path, tiny_preset, monkeypatch):
+    from deepcursive.model import train as train_module
+
+    monkeypatch.setattr(train_module, "validation_loss", lambda *a, **k: {"all": float("nan"), "step": float("nan"), "jump": float("nan")})
+    config = tiny_config(prepared_dir, tmp_path, tiny_preset, snapshot_every=0)
+    summary = train(config, log=lambda *_: None)
+    assert summary["best_val_loss"] is None
+    assert not (tmp_path / "best.pt").exists()
