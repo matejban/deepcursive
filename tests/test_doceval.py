@@ -12,8 +12,10 @@ import pytest
 
 from deepcursive import render
 from deepcursive.doceval.config import (
+    DEFAULT_DOCS_DIR,
     DEFAULT_TARGETS_PATH,
     EvalTargets,
+    load_doc_manifest,
     load_local_manifest,
     load_targets,
     parse_yaml_text,
@@ -33,7 +35,12 @@ from deepcursive.doceval.metrics import (
     page_appearance_stats,
 )
 from deepcursive.doceval.report import render_markdown, report_to_dict, write_reports
-from deepcursive.doceval.runner import evaluate_document, evaluate_seed_metrics, evaluate_suite
+from deepcursive.doceval.runner import (
+    evaluate_document,
+    evaluate_seed_metrics,
+    evaluate_suite,
+    resolve_inputs,
+)
 from deepcursive.document import Issue
 from deepcursive.layout import LayoutOptions, LineBaseline, PlacedBlock
 from deepcursive.pdf import GRID_PITCH, PAGE_HEIGHT, PAGE_WIDTH, STROKE_WIDTH, Page, render_pdf
@@ -63,7 +70,7 @@ def fake_default_bank(monkeypatch, synthetic_bank):
 # --------------------------------------------------------------------------
 
 
-def test_parse_yaml_subset_and_repo_configs():
+def test_parse_yaml_subset_and_repo_configs(tmp_path):
     parsed = parse_yaml_text(
         """
 # comment
@@ -95,11 +102,10 @@ documents:
     assert targets.max_raw == 0
     assert targets.max_scaled == 0
     assert targets.max_table_cells_diff == 0
-    assert targets.max_out_of_margin == 0
-    assert targets.include_margin_jitter is True
-    assert targets.margin_tolerance_pt == pytest.approx(1.0)
+    assert targets.max_page_edge_violations == 0
     assert targets.min_page_edge_pt == pytest.approx(6.0)
     assert targets.max_out_of_nominal_margin_ink_share == pytest.approx(0.02)
+    assert targets.max_out_of_nominal_margin_max_pt is None
     assert targets.max_ink_overlaps == 0
     assert targets.min_ink_distance_pt == pytest.approx(0.5)
     assert targets.max_block_overlaps is None
@@ -110,8 +116,44 @@ documents:
     assert targets.require_byte_identical is True
     assert targets.max_seconds_per_page == pytest.approx(2.0)
 
-    local = load_local_manifest(REPO_ROOT / "eval" / "docs" / "local.yaml")
-    assert any(e.rel_path == "dokumenti/mmi-dz1.tex" for e in local)
+    # eval/docs/ holds no duplicate .md/.tex copies; public.yaml points to examples/.
+    assert [p for p in DEFAULT_DOCS_DIR.iterdir() if p.suffix.lower() in (".md", ".tex")] == []
+    pub = load_doc_manifest(DEFAULT_DOCS_DIR / "public.yaml")
+    assert pub.base == "repo"
+    assert [e.rel_path for e in pub.documents] == ["examples/primjer.md", "examples/zadaca.tex"]
+
+    # eval/docs/local.yaml stores no personal filenames and delegates to $DEEPCURSIVE_DATA/eval-docs.yaml.
+    local_manifest = load_doc_manifest(DEFAULT_DOCS_DIR / "local.yaml")
+    assert local_manifest.base == "data"
+    assert local_manifest.data_manifest == "eval-docs.yaml"
+    assert local_manifest.documents == ()
+    assert load_local_manifest(DEFAULT_DOCS_DIR / "local.yaml", data_root=tmp_path) == []
+
+    resolved_no_local, skipped_no_local = resolve_inputs([DEFAULT_DOCS_DIR], data_root=tmp_path)
+    assert [d.path for d in resolved_no_local] == [
+        REPO_ROOT / "examples" / "primjer.md",
+        REPO_ROOT / "examples" / "zadaca.tex",
+    ]
+    assert skipped_no_local == []
+
+    # When $DEEPCURSIVE_DATA/eval-docs.yaml exists, local entries are loaded from it.
+    (tmp_path / "eval-docs.yaml").write_text(
+        "documents:\n  - path: dokumenti/fiktivni.tex\n    name: fiktivni\n",
+        encoding="utf-8",
+    )
+    loaded = load_local_manifest(DEFAULT_DOCS_DIR / "local.yaml", data_root=tmp_path)
+    assert [e.rel_path for e in loaded] == ["dokumenti/fiktivni.tex"]
+    resolved_with_missing, skipped_with_missing = resolve_inputs([DEFAULT_DOCS_DIR], data_root=tmp_path)
+    assert len(resolved_with_missing) == 2
+    assert [s.rel_path for s in skipped_with_missing] == ["dokumenti/fiktivni.tex"]
+
+    local_doc = tmp_path / "dokumenti" / "fiktivni.tex"
+    local_doc.parent.mkdir(parents=True)
+    local_doc.write_text(r"\documentclass{article}\begin{document}Test.\end{document}", encoding="utf-8")
+    resolved_with_local, skipped_after = resolve_inputs([DEFAULT_DOCS_DIR], data_root=tmp_path)
+    assert len(resolved_with_local) == 3
+    assert resolved_with_local[2].path == local_doc and resolved_with_local[2].is_local is True
+    assert skipped_after == []
 
 
 # --------------------------------------------------------------------------
@@ -216,93 +258,72 @@ def test_group1_layout_table_detects_dropped_cell(synthetic_bank):
 
 
 def test_group4_margin_violations_known_answers():
-    opt = LayoutOptions()  # default margin_jitter = 0.8 pt -> effective hard tolerance = 0.8 + 1.0 = 1.8 pt
+    from deepcursive.doceval.metrics import LayoutMetrics
+
+    opt = LayoutOptions()
     top = (opt.first_row - 1.2) * opt.pitch
     bottom = opt.page_height - 0.5 * opt.pitch
 
-    # 1. Strictly inside nominal margins -> 0 hard violations, 0% outside nominal margin.
+    # 1. Strictly inside nominal margins -> 0 page-edge violations, 0% outside nominal margin.
     inside = np.array([[opt.text_left + 5.0, top + 10.0], [opt.text_right - 5.0, bottom - 10.0]])
     ok = measure_margins([Page([inside])], opt)
-    assert ok.out_of_margin == 0
+    assert ok.page_edge_violations == 0
+    assert ok.outside_page == 0
+    assert ok.min_page_edge_distance_pt >= 6.0
     assert ok.nominal_out_of_margin == 0
-    assert ok.max_overshoot_pt == pytest.approx(0.0)
     assert ok.nominal_max_overshoot_pt == pytest.approx(0.0)
     assert ok.nominal_out_of_margin_ink_share == pytest.approx(0.0)
-    assert ok.outside_page == 0
-    assert ok.effective_tolerance_pt == pytest.approx(opt.margin_jitter + 1.0)
 
-    # 2. Within expanded tolerance (1.5 pt <= 0.8 + 1.0 = 1.8 pt, and >= 6 pt from page edge):
-    #    passes hard threshold (out_of_margin == 0), measured by soft nominal share (1.5 / 150 = 1% <= 2%).
-    within_tol = np.array([[opt.text_left - 1.5, 100.0], [opt.text_left + 148.5, 100.0]])
-    m_within = measure_margins([Page([within_tol])], opt)
-    assert m_within.out_of_margin == 0
-    assert m_within.page_edge_violations == 0
-    assert m_within.nominal_out_of_margin == 1
-    assert m_within.nominal_max_overshoot_pt == pytest.approx(1.5)
-    assert m_within.nominal_out_of_margin_ink_length_pt == pytest.approx(1.5)
-    assert m_within.total_ink_length_pt == pytest.approx(150.0)
-    assert m_within.nominal_out_of_margin_ink_share == pytest.approx(0.01)
+    # 2. Outside nominal margin (3.5 pt left of text_left), but well >= 6 pt from the page edge:
+    #    passes hard threshold (page_edge_violations == 0); measured by soft nominal share & max overshoot.
+    nom_out = np.array([[opt.text_left - 3.5, 100.0], [opt.text_left + 346.5, 100.0]])
+    m_nom = measure_margins([Page([nom_out])], opt)
+    assert m_nom.page_edge_violations == 0
+    assert m_nom.outside_page == 0
+    assert m_nom.min_page_edge_distance_pt == pytest.approx(opt.text_left - 3.5)
+    assert m_nom.nominal_out_of_margin == 1
+    assert m_nom.nominal_left_violations == 1
+    assert m_nom.nominal_max_overshoot_pt == pytest.approx(3.5)
+    assert m_nom.nominal_out_of_margin_ink_length_pt == pytest.approx(3.5)
+    assert m_nom.total_ink_length_pt == pytest.approx(350.0)
+    assert m_nom.nominal_out_of_margin_ink_share == pytest.approx(0.01)
 
-    # Dynamic margin_jitter from LayoutOptions: with margin_jitter=2.5 (eff_tol = 3.5 pt),
-    # a 3.0 pt overshoot is within tolerance; with default margin_jitter=0.8 (eff_tol = 1.8 pt) it fails!
-    overshoot_3pt = np.array([[opt.text_left - 3.0, 100.0], [opt.text_left + 97.0, 100.0]])
-    opt_wide_jitter = LayoutOptions(margin_jitter=2.5)
-    assert measure_margins([Page([overshoot_3pt])], opt_wide_jitter).out_of_margin == 0
-    assert measure_margins([Page([overshoot_3pt])], opt).out_of_margin == 1
+    # 3. Closer than 6 pt to any PAGE edge (or outside page) -> hard violation on all 4 sides,
+    #    and reports violating page and block when blocks are supplied.
+    left_edge = np.array([[-1.0, 100.0], [50.0, 100.0]])  # also outside page (< 0)
+    right_edge = np.array([[opt.page_width - 50.0, 100.0], [opt.page_width - 4.0, 100.0]])
+    top_edge = np.array([[100.0, 3.0], [120.0, 25.0]])
+    bot_edge = np.array([[100.0, opt.page_height - 25.0], [120.0, opt.page_height - 5.0]])
+    blk_ok = _mk_block(0, "line", [[(opt.text_left - 3.5, 80.0), (opt.text_left + 50.0, 80.0)]])
+    blk_bad = _mk_block(1, "line", [[(4.5, 100.0), (80.0, 100.0)]])
 
-    # 3. Outside expanded tolerance (> 1.8 pt beyond nominal margin, still >= 6 pt from page edge):
-    #    fails hard threshold, and reports violating page and block when blocks are supplied.
-    left_bad = np.array([[opt.text_left - 3.0, 100.0], [opt.text_left + 10.0, 100.0]])
-    right_bad = np.array([[opt.text_right - 10.0, 100.0], [opt.text_right + 4.0, 100.0]])
-    top_bad = np.array([[100.0, top - 2.0], [120.0, top + 5.0]])
-    bot_bad = np.array([[100.0, bottom - 5.0], [120.0, bottom + 2.0]])
-    blk_ok = _mk_block(0, "line", [[(opt.text_left - 1.5, 80.0), (opt.text_left + 50.0, 80.0)]])
-    blk_bad = _mk_block(1, "line", [[(opt.text_left - 3.0, 100.0), (opt.text_left + 10.0, 100.0)]])
-
-    m_out = measure_margins(
-        [Page([inside, left_bad, right_bad, top_bad, bot_bad])],
+    m_edge = measure_margins(
+        [Page([inside, left_edge, right_edge, top_edge, bot_edge])],
         opt,
         blocks=[blk_ok, blk_bad],
     )
-    assert m_out.out_of_margin == 4
-    assert m_out.left_violations == 1
-    assert m_out.right_violations == 1
-    assert m_out.top_violations == 1
-    assert m_out.bottom_violations == 1
-    assert m_out.page_edge_violations == 0
-    assert m_out.nominal_max_left_overshoot_pt == pytest.approx(3.0)
-    assert m_out.nominal_max_right_overshoot_pt == pytest.approx(4.0)
-    assert m_out.nominal_max_top_overshoot_pt == pytest.approx(2.0)
-    assert m_out.nominal_max_bottom_overshoot_pt == pytest.approx(2.0)
-    assert m_out.max_right_overshoot_pt == pytest.approx(4.0 - 1.8)
-    assert m_out.max_bottom_overshoot_pt == pytest.approx(2.0 - 1.8)
-    assert len(m_out.violations) == 1
-    assert (m_out.violations[0].page, m_out.violations[0].page_block_index, m_out.violations[0].kind) == (2, 1, "line")
-    assert m_out.violations[0].nominal_overshoot_pt == pytest.approx(3.0)
-    assert m_out.violations[0].max_overshoot_pt == pytest.approx(3.0 - 1.8)
-
-    # 4. Too close to PAGE edge (< 6 pt), even when within expanded nominal margin:
-    #    set margin_left=0.5 (text_left ~ 8.245 pt) and margin_jitter=4.0 (expanded left = 3.245 pt).
-    #    A stroke at x=4.5 pt is inside the expanded margin (4.5 >= 3.245), but < 6 pt from the page edge!
-    opt_near_edge = LayoutOptions(margin_left=0.5, margin_jitter=4.0)
-    near_page_edge = np.array([[4.5, 100.0], [104.5, 100.0]])
-    blk_edge = _mk_block(0, "line", [[(4.5, 100.0), (104.5, 100.0)]])
-    m_edge = measure_margins([Page([near_page_edge])], opt_near_edge, blocks=[blk_edge])
-    assert m_edge.out_of_margin == 1
-    assert m_edge.page_edge_violations == 1
-    assert m_edge.min_page_edge_distance_pt == pytest.approx(4.5)
+    assert m_edge.page_edge_violations == 4
+    assert m_edge.left_edge_violations == 1
+    assert m_edge.right_edge_violations == 1
+    assert m_edge.top_edge_violations == 1
+    assert m_edge.bottom_edge_violations == 1
+    assert m_edge.outside_page == 1
+    assert m_edge.min_page_edge_distance_pt == pytest.approx(-1.0)
+    assert m_edge.max_page_edge_intrusion_pt == pytest.approx(7.0)
     assert len(m_edge.violations) == 1
-    assert "page_edge" in m_edge.violations[0].sides
+    assert (m_edge.violations[0].page, m_edge.violations[0].page_block_index, m_edge.violations[0].kind) == (2, 1, "line")
+    assert m_edge.violations[0].sides == ("left",)
+    assert m_edge.violations[0].min_page_edge_distance_pt == pytest.approx(4.5)
+    assert m_edge.violations[0].max_intrusion_pt == pytest.approx(1.5)
 
-    # 5. Soft threshold (> 2% of total stroke length outside nominal margin) fails soft_passed
-    #    even when every stroke stays within the hard expanded tolerance (1.5 pt <= 1.8 pt).
+    # 4. Soft threshold (> 2% of total ink outside nominal margin, still >= 6 pt from page edge)
+    #    fails soft_passed while hard_passed remains True (never fails exit code).
     p_ref, _ = _synthetic_handwriting_page()
-    from deepcursive.doceval.metrics import LayoutMetrics
-
-    short_heavy_out = np.array([[opt.text_left - 1.5, 100.0], [opt.text_left + 13.5, 100.0]])  # 1.5 / 15.0 = 10% > 2%
+    short_heavy_out = np.array([[opt.text_left - 3.0, 100.0], [opt.text_left + 27.0, 100.0]])  # 3/30 = 10% > 2%
     m_soft_fail = measure_margins([Page([short_heavy_out])], opt)
-    assert m_soft_fail.out_of_margin == 0
+    assert m_soft_fail.page_edge_violations == 0
     assert m_soft_fail.nominal_out_of_margin_ink_share == pytest.approx(0.10)
+    assert m_soft_fail.nominal_max_overshoot_pt == pytest.approx(3.0)
     sr_soft_fail = evaluate_seed_metrics(
         seed=0,
         pages=1,
@@ -319,6 +340,23 @@ def test_group4_margin_violations_known_answers():
     )
     assert sr_soft_fail.hard_passed is True
     assert sr_soft_fail.soft_passed is False
+
+    # 5. Page-edge violation (< 6 pt from page edge) fails hard_passed.
+    sr_hard_fail = evaluate_seed_metrics(
+        seed=0,
+        pages=1,
+        content=measure_content([], 0, 0),
+        layout=LayoutMetrics(
+            margins=m_edge,
+            ink_overlaps=measure_ink_overlaps([]),
+            overlaps=measure_overlaps([]),
+            baselines=measure_baselines([3 * opt.pitch], opt.pitch),
+        ),
+        appearance=document_appearance_stats([p_ref], options=opt),
+        repro_speed=measure_reproducibility_and_speed(b"a", b"a", 0.1, 1),
+        targets=EvalTargets(),
+    )
+    assert sr_hard_fail.hard_passed is False
 
 
 def _mk_block(
@@ -634,46 +672,74 @@ def render_dummy_layout(opt: LayoutOptions):
 
 
 # --------------------------------------------------------------------------
-# Anti-overfitting / invariance test (rename + paragraph permutation)
+# Anti-overfitting / invariance test (normal settings, real public doc)
 # --------------------------------------------------------------------------
 
 
 def test_invariance_to_filename_and_paragraph_order(tmp_path, synthetic_bank):
-    """Renaming a file and reordering its paragraphs must yield identical Groups 1, 4, and 6 scores."""
-    p1 = "Prvi odlomak govori o entropiji $H(X)$ i osnovnim svojstvima."
-    p2 = "Drugi odlomak sadrži jednostavnu jednadžbu $E = m c^2$ bez prijeloma."
-    p3 = "Treći odlomak opisuje kratak primjer s hrvatskim slovima č ć š ž đ."
-    table = "| A | B |\n|---|---|\n| 1 | 2 |\n| 3 | 4 |"
+    """Under NORMAL LayoutOptions (slant, baseline wobble, margin jitter enabled),
+    renaming a real public document yields identical metrics across Groups 1, 4, 5, and 6,
+    and reordering its sections keeps all hard checks passing with matching Groups 1, 4, and 6.
+    """
+    orig_path = REPO_ROOT / "examples" / "primjer.md"
+    orig_text = orig_path.read_text(encoding="utf-8")
 
-    doc_a = tmp_path / "original_ref.md"
-    doc_b = tmp_path / "completely_different_name_999.md"
-    doc_a.write_text("\n\n".join([p1, p2, p3, table]) + "\n", encoding="utf-8")
-    doc_b.write_text("\n\n".join([p3, p1, table, p2]) + "\n", encoding="utf-8")
+    # 1. Exact copy of real public document under an unrelated filename, normal LayoutOptions.
+    renamed_path = tmp_path / "nepoznati_dokument_8472.md"
+    renamed_path.write_text(orig_text, encoding="utf-8")
+
+    # 2. Reordered sections of the real public document, normal LayoutOptions.
+    parts = orig_text.split("\n## ")
+    assert len(parts) >= 4  # title + >= 3 sections
+    reordered_text = parts[0] + "\n## " + "\n## ".join([parts[3], parts[1], parts[2], *parts[4:]])
+    reordered_path = tmp_path / "permutirani_dokument_8472.md"
+    reordered_path.write_text(reordered_text, encoding="utf-8")
 
     targets = load_targets(DEFAULT_TARGETS_PATH)
-    # Zero random margin/baseline wobble isolates structural invariance of Groups 1, 4, 6.
-    quiet = LayoutOptions(line_slant=0.0, baseline_wobble=0.0, margin_jitter=0.0)
-    rep_a = evaluate_document(doc_a, targets=targets, seeds=(0, 1), bank=synthetic_bank, options=quiet)
-    rep_b = evaluate_document(doc_b, targets=targets, seeds=(0, 1), bank=synthetic_bank, options=quiet)
+    rep_orig = evaluate_document(orig_path, targets=targets, seeds=(0, 1), bank=synthetic_bank)
+    rep_renamed = evaluate_document(renamed_path, targets=targets, seeds=(0, 1), bank=synthetic_bank)
+    rep_reordered = evaluate_document(reordered_path, targets=targets, seeds=(0, 1), bank=synthetic_bank)
 
-    assert rep_a.hard_passed == rep_b.hard_passed is True
-    for sa, sb in zip(rep_a.seeds, rep_b.seeds):
-        # Group 1
-        assert (sa.content.lost, sa.content.unknown, sa.content.raw, sa.content.scaled) == (
-            sb.content.lost, sb.content.unknown, sb.content.raw, sb.content.scaled,
+    assert rep_orig.hard_passed is True
+    assert rep_renamed.hard_passed is True
+    assert rep_reordered.hard_passed is True
+
+    for so, sr, sp in zip(rep_orig.seeds, rep_renamed.seeds, rep_reordered.seeds):
+        # Verify normal LayoutOptions really exercised slant and margin jitter (not quiet mode).
+        assert so.layout.baselines.max_abs_slope_deg > 0.01
+
+        # Renamed real public document must be strictly identical across Groups 1, 4, 5, 6.
+        assert so.hard_passed == sr.hard_passed is True
+        assert so.soft_passed == sr.soft_passed
+        assert (so.content.lost, so.content.unknown, so.content.raw, so.content.scaled, so.content.table_cells_diff) == (
+            sr.content.lost, sr.content.unknown, sr.content.raw, sr.content.scaled, sr.content.table_cells_diff,
         )
-        assert sa.content.table_cells_source == sb.content.table_cells_source == 6
-        assert sa.content.table_cells_rendered == sb.content.table_cells_rendered == 6
-        assert sa.content.table_cells_diff == sb.content.table_cells_diff == 0
-        # Group 4
-        assert sa.layout.margins.out_of_margin == sb.layout.margins.out_of_margin == 0
-        assert sa.layout.ink_overlaps.count == sb.layout.ink_overlaps.count == 0
-        assert sa.layout.overlaps.count == sb.layout.overlaps.count == 0
-        assert sa.layout.baselines.within_limit_share == pytest.approx(sb.layout.baselines.within_limit_share)
-        assert sa.layout.baselines.max_abs_slope_deg == pytest.approx(sb.layout.baselines.max_abs_slope_deg)
-        # Group 6
-        assert sa.repro_speed.byte_identical == sb.repro_speed.byte_identical is True
-        assert sa.hard_passed == sb.hard_passed is True
+        assert so.layout.margins.page_edge_violations == sr.layout.margins.page_edge_violations == 0
+        assert so.layout.margins.nominal_out_of_margin_ink_share == pytest.approx(
+            sr.layout.margins.nominal_out_of_margin_ink_share
+        )
+        assert so.layout.margins.nominal_max_overshoot_pt == pytest.approx(
+            sr.layout.margins.nominal_max_overshoot_pt
+        )
+        assert so.layout.ink_overlaps.count == sr.layout.ink_overlaps.count == 0
+        assert so.layout.overlaps.count == sr.layout.overlaps.count
+        assert so.layout.baselines.within_limit_share == pytest.approx(sr.layout.baselines.within_limit_share)
+        assert so.layout.baselines.max_abs_slope_deg == pytest.approx(sr.layout.baselines.max_abs_slope_deg)
+        for key in APPEARANCE_KEYS:
+            assert so.appearance.metrics[key] == pytest.approx(sr.appearance.metrics[key])
+        assert so.repro_speed.byte_identical == sr.repro_speed.byte_identical is True
+        assert so.repro_speed.pdf_bytes == sr.repro_speed.pdf_bytes
+
+        # Reordered sections of the real public document under normal settings: Groups 1, 4, 6 pass equally.
+        assert (sp.content.lost, sp.content.unknown, sp.content.raw, sp.content.scaled, sp.content.table_cells_diff) == (
+            0, 0, 0, 0, 0,
+        )
+        assert sp.layout.margins.page_edge_violations == 0
+        assert sp.layout.margins.outside_page == 0
+        assert sp.layout.ink_overlaps.count == 0
+        assert sp.layout.baselines.within_limit_share >= targets.min_baseline_within_limit_share
+        assert sp.repro_speed.byte_identical is True
+        assert sp.hard_passed is True
 
 
 # --------------------------------------------------------------------------
@@ -684,10 +750,15 @@ def test_invariance_to_filename_and_paragraph_order(tmp_path, synthetic_bank):
 def test_eval_cli_pass_fail_reports_and_reference_stats(tmp_path, fake_default_bank):
     eval_mod = _load_eval_script()
 
-    # Clean document indented via bullet list + display math so strokes stay strictly inside margins
-    # even with default margin_jitter and tolerance_pt=0.0.
+    # Normal document with heading, paragraphs, inline/display math, diacritics, and table under normal settings.
     clean_md = tmp_path / "clean.md"
-    clean_md.write_text("- Kratka stavka s $x + y = z$.\n- Druga stavka.\n\n$$a = b + c$$\n", encoding="utf-8")
+    clean_md.write_text(
+        "# Primjer bilješke\n\n"
+        "Normalan odlomak teksta s formulom $x + y = z$ i hrvatskim slovima č ć š ž đ.\n\n"
+        "$$a = b + c$$\n\n"
+        "| A | B |\n|---|---|\n| 1 | 2 |\n",
+        encoding="utf-8",
+    )
     out_clean = tmp_path / "out_clean"
 
     # Build a synthetic reference stats JSON
@@ -715,7 +786,14 @@ def test_eval_cli_pass_fail_reports_and_reference_stats(tmp_path, fake_default_b
     s0 = data["documents"][0]["seeds"][0]
     assert s0["groups"]["2_formula_readability"]["label"] == "nije mjereno"
     assert s0["groups"]["3_text_readability"]["label"] == "nije mjereno"
+    assert s0["groups"]["4_layout"]["margins"]["page_edge_violations"] == 0
     assert set(s0["groups"]["5_appearance"]["reference_distances"]) == set(APPEARANCE_KEYS)
+    check_keys = {c["key"] for c in s0["checks"]}
+    assert {
+        "layout.page_edge_violations",
+        "layout.out_of_nominal_margin_ink_share",
+        "layout.out_of_nominal_margin_max_pt",
+    } <= check_keys
 
     md_text = report_md.read_text(encoding="utf-8")
     assert "Evaluacija dokumenta" in md_text
@@ -742,21 +820,31 @@ def test_eval_cli_pass_fail_reports_and_reference_stats(tmp_path, fake_default_b
 
 def test_eval_cli_local_manifest_skip_and_require_all(tmp_path, fake_default_bank, monkeypatch, capsys):
     eval_mod = _load_eval_script()
-    monkeypatch.setenv("DEEPCURSIVE_DATA", str(tmp_path / "missing_data"))
+    data_dir = tmp_path / "fake_data"
+    data_dir.mkdir()
+    monkeypatch.setenv("DEEPCURSIVE_DATA", str(data_dir))
 
-    manifest = tmp_path / "local.yaml"
-    manifest.write_text("documents:\n  - path: dokumenti/does-not-exist.tex\n    name: missing-doc\n", encoding="utf-8")
+    # 1. Repo eval/docs/local.yaml with absent $DEEPCURSIVE_DATA/eval-docs.yaml: 0 skipped, exit 0.
+    out_empty = tmp_path / "out_empty"
+    assert eval_mod.main([str(DEFAULT_DOCS_DIR / "local.yaml"), "--out", str(out_empty), "--seeds", "0"]) == 0
+    assert json.loads((out_empty / "report.json").read_text(encoding="utf-8"))["skipped"] == []
+
+    # 2. Repo eval/docs/local.yaml reads $DEEPCURSIVE_DATA/eval-docs.yaml when present.
+    (data_dir / "eval-docs.yaml").write_text(
+        "documents:\n  - path: dokumenti/does-not-exist.tex\n    name: missing-doc\n",
+        encoding="utf-8",
+    )
 
     # Without --require-all: missing local document is skipped with a message, exit 0.
     out_skip = tmp_path / "out_skip"
-    code_skip = eval_mod.main([str(manifest), "--out", str(out_skip), "--seeds", "0"])
+    code_skip = eval_mod.main([str(DEFAULT_DOCS_DIR / "local.yaml"), "--out", str(out_skip), "--seeds", "0"])
     assert code_skip == 0
     err = capsys.readouterr().err
     assert "preskočeno" in err and "does-not-exist.tex" in err
 
     # With --require-all: missing local document fails with exit code 1.
     out_req = tmp_path / "out_req"
-    code_req = eval_mod.main([str(manifest), "--out", str(out_req), "--seeds", "0", "--require-all"])
+    code_req = eval_mod.main([str(DEFAULT_DOCS_DIR / "local.yaml"), "--out", str(out_req), "--seeds", "0", "--require-all"])
     assert code_req == 1
     req_data = json.loads((out_req / "report.json").read_text(encoding="utf-8"))
     assert req_data["hard_passed"] is False
@@ -777,24 +865,63 @@ def test_eval_cli_missing_explicit_file_returns_2(tmp_path, capsys):
 
 @pytest.mark.data
 def test_eval_public_reference_docs_with_dataset(tmp_path):
-    targets = load_targets(DEFAULT_TARGETS_PATH)
-    suite = evaluate_suite(
-        [REPO_ROOT / "eval" / "docs" / "primjer.md", REPO_ROOT / "eval" / "docs" / "zadaca.tex"],
-        targets=targets,
-        targets_path=DEFAULT_TARGETS_PATH,
-        seeds=(0, 1),
-    )
-    assert len(suite.documents) == 2
-    for doc in suite.documents:
-        for sr in doc.seeds:
-            assert sr.content.strict_failures == 0
-            assert sr.content.table_cells_diff == 0
-            assert sr.repro_speed.byte_identical is True
-            assert sr.appearance.metrics["ink_density"] > 0.0
-            assert sr.appearance.metrics["x_height_ratio"] > 0.0
+    """Both public reference documents pass all hard thresholds and exit code 0 for seeds 0 and 1 under normal settings."""
+    eval_mod = _load_eval_script()
+    out_dir = tmp_path / "public_cli"
+    code = eval_mod.main([
+        str(REPO_ROOT / "examples" / "zadaca.tex"),
+        str(REPO_ROOT / "examples" / "primjer.md"),
+        "--targets", str(DEFAULT_TARGETS_PATH),
+        "--out", str(out_dir),
+        "--seeds", "0", "1",
+    ])
+    assert code == 0
 
-    json_path, md_path = write_reports(suite, tmp_path / "report")
+    json_path = out_dir / "report.json"
+    md_path = out_dir / "report.md"
     assert json_path.is_file() and md_path.is_file()
-    payload = report_to_dict(suite)
+    payload = json.loads(json_path.read_text(encoding="utf-8"))
+    assert payload["hard_passed"] is True
+    assert payload["exit_code"] == 0
     assert len(payload["documents"]) == 2
-    assert "Evaluacija dokumenta" in render_markdown(suite)
+    for doc in payload["documents"]:
+        assert doc["hard_passed"] is True
+        assert [s["seed"] for s in doc["seeds"]] == [0, 1]
+        for sr in doc["seeds"]:
+            assert sr["hard_passed"] is True
+            assert sr["groups"]["1_content"]["strict_failures"] == 0
+            assert sr["groups"]["1_content"]["table_cells_diff"] == 0
+            assert sr["groups"]["4_layout"]["margins"]["page_edge_violations"] == 0
+            assert sr["groups"]["4_layout"]["margins"]["outside_page"] == 0
+            assert sr["groups"]["4_layout"]["ink_overlaps"]["count"] == 0
+            assert sr["groups"]["6_reproducibility_and_speed"]["byte_identical"] is True
+            assert sr["groups"]["5_appearance"]["summary"]["ink_density"] > 0.0
+            assert sr["groups"]["5_appearance"]["summary"]["x_height_ratio"] > 0.0
+    assert "Evaluacija dokumenta" in md_path.read_text(encoding="utf-8")
+
+
+@pytest.mark.data
+def test_invariance_real_public_doc_renamed_with_dataset(tmp_path):
+    """Renaming examples/primjer.md with real dataset and normal settings gives identical metrics and hard_passed=True."""
+    orig = REPO_ROOT / "examples" / "primjer.md"
+    renamed = tmp_path / "drugo_ime_dokumenta_42.md"
+    renamed.write_text(orig.read_text(encoding="utf-8"), encoding="utf-8")
+
+    targets = load_targets(DEFAULT_TARGETS_PATH)
+    rep_a = evaluate_document(orig, targets=targets, seeds=(0, 1))
+    rep_b = evaluate_document(renamed, targets=targets, seeds=(0, 1))
+    assert rep_a.hard_passed is True
+    assert rep_b.hard_passed is True
+    for sa, sb in zip(rep_a.seeds, rep_b.seeds):
+        assert sa.hard_passed == sb.hard_passed is True
+        assert sa.layout.margins.page_edge_violations == sb.layout.margins.page_edge_violations == 0
+        assert sa.layout.margins.nominal_out_of_margin_ink_share == pytest.approx(
+            sb.layout.margins.nominal_out_of_margin_ink_share
+        )
+        assert sa.layout.margins.nominal_max_overshoot_pt == pytest.approx(
+            sb.layout.margins.nominal_max_overshoot_pt
+        )
+        assert sa.layout.ink_overlaps.count == sb.layout.ink_overlaps.count == 0
+        assert sa.repro_speed.pdf_bytes == sb.repro_speed.pdf_bytes
+        for key in APPEARANCE_KEYS:
+            assert sa.appearance.metrics[key] == pytest.approx(sb.appearance.metrics[key])
