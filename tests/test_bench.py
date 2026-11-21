@@ -128,6 +128,16 @@ def test_rewrite_for_model():
         r"( \begin{matrix} a & b \\ c & d \end{matrix} )"
     )
     assert rewrite_for_model(r"f'' ( x )") == r"f ^ { \prime \prime } ( x )"
+    assert rewrite_for_model(r"\mathrm{d} x") == "d x"
+    assert rewrite_for_model(r"x = 1 \text{ ako } y > 0") == "x = 1 a k o y > 0"
+    # Semantic font/operator commands MUST NOT be stripped into plain variables
+    assert r"\mathbf" in rewrite_for_model(r"\mathbf{x}")
+    assert rewrite_for_model(r"\mathbf{x}") != "x"
+    assert r"\mathit" in rewrite_for_model(r"\mathit{x}")
+    assert rewrite_for_model(r"\mathit{x}") != "x"
+    assert r"\operatorname" in rewrite_for_model(r"\operatorname{rang} A")
+    assert r"\mathcal" in rewrite_for_model(r"\mathcal{A}")
+    assert r"\mathfrak" in rewrite_for_model(r"\mathfrak{g}")
 
 
 def test_failure_reasons_classification():

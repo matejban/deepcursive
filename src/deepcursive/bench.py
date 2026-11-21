@@ -349,24 +349,29 @@ _MODEL_MATRICES: dict[str, tuple[str, str]] = {
 
 
 def rewrite_for_model(latex: str) -> str:
-    """Rewrite LaTeX into MathWriting label conventions understood by the model.
+    """Rewrite LaTeX into MathWriting label conventions without changing meaning.
 
-    Follows the exact rules in ``bench/README.md``:
+    Follows the exact rules documented in ``bench/README.md``:
     - drop ``\\left``, ``\\right``, ``\\big…``, ``\\displaystyle``, spacing commands;
-    - ``\\to``->``\\rightarrow``, ``\\bar``->``\\overline``, ``\\leq``->``\\le``
-      (and the other synonyms), ``'``->``^{\\prime}``, ``\\ldots``->``. . .``;
-    - function names (``\\sin``, ``\\log``, ``\\lim``, ``\\max``…) and
-      ``\\text{}``, ``\\mathrm{}``, ``\\operatorname{}`` spelled as letters;
+    - notation synonyms: ``\\to``->``\\rightarrow``, ``\\bar``->``\\overline``,
+      ``\\leq``->``\\le`` (and the other synonyms in ``_MODEL_SYNONYMS``),
+      ``'``->``^{\\prime}``, ``\\ldots``->``. . .``;
+    - standard function names (``\\sin``, ``\\log``, ``\\lim``, ``\\max``…) and
+      plain text/upright roman (``\\text{}``, ``\\mathrm{}``) spelled as letters;
     - ``pmatrix``, ``bmatrix``, ``vmatrix``, ``Vmatrix``, ``Bmatrix``, ``cases``,
       ``array``, ``aligned`` as delimiters around ``matrix``.
+
+    Semantic font/operator wrappers (``\\mathbf``, ``\\mathit``, ``\\operatorname``,
+    ``\\mathcal``, ``\\mathfrak``) are intentionally NOT rewritten so items that
+    require them remain out-of-vocabulary rather than becoming a different formula.
     """
     s = re.sub(r"\\left\s*\.", " ", latex)
     s = re.sub(r"\\right\s*\.", " ", s)
     s = s.replace(r"\not\in", r"\notin").replace(r"\not=", r"\ne")
     s = re.sub(r"\\pmod\s*\{([^{}]*)\}", r"( m o d \1 )", s)
-    for tag in ("text", "mathrm", "operatorname", "mathbf", "mathit"):
+    for tag in ("text", "mathrm"):
         s = re.sub(
-            r"\\" + tag + r"\*?\s*\{([^{}]*)\}",
+            r"\\" + tag + r"\s*\{([^{}]*)\}",
             lambda m: " ".join(c for c in m.group(1) if not c.isspace()),
             s,
         )

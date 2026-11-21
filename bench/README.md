@@ -38,14 +38,9 @@ Flags were computed, not written by hand (2026-11-21):
 
 - `*_model_vocab`: every token, in the MathWriting tokenizer scheme, is in
   the formula model's 257-token vocabulary (`data/prepared/v2/meta.json`).
-- `*_after_rewrite`: the same after a fixed rewrite to MathWriting label
-  conventions: drop `\left`, `\right`, `\big…`, `\displaystyle`, spacing
-  commands; `\to`→`\rightarrow`, `\bar`→`\overline`, `\leq`→`\le` (and the
-  other synonyms), `'`→`^{\prime}`, `\ldots`→`. . .`; function names
-  (`\sin`, `\log`, `\lim`, `\max`…) and `\text{}`, `\mathrm{}`,
-  `\operatorname{}` spelled as letters; `pmatrix`, `bmatrix`, `vmatrix`,
-  `Vmatrix`, `Bmatrix`, `cases`, `array`, `aligned` as delimiters around
-  `matrix`. `oov_tokens` lists what is still missing after it.
+- `*_after_rewrite`: the same after the fixed meaning-preserving rewrite to
+  MathWriting label conventions (see **Model input rewrite rules** below).
+  `oov_tokens` lists what is still missing after it.
 - `in_renderer`: matplotlib mathtext lays the item out (the mathtext engine's
   own preprocessing included) and every glyph gets a handwritten stroke from
   the generic bank, a look-alike substitute or a procedural shape. `no` when
@@ -56,6 +51,57 @@ Flags were computed, not written by hand (2026-11-21):
   engine, so it is `no` here.
 - `in_tinf_bank`: the personal style pack `tinf` has this exact label; other
   symbols fall back to the generic hand.
+
+### Model input rewrite rules (`rewrite_for_model`)
+
+Only rewrites that preserve mathematical meaning are allowed before passing a
+formula to the neural model. Items that cannot be rewritten without changing
+their meaning stay out-of-vocabulary (`izvan rječnika`).
+
+1. **Dropped layout/sizing/spacing commands:** `\left`, `\right`, `\middle`,
+   `\left.`, `\right.`, `\big`/`\Big`/`\bigg`/`\Bigg` (and `l`/`r`/`m`
+   variants), `\displaystyle`, `\textstyle`, `\scriptstyle`,
+   `\scriptscriptstyle`, `\limits`, `\nolimits`, `\,`, `\:`, `\;`, `\!`,
+   `\ `, `\quad`, `\qquad`.
+2. **Exact notation synonyms:** `\to`→`\rightarrow`, `\gets`→`\leftarrow`,
+   `\implies`→`\Rightarrow`, `\impliedby`→`\Leftarrow`, `\bar`→`\overline`,
+   `\leq`→`\le`, `\geq`→`\ge`, `\neq`→`\ne`, `\not\in`→`\notin`,
+   `\not=`→`\ne`, `\lnot`→`\neg`, `\land`→`\wedge`, `\lor`→`\vee`,
+   `\lbrace`→`\{`, `\rbrace`→`\}`, `\vert`/`\lvert`/`\rvert`→`|`,
+   `\Vert`/`\lVert`/`\rVert`→`\|`, `\tfrac`/`\dfrac`/`\cfrac`→`\frac`,
+   `\ldots`/`\dots`→`. . .`, `\cdots`→`\cdot \cdot \cdot`,
+   `'`→`^{\prime}` (repeated primes `''`→`^{\prime \prime}`).
+3. **Standard named functions spelled as letters:** `\sin`, `\cos`, `\tan`,
+   `\cot`, `\sec`, `\csc`, `\arcsin`, `\arccos`, `\arctan`, `\sinh`, `\cosh`,
+   `\tanh`, `\coth`, `\exp`, `\log`, `\ln`, `\lg`, `\lim`, `\limsup`,
+   `\liminf`, `\sup`, `\inf`, `\max`, `\min`, `\arg`, `\deg`, `\det`, `\dim`,
+   `\gcd`, `\hom`, `\ker`, `\Pr`, `\bmod`, and `\pmod{x}`→`( m o d x )`.
+4. **Plain text / upright roman letters in handwriting:** `\text{...}` and
+   `\mathrm{...}` spelled as letters (handwriting has no distinct upright vs.
+   italic glyph for `d`, `e`, `i`, or words).
+5. **Matrix-like environments:** `pmatrix`→`( \begin{matrix}...\end{matrix} )`,
+   `bmatrix`→`[ ... ]`, `Bmatrix`→`\{ ... \}`, `vmatrix`→`| ... |`,
+   `Vmatrix`→`\| ... \|`, `cases`→`\{ \begin{matrix}...\end{matrix}`,
+   `array` and `aligned`→`\begin{matrix}...\end{matrix}`.
+6. **Explicitly NOT rewritten:** `\mathbf`, `\mathit`, `\operatorname`,
+   `\mathcal`, `\mathfrak`, `\mathscr`, `\binom`, `\boxed`, `\cancel`,
+   `\overbrace`, `\underbrace`, `\overset`, `\stackrel`, `\xrightarrow`,
+   `\substack`. Stripping `\mathbf{x}` to `x` or `\operatorname{...}` to
+   variable letters changes the formula, so those items remain out-of-vocab.
+
+### Frequency weights
+
+When MathWriting `train` token frequencies are available, weighted coverage
+uses:
+- **Symbols:** relative frequency of the symbol's primary token in `train`.
+- **Formulas:** geometric mean of the relative frequencies of the formula's
+  tokens (after `rewrite_for_model`, excluding `{` and `}`) in `train`.
+
+Any token absent from `train` (or with frequency 0) receives the smallest
+observed positive frequency in `train`, so no item ever gets weight 0 and
+rare/unseen items remain in the weighted denominator. When token frequencies
+are unavailable (no dataset), weights are `None` and reports show
+`težine nisu dostupne`.
 
 ### Level 2 design
 
