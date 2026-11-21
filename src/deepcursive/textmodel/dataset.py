@@ -443,7 +443,8 @@ def resolve_holdout_ids(lines: Sequence[TextLine], holdout_ids: Iterable[str]) -
 
     Accepts prefixed IDs (``<document>:<id>``) and, when unambiguous (e.g. a
     single document), unprefixed IDs (``<id>``). Raises :class:`ValueError` if an
-    unprefixed ID matches more than one distinct line ID across the dataset.
+    unprefixed ID matches more than one distinct line ID across the dataset or if
+    any requested ID does not match any line.
     """
     raw_targets = [str(h).strip() for h in holdout_ids if str(h).strip()]
     if not raw_targets:
@@ -465,14 +466,15 @@ def resolve_holdout_ids(lines: Sequence[TextLine], holdout_ids: Iterable[str]) -
                 by_doc_prefixed.setdefault(f"{doc}:{ln.id}", set()).add(ln.id)
 
     resolved: set[str] = set()
+    missing: list[str] = []
     for hid in raw_targets:
         if ":" in hid:
             if hid in by_exact:
                 resolved.add(hid)
             elif hid in by_doc_prefixed:
                 resolved.update(by_doc_prefixed[hid])
-            else:
-                resolved.add(hid)
+            elif hid not in missing:
+                missing.append(hid)
         else:
             matches: set[str] = set()
             if hid in by_exact:
@@ -486,8 +488,12 @@ def resolve_holdout_ids(lines: Sequence[TextLine], holdout_ids: Iterable[str]) -
                 )
             if len(matches) == 1:
                 resolved.update(matches)
-            else:
-                resolved.add(hid)
+            elif hid not in missing:
+                missing.append(hid)
+
+    if missing:
+        listed = ", ".join(repr(m) for m in missing)
+        raise ValueError(f"unknown holdout ID(s) not found in dataset: {listed}")
     return resolved
 
 
@@ -977,9 +983,9 @@ def load_dataset(
     ``prose_only=True``, only ``"prose"`` lines are kept.
 
     ``holdout_ids`` excludes matching line IDs (prefixed ``<document>:pPP-NNN``
-    or unambiguous unprefixed ``pPP-NNN``); an ambiguous unprefixed ID raises
-    :class:`ValueError`. If ``stats`` is provided, it is populated with per-kind
-    and per-document kept/dropped counts.
+    or unambiguous unprefixed ``pPP-NNN``); an ambiguous unprefixed ID or an ID
+    matching no line raises :class:`ValueError`. If ``stats`` is provided, it is
+    populated with per-kind and per-document kept/dropped counts.
     """
     cut = {
         "pages": pages,

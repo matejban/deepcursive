@@ -1058,3 +1058,143 @@ def test_multidoc_retci_json_unique_prefixed_ids_transcriptions_and_holdout(tmp_
     assert len(kept_st) == 4 and st.kept == 4 and st.dropped_holdout == 1
     assert st.by_document["baze"].kept == 1 and st.by_document["baze"].dropped_holdout == 1
     assert st.by_document["nummat"].kept == 3 and st.by_kind["prose"].kept == 4
+
+
+def test_resolve_holdout_ids_rejects_unknown_ids(tmp_path, monkeypatch, capsys):
+    from deepcursive.textmodel import resolve_holdout_ids
+
+    d_doc = tmp_path / "baze"
+    d_doc.mkdir()
+    l_doc = d_doc / "retci.json"
+    tr_doc = d_doc / "transkripcija.json"
+    l_doc.write_text(
+        json.dumps(
+            [
+                {"id": "p01-001", "page": 1, "strokes": [s.tolist() for s in _sample_strokes()]},
+                {"id": "p01-002", "page": 1, "strokes": [s.tolist() for s in _sample_strokes(offset_y=30.0)]},
+            ]
+        ),
+        encoding="utf-8",
+    )
+    tr_doc.write_text(
+        json.dumps(
+            {
+                "lines": {
+                    "p01-001": "Operacije nad relacijom u bazama podataka",
+                    "p01-002": "Prirodno spajanje tablica po kljucu",
+                },
+                "kind": {"p01-001": "prose", "p01-002": "prose"},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    lines = load_dataset([l_doc], transcriptions=[tr_doc], require_text=True)
+
+    with pytest.raises(ValueError) as exc_info:
+        resolve_holdout_ids(lines, ["zzz"])
+    assert "zzz" in str(exc_info.value)
+
+    with pytest.raises(ValueError) as exc_multi:
+        resolve_holdout_ids(lines, ["p01-001", "zzz", "baze:p99-999"])
+    msg = str(exc_multi.value)
+    assert "zzz" in msg and "baze:p99-999" in msg
+
+    mod = _load_finetune_script_module()
+    monkeypatch.setattr(mod, "finetune_scrawler", lambda *a, **kw: {"ok": True})
+    rc = mod.main(
+        [
+            "--name", "writer-missing-holdout",
+            "--lines", str(l_doc),
+            "--transcriptions", str(tr_doc),
+            "--holdout-ids", "zzz", "baze:p99-999",
+            "--steps", "1",
+        ]
+    )
+    assert rc != 0
+    err = capsys.readouterr().err
+    assert "zzz" in err and "baze:p99-999" in err
+
+
+def test_finetune_all_lines_is_orthogonal_to_kinds_and_documented_in_cli(tmp_path, monkeypatch, capsys):
+    d_arh = tmp_path / "arh"
+    d_arh.mkdir()
+    l_arh = d_arh / "retci.json"
+    tr_arh = d_arh / "transkripcija.json"
+    l_arh.write_text(
+        json.dumps(
+            [
+                {"id": "p01-001", "page": 1, "strokes": [s.tolist() for s in _sample_strokes()]},
+                {"id": "p01-002", "page": 1, "strokes": [s.tolist() for s in _sample_strokes(offset_y=30.0)]},
+                {"id": "p01-003", "page": 1, "strokes": [s.tolist() for s in _sample_strokes(offset_y=60.0)]},
+            ]
+        ),
+        encoding="utf-8",
+    )
+    tr_arh.write_text(
+        json.dumps(
+            {
+                "lines": {
+                    "p01-001": "Negativan broj ostaje isti na pocetku",
+                    "p01-002": "bool MaxNepar(int a[], int n, int* najveci){",
+                    "p01-003": "1k → 2k",
+                },
+                "kind": {
+                    "p01-001": "prose",
+                    "p01-002": "code",
+                    "p01-003": "prose",
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    mod = _load_finetune_script_module()
+
+    # Help text must clarify that --all-lines only controls the clean-prose filter and --kinds still selects kinds.
+    help_text = mod.build_parser().format_help()
+    all_lines_section = help_text.rsplit("--all-lines", 1)[1].split("--max-lines", 1)[0]
+    assert "--kinds" in all_lines_section
+
+    captured: list[TextLine] = []
+
+    def fake_finetune(target_lines, cfg, **kwargs):
+        captured.clear()
+        captured.extend(target_lines)
+        return {"ok": True}
+
+    monkeypatch.setattr(mod, "finetune_scrawler", fake_finetune)
+
+    # With --all-lines alone, short/math prose (p01-003) is kept, while code (p01-002) stays dropped by --kinds prose.
+    rc1 = mod.main(
+        [
+            "--name", "writer-all",
+            "--lines", str(l_arh),
+            "--transcriptions", str(tr_arh),
+            "--all-lines",
+            "--steps", "1",
+        ]
+    )
+    assert rc1 == 0
+    assert [ln.id for ln in captured] == ["p01-001", "p01-003"]
+    out1 = capsys.readouterr().out
+    assert "kinds=[prose]" in out1 and "clean_prose_filter=off" in out1
+    assert "kept=2" in out1 and "kind=1" in out1
+
+    # Adding --kinds prose code alongside --all-lines includes code as well.
+    rc2 = mod.main(
+        [
+            "--name", "writer-all",
+            "--lines", str(l_arh),
+            "--transcriptions", str(tr_arh),
+            "--all-lines",
+            "--kinds", "prose", "code",
+            "--steps", "1",
+        ]
+    )
+    assert rc2 == 0
+    assert [ln.id for ln in captured] == ["p01-001", "p01-002", "p01-003"]
+    out2 = capsys.readouterr().out
+    assert "kinds=[prose, code]" in out2 and "clean_prose_filter=off" in out2
+    assert "kept=3" in out2
+

@@ -72,9 +72,15 @@ def build_parser() -> argparse.ArgumentParser:
         nargs="+",
         choices=("prose", "code"),
         default=["prose"],
-        help="transcription line kinds to include (lines without a kind default to 'prose')",
+        help="transcription line kinds to include (lines without a kind default to 'prose'); "
+        "always applied independently of --all-lines",
     )
-    ap.add_argument("--all-lines", action="store_true", help="keep non-prose lines (default: clean cursive prose only)")
+    ap.add_argument(
+        "--all-lines",
+        action="store_true",
+        help="disable the clean-prose line filter (short/uppercase/math-symbol lines); "
+        "line kinds are still selected by --kinds (pass --kinds prose code to include code)",
+    )
     ap.add_argument("--max-lines", type=int, default=0, help="limit target dataset to first N lines (0 = all)")
     ap.add_argument(
         "--holdout-ids",
@@ -133,6 +139,12 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 
+    selected_kinds = ", ".join(args.kinds)
+    clean_filter = "off (--all-lines)" if args.all_lines else "on (clean prose only)"
+    print(
+        f"Dataset filter: kinds=[{selected_kinds}], clean_prose_filter={clean_filter}",
+        flush=True,
+    )
     print(stats.format_summary(), flush=True)
     if args.max_lines > 0:
         target_lines = target_lines[: args.max_lines]
