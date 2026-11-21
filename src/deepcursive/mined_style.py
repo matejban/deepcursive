@@ -30,7 +30,7 @@ from pathlib import Path
 import numpy as np
 
 from .symbols import BANK_VERSION, Symbol, SymbolBank, shape_descriptor, style_dir
-from .symbol_mining import ShapeReference, align_formula, symbol_from_strokes
+from .symbol_mining import DOT_LABELS, DOT_MAX_EM, ShapeReference, align_formula, symbol_from_strokes
 
 MINED_FORMAT = "deepcursive-mined-symbols"
 
@@ -314,10 +314,6 @@ EXCLUDE_SCORE = 2.2
 FLAG_SCORE = 1.7
 FEW_VARIANTS = 8
 FEW_MAX_RANK = 5
-# Dots are tiny; a "dot" taller or wider than this share of the em was a dash
-# the judge read as \cdot (all such variants in tinf were).
-DOT_LABELS = frozenset({".", "\\cdot", "\\dot"})
-DOT_MAX_EM = 0.18
 
 
 def rank_variants(records: Sequence[dict], symbols: Sequence[Symbol]) -> list[dict]:

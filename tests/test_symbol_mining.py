@@ -129,3 +129,56 @@ def test_allowed_stroke_counts(synthetic_bank):
     assert allowed_stroke_counts("=", synthetic_bank) == {2}
     assert allowed_stroke_counts("unknown", synthetic_bank) == {1, 2, 3}
     assert allowed_stroke_counts("x", None) == {1, 2, 3}
+
+
+def test_single_symbol_is_not_tautologically_accepted(synthetic_bank):
+    # A long horizontal line misread as \cdot must be rejected, not given em=88 pt and cost=0.
+    al = align_formula([np.array([[0.0, 0.0], [100.0, 1.0]])], r"\cdot", reference=synthetic_bank)
+    assert al.status == "rejected" and not al.accepted
+
+    # A tall thin bracket-like stroke misread as C must not be accepted.
+    bracket = np.array([[3.0, 0.0], [0.0, 0.0], [0.0, 18.0], [3.0, 18.0]])
+    al_c = align_formula([bracket], "C", reference=synthetic_bank, unit=10.0)
+    assert not al_c.accepted
+
+    # Even a well-proportioned single symbol cannot get status="full" (no context / LOO).
+    sim = write_formula("x", synthetic_bank, np.random.default_rng(0), size=18.0)
+    al_x = align_formula(sim.strokes, "x", reference=synthetic_bank, unit=10.0)
+    assert al_x.status != "full"
+
+
+def test_clean_dots_are_accepted_and_dashes_rejected_as_dot(synthetic_bank):
+    rng = np.random.default_rng(1)
+    for latex, dot_lab in ((r"a\cdot b", r"\cdot"), ("1.2", ".")):
+        sim = write_formula(latex, synthetic_bank, rng, size=22.0)
+        # Replace the font dot with a realistic zero-extent pen tap at its centre.
+        strokes = list(sim.strokes)
+        dot_idx = [k for k, lab in enumerate(sim.labels) if lab == dot_lab]
+        assert len(dot_idx) == 1
+        c = strokes[dot_idx[0]].mean(axis=0)
+        strokes[dot_idx[0]] = np.array([c, c + [0.05, 0.05]])
+        al = align_formula(strokes, latex, reference=synthetic_bank)
+        assert dot_lab in {m.label for m in al.accepted}, (latex, al.matches)
+
+        # A wide dash in the dot's place must be rejected as too large for a dot.
+        strokes_dash = list(sim.strokes)
+        strokes_dash[dot_idx[0]] = np.array([c - [6.0, 0.0], c + [6.0, 0.0]])
+        al_dash = align_formula(strokes_dash, latex, reference=synthetic_bank)
+        assert dot_lab not in {m.label for m in al_dash.accepted}
+
+
+def test_stacked_x_knots_do_not_distort_item_width():
+    from deepcursive.symbol_mining import Item, _Frame, _item_dims, _x_knots
+
+    # Stacked numerator/denominator centres 0.02 em apart shifted by 12 pt in ink.
+    knots = _x_knots([(0.0, 0.0), (1.00, 100.0), (1.02, 112.0), (2.0, 200.0)])
+    assert knots is not None
+    kx, _ = knots
+    assert len(kx) == 3  # 1.00 and 1.02 merged into one knot
+
+    frame = _Frame(ax=20.0, bx=0.0, ay=20.0, by=0.0)
+    frame.knots = (np.array([0.0, 1.00, 1.02, 2.0]), np.array([0.0, 100.0, 112.0, 200.0]))
+    it = Item("a", "glyph", (0.95, 0.0, 1.10, 0.5))
+    _, _, w, h = _item_dims(it, frame)
+    assert w == pytest.approx(20.0 * 0.15, rel=1e-6)
+    assert h == pytest.approx(20.0 * 0.50, rel=1e-6)

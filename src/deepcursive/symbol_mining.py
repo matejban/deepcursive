@@ -51,6 +51,9 @@ ACCEPT_LOO = 0.45  # ... and at most this leave-one-out position residual
 ACCEPT_MARGIN = 0.35  # ... and the runner-up must be at least this much worse
 SIZE_RATIO = (0.45, 2.4)  # plausible ink size / layout size
 FULL_SHARE = 0.85  # share of items and of clusters that must be matched
+DOT_LABELS = frozenset({".", "\\cdot", "\\dot"})
+DOT_MAX_EM = 0.18  # dots may be zero-width taps, never longer than this share of em
+SINGLE_EM_PER_UNIT = 1.8  # fallback em/unit scale when a chunk has only one symbol
 
 
 # ==========================================================================
@@ -276,19 +279,20 @@ def _monotone(xs: np.ndarray, ys: np.ndarray) -> np.ndarray:
     return np.asarray(out[::-1], dtype=int)
 
 
-def _x_knots(pairs_x: list[tuple[float, float]]):
+def _x_knots(pairs_x: list[tuple[float, float]], min_dx: float = 0.25):
     if len(pairs_x) < 2:
         return None
-    arr = np.asarray(sorted(pairs_x))
-    # Average duplicates of the layout x (stacked symbols: fractions, limits).
-    kx, ky = [], []
+    arr = sorted(pairs_x)
+    # Group nearly co-vertical layout x values (stacked symbols: fractions, limits)
+    # so small handwriting shifts between numerator and denominator cannot create steep local slopes.
+    groups: list[list[tuple[float, float]]] = []
     for x, y in arr:
-        if kx and abs(x - kx[-1]) < 1e-6:
-            ky[-1] = 0.5 * (ky[-1] + y)
+        if groups and abs(x - groups[-1][0][0]) < min_dx:
+            groups[-1].append((x, y))
         else:
-            kx.append(x)
-            ky.append(y)
-    kx, ky = np.asarray(kx), np.asarray(ky)
+            groups.append([(x, y)])
+    kx = np.array([sum(p[0] for p in g) / len(g) for g in groups], dtype=np.float64)
+    ky = np.array([sum(p[1] for p in g) / len(g) for g in groups], dtype=np.float64)
     keep = _monotone(kx, ky)
     if len(keep) < 2:
         return None
@@ -314,9 +318,9 @@ def _greedy(cost: np.ndarray, limit: float) -> list[tuple[int, int]]:
 
 def _item_dims(item: Item, frame: _Frame) -> tuple[float, float, float, float]:
     x0, y0, x1, y1 = item.box
-    X0, X1 = float(frame.x(x0)), float(frame.x(x1))
-    Y0, Y1 = float(frame.y(y0)), float(frame.y(y1))
-    return 0.5 * (X0 + X1), 0.5 * (Y0 + Y1), abs(X1 - X0), abs(Y1 - Y0)
+    cx = float(frame.x(0.5 * (x0 + x1)))
+    cy = float(frame.y(0.5 * (y0 + y1)))
+    return cx, cy, abs(frame.ax * (x1 - x0)), abs(frame.ay * (y1 - y0))
 
 
 def _cost_matrix(items, cl_boxes, frame: _Frame, em: float) -> np.ndarray:
@@ -376,14 +380,19 @@ def align_formula(
         out.reason = f"{n_c} written symbols for {n_i} expected"
         return out
 
-    # Initial frame: layout box onto ink box.
+    # Initial frame: layout box onto ink box (anchored to unit for single-symbol chunks).
     lb = np.array([it.box for it in items])
     lx0, ly0, lx1, ly1 = lb[:, 0].min(), lb[:, 1].min(), lb[:, 2].max(), lb[:, 3].max()
     ib = np.array(cl_boxes)
     ix0, iy0, ix1, iy1 = ib[:, 0].min(), ib[:, 1].min(), ib[:, 2].max(), ib[:, 3].max()
-    ax = (ix1 - ix0) / max(lx1 - lx0, 1e-6)
-    ay = (iy1 - iy0) / max(ly1 - ly0, 1e-6)
-    frame = _Frame(ax, ix0 - ax * lx0, ay, iy0 - ay * ly0)
+    if n_i == 1:
+        ax = ay = SINGLE_EM_PER_UNIT * unit
+        frame = _Frame(ax, 0.5 * (ix0 + ix1) - ax * 0.5 * (lx0 + lx1),
+                       ay, 0.5 * (iy0 + iy1) - ay * 0.5 * (ly0 + ly1))
+    else:
+        ax = (ix1 - ix0) / max(lx1 - lx0, 1e-6)
+        ay = (iy1 - iy0) / max(ly1 - ly0, 1e-6)
+        frame = _Frame(ax, ix0 - ax * lx0, ay, iy0 - ay * ly0)
     em = float(np.sqrt(max(ax * ay, 1e-9)))
     out.em = em
 
@@ -421,7 +430,7 @@ def align_formula(
     ink_matched = float(sum(lengths[k] for j in matched_clusters for k in clusters[j]))
     share_items = len(matched_items) / n_i
     share_ink = ink_matched / max(ink_total, 1e-9)
-    if share_items >= 0.999 and len(matched_clusters) == n_c:
+    if n_i >= 2 and share_items >= 0.999 and len(matched_clusters) == n_c:
         out.status = "full"
     elif share_items >= FULL_SHARE and share_ink >= FULL_SHARE:
         out.status = "partial"
@@ -465,7 +474,10 @@ def align_formula(
             reasons.append(f"position {m.loo:.2f} em off")
         if m.margin < ACCEPT_MARGIN:
             reasons.append(f"ambiguous (margin {m.margin:.2f})")
-        if not SIZE_RATIO[0] <= ratio <= SIZE_RATIO[1]:
+        if it.label in DOT_LABELS:
+            if max(bw, bh) > DOT_MAX_EM * em:
+                reasons.append(f"too large for a dot ({max(bw, bh) / em:.2f} em)")
+        elif not SIZE_RATIO[0] <= ratio <= SIZE_RATIO[1]:
             reasons.append(f"size x{ratio:.2f}")
         if len(m.strokes) not in allowed_stroke_counts(it.label, reference):
             reasons.append(f"{len(m.strokes)} strokes")
@@ -528,6 +540,6 @@ def symbol_from_strokes(strokes: Sequence[np.ndarray], label: str, source: str =
 
 
 __all__ = [
-    "Alignment", "Item", "Match", "ShapeReference", "align_formula", "allowed_stroke_counts",
-    "bank_label", "cluster_symbols", "layout_items", "symbol_from_strokes",
+    "Alignment", "DOT_LABELS", "DOT_MAX_EM", "Item", "Match", "ShapeReference", "align_formula",
+    "allowed_stroke_counts", "bank_label", "cluster_symbols", "layout_items", "symbol_from_strokes",
 ]
