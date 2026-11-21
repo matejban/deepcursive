@@ -805,32 +805,201 @@ class StyleInfo:
     symbols: int
     variants: int
     path: Path
+    lines: int = 0
+
+
+def _count_jsonl_lines(path: Path) -> int:
+    try:
+        with path.open(encoding="utf-8") as f:
+            return sum(1 for row in f if row.strip())
+    except OSError:
+        return 0
 
 
 def list_styles() -> list[StyleInfo]:
-    """Installed style packs under ``<data>/styles``."""
+    """Installed style packs (symbol banks and/or reference line sets) under ``<data>/styles``."""
     root = data_dir() / "styles"
     out = []
     if root.is_dir():
         for d in sorted(root.iterdir()):
+            if not d.is_dir():
+                continue
             bank = d / "bank.npz"
-            if not bank.is_file():
+            lines_file = d / "lines.jsonl"
+            has_bank = bank.is_file()
+            has_lines = lines_file.is_file()
+            if not has_bank and not has_lines:
                 continue
             try:
                 meta = json.loads((d / "meta.json").read_text(encoding="utf-8"))
             except (OSError, ValueError):
                 meta = {}
-            kind = meta.get("kind") or ("generic" if d.name in RESERVED else "unknown")
-            symbols = meta.get("symbols")
-            variants = meta.get("variants")
-            if symbols is None or variants is None:
+            default_kind = "generic" if d.name in RESERVED else ("personal" if has_bank else "lines")
+            kind = meta.get("kind") or default_kind
+            symbols = meta.get("symbols") if has_bank else 0
+            variants = meta.get("variants") if has_bank else 0
+            if has_bank and (symbols is None or variants is None):
                 try:
                     b = SymbolBank.load(bank)
                     symbols, variants = len(b.labels()), len(b)
                 except (OSError, ValueError, KeyError):
                     symbols = variants = 0
-            out.append(StyleInfo(d.name, kind, int(symbols), int(variants), d))
+            n_lines = meta.get("lines") if has_lines else 0
+            if has_lines and n_lines is None:
+                n_lines = _count_jsonl_lines(lines_file)
+            out.append(StyleInfo(d.name, kind, int(symbols or 0), int(variants or 0), d, int(n_lines or 0)))
     return out
+
+
+@dataclass
+class StyleLinesSummary:
+    """Summary returned by :func:`add_style_lines`."""
+
+    name: str
+    path: Path
+    sources: list[str]
+    formats: list[str]
+    pages: int
+    lines: int
+    strokes: int
+    drawings_skipped: int = 0
+    total_lines: int = 0
+
+    def summary(self) -> str:
+        fmt_str = ", ".join(self.formats) if self.formats else "unknown"
+        base = (
+            f"style '{self.name}' ({fmt_str}): "
+            f"{self.pages} page{'s' if self.pages != 1 else ''}, "
+            f"{self.lines} line{'s' if self.lines != 1 else ''}, "
+            f"{self.strokes} stroke{'s' if self.strokes != 1 else ''}"
+        )
+        if self.drawings_skipped:
+            base += f" ({self.drawings_skipped} drawing stroke{'s' if self.drawings_skipped != 1 else ''} skipped)"
+        if self.total_lines and self.total_lines != self.lines:
+            base += f" [total stored: {self.total_lines} lines]"
+        return base + f"\n  wrote {self.path}"
+
+
+_INK_SUFFIXES = {".pdf", ".rm", ".rmdoc", ".inkml", ".xopp", ".xoj"}
+
+
+def _expand_ink_inputs(inputs: Sequence[str | Path]) -> list[Path]:
+    files: list[Path] = []
+    for raw in inputs:
+        p = Path(raw)
+        if p.is_file():
+            files.append(p)
+        elif p.is_dir():
+            found = sorted(
+                c for c in p.rglob("*")
+                if c.is_file() and (c.suffix.lower() in _INK_SUFFIXES or c.name.lower().endswith(".inkml.gz"))
+            )
+            if not found:
+                raise StyleError(f"no supported ink files found in directory {p}")
+            files.extend(found)
+        else:
+            raise StyleError(f"{p} does not exist")
+    return files
+
+
+def add_style_lines(
+    inputs: str | Path | Sequence[str | Path],
+    name: str,
+    *,
+    pages: str | Sequence[int] | None = None,
+    out_dir: str | Path | None = None,
+    overwrite: bool = False,
+    append: bool = False,
+    min_width: float | None = None,
+    max_gap: float | None = None,
+    filter_drawings: bool = True,
+) -> StyleLinesSummary:
+    """Read strokes from any supported format, cut lines, and store ``lines.jsonl``."""
+    from .inkio import InkFormatError, read_ink
+    from .lines import Line, LineOptions, cut_lines, write_lines_jsonl
+
+    check_style_name(name)
+    raw_list: Sequence[str | Path] = [inputs] if isinstance(inputs, (str, Path)) else list(inputs)
+    if not raw_list:
+        raise StyleError("at least one input file or directory is required")
+    files = _expand_ink_inputs(raw_list)
+
+    out = Path(out_dir) if out_dir is not None else style_dir(name)
+    lines_path = out / "lines.jsonl"
+    if lines_path.exists() and not overwrite and not append:
+        raise StyleError(
+            f"style '{name}' already has lines in {lines_path}; use --force to replace or --append to add"
+        )
+
+    opts = LineOptions(max_gap=max_gap, filter_drawings=filter_drawings)
+    all_lines: list[Line] = []
+    total_pages = 0
+    total_drawings = 0
+    formats_seen: list[str] = []
+    sources: list[str] = []
+
+    for fpath in files:
+        try:
+            doc = read_ink(fpath, min_width=min_width)
+        except InkFormatError as exc:
+            raise StyleError(f"{fpath}: {exc}") from None
+        if doc.format not in formats_seen:
+            formats_seen.append(doc.format)
+        sources.append(fpath.name)
+        try:
+            page_results = cut_lines(doc, options=opts, pages=pages, return_pages=True)
+        except ValueError as exc:
+            raise StyleError(str(exc)) from None
+        total_pages += len(page_results)
+        for pr in page_results:
+            total_drawings += len(pr.drawings)
+            all_lines.extend(pr.lines)
+
+    if not all_lines:
+        raise StyleError("no handwritten lines found in the given input(s)")
+
+    out.mkdir(parents=True, exist_ok=True)
+    write_lines_jsonl(lines_path, all_lines, append=append)
+
+    # Update or create meta.json without clobbering existing symbol-bank metadata.
+    meta_path = out / "meta.json"
+    try:
+        meta = json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.is_file() else {}
+    except (OSError, ValueError):
+        meta = {}
+
+    stored_lines = _count_jsonl_lines(lines_path)
+    total_strokes = sum(ln.num_strokes for ln in all_lines)
+    if not meta:
+        meta = {
+            "version": 1,
+            "kind": "lines",
+            "name": name,
+        }
+    else:
+        meta.setdefault("name", name)
+        meta.setdefault("kind", "personal" if (out / "bank.npz").is_file() else "lines")
+
+    prev_sources = list(meta.get("lines_sources", [])) if append else []
+    merged_sources = list(dict.fromkeys(prev_sources + sources))
+    meta["lines"] = stored_lines
+    meta["lines_pages"] = (int(meta.get("lines_pages", 0)) if append else 0) + total_pages
+    meta["lines_strokes"] = (int(meta.get("lines_strokes", 0)) if append else 0) + total_strokes
+    meta["lines_formats"] = list(dict.fromkeys((meta.get("lines_formats", []) if append else []) + formats_seen))
+    meta["lines_sources"] = merged_sources[:50]
+    meta_path.write_text(json.dumps(meta, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+    return StyleLinesSummary(
+        name=name,
+        path=lines_path,
+        sources=sources,
+        formats=formats_seen,
+        pages=total_pages,
+        lines=len(all_lines),
+        strokes=total_strokes,
+        drawings_skipped=total_drawings,
+        total_lines=stored_lines,
+    )
 
 
 def load_pack(name: str) -> SymbolBank:
@@ -970,6 +1139,7 @@ def origin_report(writer: GlyphWriter, coverage) -> str:
 
 
 __all__ = [
-    "BuildReport", "StyleError", "StyleWriter", "build_style", "list_styles", "load_pack",
+    "BuildReport", "StyleError", "StyleInfo", "StyleLinesSummary", "StyleWriter",
+    "add_style_lines", "build_style", "list_styles", "load_pack",
     "load_style", "merge_banks", "origin_report", "register_page", "assign_strokes",
 ]

@@ -44,6 +44,24 @@ def add_commands(sub) -> None:
     p.add_argument("name", help="style pack name")
     p.add_argument("--reject", type=Path, required=True, help="text file with symbol:number lines")
 
+    style_p = sub.add_parser("style", help="manage handwriting styles and reference lines")
+    style_sub = style_p.add_subparsers(dest="style_command", required=True)
+    add_p = style_sub.add_parser(
+        "add",
+        help="import strokes (PDF, .rm, .rmdoc, InkML, .xopp) and cut lines into a style",
+    )
+    add_p.add_argument("inputs", nargs="+", type=Path, help="ink file(s) or directory of ink files")
+    add_p.add_argument("--name", required=True, help="style name (stored under $DEEPCURSIVE_DATA/styles/NAME)")
+    add_p.add_argument("--pages", default=None, help="1-based page selection, e.g. '1-5' or '1,3,7-10'")
+    add_p.add_argument("--force", action="store_true", help="replace existing lines.jsonl for this style")
+    add_p.add_argument("--append", action="store_true", help="append cut lines to an existing style")
+    add_p.add_argument("--min-width", type=float, default=None,
+                       help="minimum stroke width for PDF imports (default: 0.8 pt)")
+    add_p.add_argument("--max-gap", type=float, default=None,
+                       help="maximum horizontal gap between words on the same line (default: auto)")
+    add_p.add_argument("--keep-drawings", action="store_true",
+                       help="do not filter out tall drawing strokes (braces, arrows, boxes)")
+
 
 def _run_template(args: argparse.Namespace) -> int:
     from .styles import StyleError, load_pack
@@ -118,6 +136,42 @@ def _run_build_style(args: argparse.Namespace) -> int:
     return 0
 
 
+def _run_style(args: argparse.Namespace) -> int:
+    if args.style_command == "add":
+        return _run_style_add(args)
+    print(f"error: unknown style subcommand {args.style_command!r}", file=sys.stderr)
+    return 2
+
+
+def _run_style_add(args: argparse.Namespace) -> int:
+    from .rm import RmSceneUnavailable
+    from .styles import StyleError, add_style_lines
+
+    if args.force and args.append:
+        print("error: --force and --append cannot be used together", file=sys.stderr)
+        return 2
+    for p in args.inputs:
+        if not p.exists():
+            print(f"error: {p} does not exist", file=sys.stderr)
+            return 2
+    try:
+        rep = add_style_lines(
+            args.inputs,
+            args.name,
+            pages=args.pages,
+            overwrite=args.force,
+            append=args.append,
+            min_width=args.min_width,
+            max_gap=args.max_gap,
+            filter_drawings=not args.keep_drawings,
+        )
+    except (StyleError, RmSceneUnavailable) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    print(rep.summary(), file=sys.stderr)
+    return 0
+
+
 def _run_styles(args: argparse.Namespace) -> int:
     from .styles import list_styles
     from .symbols import find_symbols_dir
@@ -125,7 +179,12 @@ def _run_styles(args: argparse.Namespace) -> int:
     styles = list_styles()
     names = {s.name for s in styles}
     for s in styles:
-        print(f"{s.name:<20} {s.kind:<9} {s.symbols:>4} symbols {s.variants:>6} variants  {s.path}")
+        if s.symbols > 0 and s.lines > 0:
+            print(f"{s.name:<20} {s.kind:<9} {s.symbols:>4} symbols {s.variants:>6} variants {s.lines:>6} lines  {s.path}")
+        elif s.lines > 0 and s.symbols == 0:
+            print(f"{s.name:<20} {s.kind:<9} {s.lines:>4} lines  {s.path}")
+        else:
+            print(f"{s.name:<20} {s.kind:<9} {s.symbols:>4} symbols {s.variants:>6} variants  {s.path}")
     if "generic" not in names and find_symbols_dir() is not None:
         print(f"{'generic':<20} {'generic':<9} (built from MathWriting on first use)")
     if not styles and find_symbols_dir() is None:
@@ -157,6 +216,7 @@ COMMANDS = {
     "template": _run_template,
     "extract": _run_extract,
     "build-style": _run_build_style,
+    "style": _run_style,
     "styles": _run_styles,
     "style-prune": _run_style_prune,
 }
