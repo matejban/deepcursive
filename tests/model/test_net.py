@@ -355,11 +355,14 @@ def test_padding_rows_stay_zero_after_an_adamw_step():
 
 def test_generate_rows_that_finish_early_are_cut_at_eos():
     model = tiny_model(seed=7)
+    with torch.no_grad():
+        model.head.bias[EOS] += 20.0  # make EOS likely so rows really end early
     rows = model.generate(latex_batch(), max_len=60, temperature=1.0, generator=torch.Generator().manual_seed(3))
     for row in rows:
         check_grammar(row)
         assert EOS not in row[:-1]
         assert row[-1] == EOS or len(row) == 60
+    assert any(row[-1] == EOS and len(row) < 60 for row in rows)
 
 
 @pytest.mark.parametrize("top_p", [0.0, -1.0, 1e-9])
