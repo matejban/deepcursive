@@ -20,6 +20,7 @@ import math
 import re
 import sys
 from collections.abc import Callable
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -717,6 +718,19 @@ class PageBuilder:
         self.table_cells_source: int = 0
         self.table_cells_rendered: int = 0
         self._group_seq: int = 0
+        self._place_kind: str = "line"
+        self._place_record: bool = True
+
+    @contextmanager
+    def placing(self, *, kind: str = "line", record: bool = True):
+        """Temporarily set passive LayoutInfo metadata for :meth:`place` calls."""
+        prev = (self._place_kind, self._place_record)
+        self._place_kind = kind
+        self._place_record = record
+        try:
+            yield
+        finally:
+            self._place_kind, self._place_record = prev
 
     def next_group_id(self, prefix: str = "group") -> str:
         self._group_seq += 1
@@ -970,7 +984,7 @@ class PageBuilder:
 
     def place(self, box: InkBox, x: float, *, wobble: bool = True,
               notes: list[InkBox] | None = None, block: bool = False,
-              kind: str = "line", record: bool = True) -> tuple[float, float]:
+              kind: str | None = None, record: bool | None = None) -> tuple[float, float]:
         """Put a line on the next free baseline; returns ``(x, baseline_y)``.
 
         ``notes`` are footnote lines that must end up on the same page.
@@ -1022,8 +1036,10 @@ class PageBuilder:
             self._bottom = np.maximum(self._bottom, low)
             if self._airy:
                 self.row = max(self.row, self.ink_row)
-        if record and placed:
-            has_baseline = kind in ("line", "code", "formula", "footnote", "cell")
+        eff_record = self._place_record if record is None else record
+        if eff_record and placed:
+            eff_kind = self._place_kind if kind is None else kind
+            has_baseline = eff_kind in ("line", "code", "formula", "footnote", "cell")
             eff_y: float | None = None
             nom_y: float | None = None
             if has_baseline:
@@ -1031,7 +1047,7 @@ class PageBuilder:
                 eff_y = float(y + dy_start) if wobble else nom_y
             self.record_block(
                 len(self.pages) - 1,
-                kind,
+                eff_kind,
                 placed,
                 baseline=eff_y,
                 nominal_baseline=nom_y,
@@ -1372,7 +1388,8 @@ class DocumentLayout:
             box = self.setter.monospace(line, size, advance)
             if k and box.width > avail > 0.0:
                 box = _scaled(box, avail / box.width)
-            self.pages.place(box, left + self._jitter_x(), kind="code")
+            with self.pages.placing(kind="code"):
+                self.pages.place(box, left + self._jitter_x())
 
     def rule(self, block: Rule) -> None:
         o = self.opt
@@ -1380,7 +1397,8 @@ class DocumentLayout:
         box = InkBox([handdrawn.wobbly_line((0.0, -0.3 * o.pitch), (o.text_width * 0.6, -0.3 * o.pitch),
                                             self.rng, wobble=0.004, max_wobble=1.0)],
                      o.text_width * 0.6, 0.3 * o.pitch, 0.0)
-        self.pages.place(box, o.text_left + 0.2 * o.text_width, wobble=False, kind="rule")
+        with self.pages.placing(kind="rule"):
+            self.pages.place(box, o.text_left + 0.2 * o.text_width, wobble=False)
 
     def vspace(self, block: VSpace) -> None:
         self.pages.skip(max(0, block.rows) + 1)

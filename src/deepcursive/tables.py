@@ -627,7 +627,8 @@ def layout_table(dl: DocumentLayout, table: Table) -> None:
         x0 = max(o.text_left - 0.5 * o.pitch, x0)
         # Footnotes of the cells go to the bottom of the page this part is on.
         note_lines = [line for r in range(start, end) for line in row_notes[r]] or None
-        px, py = dl.pages.place(box, x0, wobble=False, block=True, notes=note_lines, record=False)
+        with dl.pages.placing(record=False):
+            px, py = dl.pages.place(box, x0, wobble=False, block=True, notes=note_lines)
         page_idx = len(dl.pages.pages) - 1
         placed_table_strokes = dl.pages.pages[page_idx].strokes[-len(strokes):]
         table_group = dl.pages.next_group_id("table")
@@ -713,7 +714,8 @@ def layout_figure(dl: DocumentLayout, fig: Figure) -> None:
     box = InkBox(strokes, width, height + 1.0, 1.0)
     dl.pages.skip(1)
     x0 = o.text_left + 0.5 * (o.text_width - width)
-    dl.pages.place(box, x0, wobble=False, block=True, kind="figure")
+    with dl.pages.placing(kind="figure"):
+        dl.pages.place(box, x0, wobble=False, block=True)
     if fig.caption:
         dl.caption(fig.caption)
 

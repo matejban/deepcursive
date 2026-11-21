@@ -632,7 +632,8 @@ def layout_display(dl, block: DisplayMath) -> None:
         layout_display(dl, DisplayMath(block.latex, None))
         if tag_box.width > o.text_width:
             tag_box = _fit(dl, tag_box, o.text_width, block.tag)
-        dl.pages.place(tag_box, o.text_right - tag_box.width, wobble=False, block=True, kind="formula")
+        with dl.pages.placing(kind="formula"):
+            dl.pages.place(tag_box, o.text_right - tag_box.width, wobble=False, block=True)
         return
     avail = o.text_width - 2.0 * tag_room if tag_box is not None else o.text_width
     if avail < 0.6 * o.text_width:
@@ -661,7 +662,8 @@ def layout_display(dl, block: DisplayMath) -> None:
         if tag_box is not None and k == len(boxes) - 1:
             gap = o.text_right - tag_box.width - (left + ind + b.width)
             b = _hcat([b, tag_box], [max(gap, 0.8 * size)])
-        dl.pages.place(b, left + ind, wobble=False, block=True, kind="formula")
+        with dl.pages.placing(kind="formula"):
+            dl.pages.place(b, left + ind, wobble=False, block=True)
 
 
 def _place_centered(dl, box, avail: float, tag_box, size: float) -> None:
@@ -675,7 +677,8 @@ def _place_centered(dl, box, avail: float, tag_box, size: float) -> None:
     if tag_box is not None:
         gap = o.text_right - tag_box.width - (x + box.width)
         box = _hcat([box, tag_box], [max(gap, 0.8 * size)])
-    dl.pages.place(box, x, wobble=False, block=True, kind="formula")
+    with dl.pages.placing(kind="formula"):
+        dl.pages.place(box, x, wobble=False, block=True)
 
 
 def layout_rows(dl, block: MathRows) -> None:
@@ -831,4 +834,5 @@ def layout_rows(dl, block: MathRows) -> None:
             line = InkBox(line.strokes + tag.shifted(tx, 0.0), tx + tag.width,
                           max(line.ascent, tag.ascent), max(line.descent, tag.descent))
         if line.strokes:
-            dl.pages.place(line, left, wobble=False, block=True, kind="formula")
+            with dl.pages.placing(kind="formula"):
+                dl.pages.place(line, left, wobble=False, block=True)
