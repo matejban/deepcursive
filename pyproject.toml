@@ -18,6 +18,7 @@ dependencies = [
 [project.optional-dependencies]
 model = ["torch>=2.4"]
 remarkable = ["rmscene>=0.6"]
+mcp = ["mcp>=1.0"]
 dev = ["pytest>=8"]
 
 [project.scripts]

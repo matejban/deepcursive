@@ -1,0 +1,281 @@
+"""Tests for :mod:`deepcursive.mcp_tools` and ``deepcursive mcp``."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import sys
+import zipfile
+from pathlib import Path
+
+import pytest
+
+from deepcursive import cli, mcp_tools, render
+from deepcursive.symbols import BANK_VERSION, SymbolBank
+
+SAMPLE_MD = """# Naslov
+
+Kratka bilješka s formulom $H(X) = -\\sum_x p(x) \\log p(x)$ i dijakriticima čćšžđ.
+"""
+
+SAMPLE_TEX = r"""\section{Uvod}
+Vrijedi $a^2 + b^2 = c^2$.
+\[
+  \int_0^1 x^2 \, dx = \frac{1}{3}
+\]
+"""
+
+
+@pytest.fixture
+def fake_default_bank(monkeypatch, synthetic_bank):
+    monkeypatch.setattr(render, "default_bank", lambda: synthetic_bank)
+    return synthetic_bank
+
+
+def test_napisi_markdown_text_default_output_dir(tmp_path, monkeypatch, fake_default_bank):
+    monkeypatch.chdir(tmp_path)
+    res = mcp_tools.napisi(SAMPLE_MD)
+    out = Path(res["putanja"])
+    assert out == (tmp_path / "outputs" / "mcp" / "dokument.pdf").resolve()
+    assert out.is_file()
+    assert out.read_bytes().startswith(b"%PDF")
+    assert res["format"] == "pdf"
+    assert res["stil"] == "generic"
+    assert res["stranice"] >= 1
+    assert res["potezi"] > 0
+    assert res["strict_ok"] is True
+    assert res["upozorenja"] == []
+    assert "page" in res["sazetak"] and str(out) in res["sazetak"]
+
+
+def test_napisi_from_file_path_and_settings(tmp_path, fake_default_bank):
+    src = tmp_path / "biljeske.tex"
+    src.write_text(SAMPLE_TEX, encoding="utf-8")
+    out_dir = tmp_path / "izlaz"
+
+    res_a = mcp_tools.napisi(
+        dokument=str(src),
+        postavke={"layout": "compact", "slant": 6.0, "seed": 4, "grid": True, "format": "pdf"},
+        output_dir=out_dir,
+        allowed_dirs=[tmp_path],
+    )
+    res_b = mcp_tools.napisi(
+        putanja=src,
+        postavke={"layout": "compact", "slant": 6.0, "seed": 4, "grid": True, "format": "pdf"},
+        izlaz="drugi.pdf",
+        output_dir=out_dir,
+        allowed_dirs=[tmp_path],
+    )
+    res_c = mcp_tools.napisi(
+        putanja=src,
+        postavke={"layout": " airy " if False else "airy", "slant": 0.0, "seed": 5, "grid": False},
+        izlaz="treci.pdf",
+        output_dir=out_dir,
+        allowed_dirs=[tmp_path],
+    )
+
+    path_a = Path(res_a["putanja"])
+    path_b = Path(res_b["putanja"])
+    path_c = Path(res_c["putanja"])
+    assert path_a.name == "biljeske.pdf"
+    assert path_b.name == "drugi.pdf"
+    assert path_a.read_bytes() == path_b.read_bytes()
+    assert path_a.read_bytes() != path_c.read_bytes()
+
+
+def test_napisi_rmdoc_format(tmp_path, fake_default_bank):
+    pytest.importorskip("rmscene", reason="optional 'rmscene' package not installed")
+    res = mcp_tools.napisi(
+        SAMPLE_MD,
+        postavke={"format": "rmdoc", "grid": True, "seed": 1},
+        output_dir=tmp_path,
+    )
+    out = Path(res["putanja"])
+    assert out.suffix == ".rmdoc"
+    assert out.is_file()
+    assert res["format"] == "rmdoc"
+    with zipfile.ZipFile(out) as zf:
+        names = zf.namelist()
+        assert any(n.endswith(".content") for n in names)
+        assert any(n.endswith(".rm") for n in names)
+
+
+def test_napisi_reports_strict_warnings(tmp_path, fake_default_bank):
+    bad_tex = r"\section{Test} Nepoznato \nepoznatanaredba{abc} i $\begin{tikzcd} x \end{tikzcd}$."
+    res = mcp_tools.napisi(
+        bad_tex,
+        output_dir=tmp_path,
+    )
+    assert res["strict_ok"] is False
+    assert len(res["upozorenja"]) >= 2
+    joined = "\n".join(res["upozorenja"])
+    assert "unknown" in joined
+    assert "raw" in joined
+    assert "strict warning" in res["sazetak"]
+
+
+def test_napisi_validates_settings(tmp_path, fake_default_bank):
+    with pytest.raises(ValueError, match="unknown layout"):
+        mcp_tools.napisi(SAMPLE_MD, postavke={"layout": "huge"}, output_dir=tmp_path)
+    with pytest.raises(ValueError, match="slant"):
+        mcp_tools.napisi(SAMPLE_MD, postavke={"slant": 45.0}, output_dir=tmp_path)
+    with pytest.raises(ValueError, match="seed"):
+        mcp_tools.napisi(SAMPLE_MD, postavke={"seed": -1}, output_dir=tmp_path)
+    with pytest.raises(ValueError, match="seed"):
+        mcp_tools.napisi(SAMPLE_MD, postavke={"seed": True}, output_dir=tmp_path)
+    with pytest.raises(ValueError, match="grid"):
+        mcp_tools.napisi(SAMPLE_MD, postavke={"grid": "yes"}, output_dir=tmp_path)
+    with pytest.raises(ValueError, match="format"):
+        mcp_tools.napisi(SAMPLE_MD, postavke={"format": "docx"}, output_dir=tmp_path)
+    with pytest.raises(ValueError, match="unknown setting"):
+        mcp_tools.napisi(SAMPLE_MD, postavke={"nepoznato": 1}, output_dir=tmp_path)
+
+
+def test_napisi_blocks_path_traversal_and_outside_dirs(tmp_path, fake_default_bank):
+    allowed = tmp_path / "workspace"
+    allowed.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    secret_md = outside / "secret.md"
+    secret_md.write_text("# Tajna", encoding="utf-8")
+
+    # Input traversal via '..'
+    with pytest.raises(ValueError, match="path traversal"):
+        mcp_tools.napisi(putanja="../outside/secret.md", output_dir=allowed, allowed_dirs=[allowed])
+    with pytest.raises(ValueError, match="path traversal"):
+        mcp_tools.napisi(dokument="../outside/secret.md", output_dir=allowed, allowed_dirs=[allowed])
+
+    # Input outside allowed roots via absolute path
+    with pytest.raises(ValueError, match="outside allowed directories"):
+        mcp_tools.napisi(putanja=secret_md, output_dir=allowed, allowed_dirs=[allowed])
+
+    # Input symlink escaping allowed roots
+    link_in = allowed / "link.md"
+    link_in.symlink_to(secret_md)
+    with pytest.raises(ValueError, match="outside allowed directories"):
+        mcp_tools.napisi(putanja=link_in, output_dir=allowed, allowed_dirs=[allowed])
+
+    # Output traversal via '..'
+    with pytest.raises(ValueError, match="path traversal"):
+        mcp_tools.napisi(SAMPLE_MD, izlaz="../escape.pdf", output_dir=allowed, allowed_dirs=[allowed])
+
+    # Output outside base_output_dir via absolute path
+    with pytest.raises(ValueError, match="escapes the allowed output directory"):
+        mcp_tools.napisi(SAMPLE_MD, izlaz=outside / "escape.pdf", output_dir=allowed, allowed_dirs=[allowed])
+
+    # Output symlink escaping allowed output dir
+    link_out_dir = allowed / "out_link"
+    link_out_dir.symlink_to(outside)
+    with pytest.raises(ValueError, match="escapes the allowed output directory"):
+        mcp_tools.napisi(SAMPLE_MD, izlaz="out_link/escape.pdf", output_dir=allowed, allowed_dirs=[allowed])
+
+    # Disallowed output extension
+    with pytest.raises(ValueError, match="unsupported output extension"):
+        mcp_tools.napisi(SAMPLE_MD, izlaz="evil.py", output_dir=allowed, allowed_dirs=[allowed])
+
+
+def test_popis_stilova_and_dodaj_stil_stub(tmp_path, monkeypatch, synthetic_bank):
+    monkeypatch.setenv("DEEPCURSIVE_DATA", str(tmp_path))
+    style_dir = tmp_path / "styles" / "moj_stil"
+    synthetic_bank.save(style_dir / "bank.npz")
+    meta = {
+        "version": BANK_VERSION,
+        "kind": "personal",
+        "symbols": len(synthetic_bank.labels()),
+        "variants": len(synthetic_bank),
+    }
+    (style_dir / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
+
+    stilovi = mcp_tools.popis_stilova()
+    assert len(stilovi) == 1
+    assert stilovi[0]["ime"] == "moj_stil"
+    assert stilovi[0]["vrsta"] == "personal"
+    assert stilovi[0]["simboli"] == len(synthetic_bank.labels())
+    assert stilovi[0]["varijante"] == len(synthetic_bank)
+
+    stub = mcp_tools.dodaj_stil("uzorak.pdf", "novi")
+    assert stub["podrzano"] is False
+    assert "nije još podržano" in stub["poruka"]
+
+
+def test_cli_mcp_fails_gracefully_when_sdk_missing(monkeypatch, capsys):
+    def _missing():
+        raise mcp_tools.McpUnavailable("The local MCP server requires the optional 'mcp' package.")
+
+    monkeypatch.setattr(mcp_tools, "require_mcp", _missing)
+    code = cli.main(["mcp"])
+    assert code == 1
+    assert "optional 'mcp' package" in capsys.readouterr().err
+
+
+def test_mcp_stdio_server_end_to_end(tmp_path, synthetic_bank):
+    mcp = pytest.importorskip("mcp", reason="optional 'mcp' SDK not installed in this environment")
+
+    data_root = tmp_path / "data"
+    style_dir = data_root / "styles" / "synth"
+    synthetic_bank.save(style_dir / "bank.npz")
+    (style_dir / "meta.json").write_text(
+        json.dumps({
+            "version": BANK_VERSION,
+            "kind": "personal",
+            "symbols": len(synthetic_bank.labels()),
+            "variants": len(synthetic_bank),
+        }),
+        encoding="utf-8",
+    )
+    out_dir = tmp_path / "mcp_out"
+
+    async def _run_client() -> None:
+        env = dict(os.environ)
+        env["DEEPCURSIVE_DATA"] = str(data_root)
+        src_dir = str(Path(mcp_tools.__file__).resolve().parents[1])
+        env["PYTHONPATH"] = src_dir + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+
+        params = mcp.StdioServerParameters(
+            command=sys.executable,
+            args=[
+                "-m",
+                "deepcursive.cli",
+                "mcp",
+                "--output-dir",
+                str(out_dir),
+                "--allow-dir",
+                str(tmp_path),
+            ],
+            env=env,
+            cwd=str(tmp_path),
+        )
+        async with mcp.stdio_client(params) as (read_stream, write_stream):
+            async with mcp.ClientSession(read_stream, write_stream) as session:
+                await session.initialize()
+
+                tools_res = await session.list_tools()
+                tool_names = {t.name for t in tools_res.tools}
+                assert {"napisi", "popis_stilova", "dodaj_stil"} <= tool_names
+
+                styles_res = await session.call_tool("popis_stilova", {})
+                assert not getattr(styles_res, "isError", False)
+                styles_text = "\n".join(getattr(c, "text", "") for c in styles_res.content)
+                assert "synth" in styles_text
+
+                stub_res = await session.call_tool("dodaj_stil", {"datoteka": "a.pdf", "ime": "b"})
+                assert not getattr(stub_res, "isError", False)
+                stub_text = "\n".join(getattr(c, "text", "") for c in stub_res.content)
+                assert "nije još podržano" in stub_text
+
+                render_res = await session.call_tool(
+                    "napisi",
+                    {
+                        "dokument": "# Naslov\n\nTekst $x + 1$.",
+                        "stil": "synth",
+                        "postavke": {"seed": 2, "grid": True, "format": "pdf"},
+                        "izlaz": "stdio_test.pdf",
+                    },
+                )
+                assert not getattr(render_res, "isError", False)
+                pdf_path = out_dir / "stdio_test.pdf"
+                assert pdf_path.is_file()
+                assert pdf_path.read_bytes().startswith(b"%PDF")
+
+    asyncio.run(_run_client())
