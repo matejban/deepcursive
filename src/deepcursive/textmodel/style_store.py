@@ -2,10 +2,17 @@
 
 Coexists with symbol-bank style packs (``bank.npz`` + ``meta.json``) in the same
 style directory. A text style stores:
+- ``lines.jsonl``: every line cut by ``deepcursive style add`` (the shared line format, below)
 - ``text_style.json``: metadata (name, sources, primary ref index, checkpoint path if fine-tuned)
-- ``ref_lines.jsonl``: selected reference lines (strokes + optional transcription)
+- ``ref_lines.jsonl``: the selected reference lines, same record format as ``lines.jsonl``
 - ``ref_primary.npy``: Scrawler-ready ``(N, 3)`` delta array of the primary reference line
 - ``diacritics.json``: optional writer-mined Croatian diacritic strokes (caron/acute/bar)
+
+``lines.jsonl`` is shared with the symbol-bank/ink-import side of ``deepcursive style add``
+(``deepcursive.lines.Line.to_record``): one JSON object per line with ``id`` (``<source stem>:pPP-NNN``),
+``source``, ``format``, ``page``, ``index`` (1-based on the page), ``unit``, ``bbox``
+``[x0, y0, x1, y1]``, ``strokes`` (lists of ``[x, y]`` points, y down) and optional
+``annotations``; this module adds the optional top-level ``text`` (transcription).
 """
 
 from __future__ import annotations
@@ -21,7 +28,7 @@ import numpy as np
 from ..ink import Stroke
 from ..paths import data_dir
 from ..symbols import style_dir
-from .dataset import load_dataset, select_reference_lines
+from .dataset import DEFAULT_LINE_JUMP_PT, load_dataset, select_reference_lines
 from .strokes import DEFAULT_STEP, TextLine, extract_diacritic_marks, strokes_to_deltas
 
 TEXT_STYLE_VERSION = 1
@@ -34,9 +41,11 @@ class TextStyleError(RuntimeError):
 
 
 def validate_style_name(name: str) -> str:
-    if not name or name in _RESERVED or not _NAME_RE.match(name):
+    if name in _RESERVED:
+        raise TextStyleError(f"style name {name!r} is reserved")
+    if not name or not _NAME_RE.match(name):
         raise TextStyleError(
-            f"invalid style name {name!r} (use letters, digits, '_', '-', '.'; cannot be 'generic')"
+            f"invalid style name {name!r} (use letters, digits, '_', '-', '.')"
         )
     return name
 
@@ -54,6 +63,14 @@ class TextStyle:
     sources: list[str] = field(default_factory=list)
     step: float = DEFAULT_STEP
 
+    def __str__(self) -> str:
+        marks_count = sum(len(v) for v in self.diacritic_marks.values())
+        return (
+            f"text style '{self.name}': {len(self.ref_lines)} reference line"
+            f"{'s' if len(self.ref_lines) != 1 else ''}, {marks_count} diacritic mark"
+            f"{'s' if marks_count != 1 else ''}"
+        )
+
     @property
     def primary_line(self) -> TextLine:
         if not self.ref_lines:
@@ -65,22 +82,42 @@ class TextStyle:
         return strokes_to_deltas(self.primary_line.strokes, step=self.step, height_norm=True)
 
 
-def _write_ref_lines_jsonl(path: Path, lines: Sequence[TextLine]) -> None:
-    with path.open("w", encoding="utf-8") as fh:
+_INDEX_RE = re.compile(r"-(\d+)$")
+
+
+def line_to_record(ln: TextLine, *, precision: int = 2) -> dict[str, object]:
+    """Serialise a line in the shared ``lines.jsonl`` record format (plus optional ``text``)."""
+    index = ln.extra.get("index")
+    if not isinstance(index, int):
+        m = _INDEX_RE.search(ln.id)
+        index = int(m.group(1)) if m else 1
+    rec: dict[str, object] = {
+        "id": ln.id,
+        "source": ln.source,
+        "format": str(ln.extra.get("format", "")),
+        "page": ln.page,
+        "index": index,
+        "unit": str(ln.extra.get("unit", "pt")),
+        "bbox": [round(float(v), precision) for v in ln.computed_bbox()],
+        "strokes": [np.round(np.asarray(s, dtype=np.float64), precision).tolist() for s in ln.strokes],
+    }
+    if ln.text:
+        rec["text"] = ln.text
+    annotations = ln.extra.get("annotations")
+    if isinstance(annotations, dict) and annotations:
+        rec["annotations"] = dict(annotations)
+    return rec
+
+
+def write_lines_jsonl(path: Path, lines: Sequence[TextLine], *, append: bool = False, precision: int = 2) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a" if append else "w", encoding="utf-8") as fh:
         for ln in lines:
-            rec = {
-                "id": ln.id,
-                "text": ln.text,
-                "source": ln.source,
-                "page": ln.page,
-                "writer_id": ln.writer_id,
-                "bbox": list(ln.computed_bbox()),
-                "strokes": [np.round(np.asarray(s, dtype=np.float32), 3).tolist() for s in ln.strokes],
-            }
-            fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+            fh.write(json.dumps(line_to_record(ln, precision=precision), ensure_ascii=False) + "\n")
 
 
-def _read_ref_lines_jsonl(path: Path) -> list[TextLine]:
+def read_lines_jsonl(path: Path, *, writer_id: str = "") -> list[TextLine]:
+    """Read shared-format line records (also tolerates the older ``ref_lines.jsonl`` rows)."""
     out: list[TextLine] = []
     with path.open(encoding="utf-8") as fh:
         for raw in fh:
@@ -93,18 +130,33 @@ def _read_ref_lines_jsonl(path: Path) -> list[TextLine]:
                 continue
             raw_box = obj.get("bbox")
             box = tuple(float(v) for v in raw_box[:4]) if raw_box and len(raw_box) >= 4 else None
+            annotations = obj.get("annotations") if isinstance(obj.get("annotations"), dict) else {}
+            extra: dict[str, object] = {"format": str(obj.get("format", "")), "unit": str(obj.get("unit", "pt"))}
+            if "index" in obj:
+                extra["index"] = int(obj["index"])
+            if annotations:
+                extra["annotations"] = dict(annotations)
             out.append(
                 TextLine(
                     strokes=strokes,
-                    text=str(obj.get("text", "")),
+                    text=str(obj.get("text", annotations.get("text", ""))),
                     id=str(obj.get("id", "")),
                     source=str(obj.get("source", "")),
                     page=int(obj.get("page", 0)),
-                    writer_id=str(obj.get("writer_id", "")),
+                    writer_id=str(obj.get("writer_id", writer_id)),
                     bbox=box,
+                    extra=extra,
                 )
             )
     return out
+
+
+def _write_ref_lines_jsonl(path: Path, lines: Sequence[TextLine]) -> None:
+    write_lines_jsonl(path, lines, precision=3)
+
+
+def _read_ref_lines_jsonl(path: Path) -> list[TextLine]:
+    return read_lines_jsonl(path)
 
 
 def save_text_style(
@@ -243,34 +295,189 @@ def list_text_styles() -> list[TextStyle]:
     return found
 
 
+def _unique_ids(new: Sequence[TextLine], taken: set[str]) -> None:
+    """Make ``new`` line ids unique against ``taken`` (and each other).
+
+    Uses ``<stem>~2:<rest>`` when the id has a ``<stem>:<rest>`` prefix (matching
+    ``feat/alpha1-ink`` and preserving the ``pPP-NNN`` suffix), or ``<id>~2`` otherwise.
+    """
+    for ln in new:
+        base, n = ln.id, 1
+        while ln.id in taken:
+            n += 1
+            if ":" in base:
+                prefix, rest = base.split(":", 1)
+                ln.id = f"{prefix}~{n}:{rest}"
+            else:
+                ln.id = f"{base}~{n}"
+        taken.add(ln.id)
+
+
+def _update_lines_meta(
+    target: Path,
+    name: str,
+    new: Sequence[TextLine],
+    total: int,
+    *,
+    append: bool,
+    max_refs: int | None = None,
+) -> None:
+    """Record the line set in ``meta.json`` without clobbering symbol-bank metadata."""
+    meta_path = target / "meta.json"
+    try:
+        meta = json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.is_file() else {}
+    except (OSError, ValueError):
+        meta = {}
+    if not meta:
+        meta = {"version": 1, "kind": "lines", "name": name}
+    else:
+        meta.setdefault("name", name)
+        meta.setdefault("kind", "personal" if (target / "bank.npz").is_file() else "lines")
+    formats = [str(ln.extra.get("format", "")) for ln in new if ln.extra.get("format")]
+    sources = [ln.source for ln in new if ln.source]
+    pages = len({(ln.source, ln.page) for ln in new})
+    strokes = sum(len(ln.strokes) for ln in new)
+    meta["lines"] = total
+    meta["lines_pages"] = (int(meta.get("lines_pages", 0)) if append else 0) + pages
+    meta["lines_strokes"] = (int(meta.get("lines_strokes", 0)) if append else 0) + strokes
+    meta["lines_formats"] = list(dict.fromkeys((meta.get("lines_formats", []) if append else []) + formats))
+    meta["lines_sources"] = list(dict.fromkeys((list(meta.get("lines_sources", [])) if append else []) + sources))[:50]
+    if max_refs is not None:
+        meta["max_refs"] = int(max_refs)
+    meta_path.write_text(json.dumps(meta, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
+def _coerce_text_line(item: object, *, writer_id: str = "") -> TextLine | None:
+    """Accept a :class:`TextLine` or a duck-typed ``deepcursive.lines.Line`` object."""
+    if isinstance(item, TextLine):
+        return item if item.strokes else None
+    raw_strokes = getattr(item, "strokes", None)
+    if not raw_strokes:
+        return None
+    strokes = [np.asarray(s, dtype=np.float32)[:, :2] for s in raw_strokes if len(s) > 0]
+    if not strokes:
+        return None
+    raw_box = getattr(item, "bbox", None)
+    box = tuple(float(v) for v in raw_box[:4]) if raw_box and len(raw_box) >= 4 else None
+    extra: dict[str, object] = {
+        "format": str(getattr(item, "format", "")),
+        "unit": str(getattr(item, "unit", "pt")),
+    }
+    idx = getattr(item, "index", None)
+    if isinstance(idx, int):
+        extra["index"] = idx
+    ann = getattr(item, "annotations", None)
+    if isinstance(ann, dict) and ann:
+        extra["annotations"] = dict(ann)
+    return TextLine(
+        strokes=strokes,
+        text=str(getattr(item, "text", "")),
+        id=str(getattr(item, "id", "")),
+        source=str(getattr(item, "source", "")),
+        page=int(getattr(item, "page", 0)),
+        writer_id=str(getattr(item, "writer_id", writer_id) or writer_id),
+        bbox=box,
+        extra=extra,
+    )
+
+
+def add_style_from_lines(
+    lines: Sequence[object],
+    name: str,
+    *,
+    max_refs: int = 5,
+    overwrite: bool = False,
+    append: bool = False,
+) -> TextStyle:
+    """Build and save a text style from already-cut lines (``TextLine`` or ``deepcursive.lines.Line``).
+
+    Extension point called by ``deepcursive.cli_style._build_text_style`` on branch
+    ``feat/alpha1-ink`` right after ``add_style_lines`` writes ``lines.jsonl``.
+    """
+    validate_style_name(name)
+    converted = [tl for item in lines if (tl := _coerce_text_line(item, writer_id=name)) is not None]
+    pool = list(converted)
+    if append:
+        lines_path = style_dir(name) / "lines.jsonl"
+        if lines_path.is_file():
+            seen = {ln.id for ln in pool if ln.id}
+            existing = [ln for ln in read_lines_jsonl(lines_path, writer_id=name) if not ln.id or ln.id not in seen]
+            pool = existing + pool
+    if not pool:
+        raise TextStyleError("no handwritten lines available to build text style")
+    refs = select_reference_lines(pool, max_refs=max_refs)
+    if not refs:
+        raise TextStyleError("no suitable reference lines found")
+    marks = extract_diacritic_marks(pool)
+    non_empty_marks = {k: v for k, v in marks.items() if v}
+    sources = list(dict.fromkeys(ln.source for ln in pool if ln.source))
+    return save_text_style(
+        name=name,
+        ref_lines=refs,
+        diacritic_marks=non_empty_marks or None,
+        sources=sources,
+        overwrite=overwrite or append,
+    )
+
+
 def add_style_from_file(
     inputs: Path | str | Sequence[Path | str],
     name: str,
     *,
     transcriptions: Mapping[str, str] | Path | str | Sequence[Path | str] | None = None,
-    max_refs: int = 5,
+    max_refs: int | None = None,
     overwrite: bool = False,
+    append: bool = False,
+    pages: str | None = None,
+    min_width: float | None = None,
+    max_gap: float | None = None,
+    filter_drawings: bool = True,
 ) -> tuple[TextStyle, int]:
-    """Extract/load lines from one or more input files, select reference lines,
-    mine any diacritic marks, and save the text style under ``styles/<name>/``.
+    """Cut lines from one or more ink files, store them as ``lines.jsonl``, select
+    reference lines, mine any diacritic marks, and save the text style under ``styles/<name>/``.
 
-    Returns ``(style, total_lines_found)``.
+    ``overwrite`` replaces an existing style's lines, ``append`` adds to them (the reference
+    lines are then re-selected from all stored lines); without either an existing style is an error.
+    Returns ``(style, total_lines_stored)``.
     """
     validate_style_name(name)
-    all_lines = load_dataset(inputs, transcriptions=transcriptions, writer_id=name)
-    if not all_lines:
+    if overwrite and append:
+        raise TextStyleError("overwrite and append cannot be combined")
+    target = style_dir(name)
+    lines_path = target / "lines.jsonl"
+    if (lines_path.exists() or (target / "text_style.json").exists()) and not overwrite and not append:
+        raise TextStyleError(
+            f"style '{name}' already has lines in {target}; pass --force to replace or --append to add"
+        )
+    new_lines = load_dataset(
+        inputs,
+        transcriptions=transcriptions,
+        writer_id=name,
+        pages=pages,
+        min_width=min_width,
+        jump_pt=max_gap,
+        filter_drawings=filter_drawings,
+    )
+    if not new_lines:
         raise TextStyleError("no handwritten lines could be extracted from input")
-    refs = select_reference_lines(all_lines, max_refs=max_refs)
+    existing = read_lines_jsonl(lines_path, writer_id=name) if (append and lines_path.is_file()) else []
+    _unique_ids(new_lines, {ln.id for ln in existing})
+    all_lines = existing + new_lines
+    eff_max_refs = 5 if max_refs is None else max_refs
+    refs = select_reference_lines(all_lines, max_refs=eff_max_refs)
     if not refs:
         raise TextStyleError("no suitable reference lines found")
     marks = extract_diacritic_marks(all_lines)
     non_empty_marks = {k: v for k, v in marks.items() if v}
     src_paths = [str(inputs)] if isinstance(inputs, (str, Path)) else [str(p) for p in inputs]
+
+    write_lines_jsonl(lines_path, new_lines, append=bool(existing))
+    _update_lines_meta(target, name, new_lines, len(all_lines), append=bool(existing), max_refs=max_refs)
     style = save_text_style(
         name=name,
         ref_lines=refs,
         diacritic_marks=non_empty_marks or None,
         sources=[Path(s).name for s in src_paths],
-        overwrite=overwrite,
+        overwrite=True,
     )
     return style, len(all_lines)

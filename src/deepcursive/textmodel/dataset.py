@@ -25,24 +25,40 @@ _MATH_RE = re.compile(r"[\$\\=→←↔∅∀∃∑∫≤≥≠±×÷∞]")
 
 def _parse_page_spec(spec: str | None, total_pages: int) -> list[int]:
     """Parse 1-based page specification like ``'1-5,8,10-12'`` into 0-based indices."""
-    if not spec:
+    if spec is None or spec.strip() == "":
         return list(range(total_pages))
-    indices: set[int] = set()
+    if total_pages <= 0:
+        return []
+    indices: list[int] = []
+    seen: set[int] = set()
     for part in spec.split(","):
         part = part.strip()
         if not part:
             continue
         if "-" in part:
             lo_s, hi_s = part.split("-", 1)
-            lo = max(1, int(lo_s))
-            hi = min(total_pages, int(hi_s))
-            for p in range(lo, hi + 1):
-                indices.add(p - 1)
+            try:
+                lo = int(lo_s) if lo_s.strip() else 1
+                hi = int(hi_s) if hi_s.strip() else total_pages
+            except ValueError:
+                raise ValueError(f"invalid page range {part!r}") from None
+            if lo < 1 or hi < lo:
+                raise ValueError(f"invalid page range {part!r}")
+            for p in range(lo, min(hi, total_pages) + 1):
+                if p - 1 not in seen:
+                    seen.add(p - 1)
+                    indices.append(p - 1)
         else:
-            p = int(part)
-            if 1 <= p <= total_pages:
-                indices.add(p - 1)
-    return sorted(indices)
+            try:
+                p = int(part)
+            except ValueError:
+                raise ValueError(f"invalid page number {part!r}") from None
+            if p < 1:
+                raise ValueError(f"page number must be >= 1, got {p}")
+            if p <= total_pages and p - 1 not in seen:
+                seen.add(p - 1)
+                indices.append(p - 1)
+    return indices
 
 
 def _strokes_bbox(pts_list: Sequence[np.ndarray]) -> tuple[float, float, float, float]:
@@ -57,6 +73,8 @@ def cut_lines_from_pages(
     source: str = "",
     jump_pt: float = DEFAULT_LINE_JUMP_PT,
     writer_id: str = "",
+    filter_drawings: bool = True,
+    fmt: str = "pdf",
 ) -> list[TextLine]:
     """Cut handwritten pages into line segments in reading order.
 
@@ -78,6 +96,8 @@ def cut_lines_from_pages(
         hs = np.array([float(np.ptp(p[:, 1])) for p in allpts], dtype=np.float64)
         tall_ref = hs[hs > 1.0]
         big_thresh = max(float(np.median(tall_ref)) * 6.0 if len(tall_ref) else 1e9, 40.0)
+        if not filter_drawings:
+            big_thresh = float("inf")
         pts = [p for p, h in zip(allpts, hs) if h <= big_thresh]
         if not pts:
             continue
@@ -148,6 +168,7 @@ def cut_lines_from_pages(
                     page=pno,
                     writer_id=writer_id,
                     bbox=box,
+                    extra={"index": si, "format": fmt, "unit": "pt"},
                 )
             )
     return out
@@ -242,21 +263,95 @@ def _line_from_dict(
     default_source: str,
     default_id: str,
     writer_id: str,
+    default_format: str = "",
 ) -> TextLine | None:
     strokes = _to_stroke_list(obj.get("strokes", []))
     if not strokes:
         return None
     raw_box = obj.get("bbox")
     box = tuple(float(v) for v in raw_box[:4]) if isinstance(raw_box, (list, tuple)) and len(raw_box) >= 4 else None
+    annotations = obj.get("annotations") if isinstance(obj.get("annotations"), dict) else {}
+    extra: dict[str, object] = {
+        "format": str(obj.get("format", default_format)),
+        "unit": str(obj.get("unit", "pt")),
+    }
+    if "index" in obj:
+        extra["index"] = int(obj["index"])
+    if annotations:
+        extra["annotations"] = dict(annotations)
     return TextLine(
         strokes=strokes,
-        text=str(obj.get("text", "")),
+        text=str(obj.get("text", annotations.get("text", ""))),
         id=str(obj.get("id", default_id)),
         source=str(obj.get("source", default_source)),
         page=int(obj.get("page", 0)),
         writer_id=str(obj.get("writer_id", writer_id)),
         bbox=box,
+        extra=extra,
     )
+
+
+_INKIO_SUFFIXES = (".rm", ".rmdoc", ".inkml", ".inkml.gz", ".xopp", ".xoj")
+
+
+def _is_inkio_input(path: Path) -> bool:
+    return path.name.lower().endswith(_INKIO_SUFFIXES)
+
+
+def _is_supported_input(path: Path) -> bool:
+    return path.suffix.lower() in {".pdf", ".json", ".jsonl"} or _is_inkio_input(path)
+
+
+def _load_lines_via_inkio(
+    path: Path,
+    *,
+    pages: str | None,
+    min_width: float | None,
+    max_gap: float | None,
+    filter_drawings: bool,
+    writer_id: str,
+) -> list[TextLine]:
+    """Read non-PDF ink files with the shared ``inkio`` readers and ``lines.cut_lines``."""
+    try:
+        from ..inkio import InkFormatError, read_ink
+        from ..lines import LineOptions, cut_lines
+    except ImportError as exc:
+        raise ValueError(
+            f"{path.name}: reading {path.suffix or 'this'} files needs deepcursive.inkio and "
+            "deepcursive.lines (branch feat/alpha1-ink)"
+        ) from exc
+    try:
+        doc = read_ink(path, min_width=min_width)
+        results = cut_lines(
+            doc,
+            options=LineOptions(max_gap=max_gap, filter_drawings=filter_drawings),
+            pages=pages,
+            return_pages=True,
+        )
+    except (InkFormatError, RuntimeError) as exc:
+        raise ValueError(f"{path}: {exc}") from exc
+    out: list[TextLine] = []
+    for pr in results:
+        for ln in pr.lines:
+            strokes = [np.asarray(s, dtype=np.float32)[:, :2] for s in ln.strokes if len(s)]
+            if not strokes:
+                continue
+            extra: dict[str, object] = {"index": ln.index, "format": ln.format, "unit": ln.unit}
+            if ln.annotations:
+                extra["annotations"] = dict(ln.annotations)
+            out.append(
+                TextLine(
+                    strokes=strokes,
+                    text=str(getattr(ln, "text", "")),
+                    id=ln.id,
+                    source=ln.source or path.name,
+                    page=ln.page,
+                    writer_id=writer_id,
+                    bbox=tuple(float(v) for v in ln.bbox),
+                    extra=extra,
+                )
+            )
+    return out
 
 
 def load_lines_from_file(
@@ -264,12 +359,18 @@ def load_lines_from_file(
     *,
     transcriptions: Mapping[str, str] | Path | str | None = None,
     pages: str | None = None,
-    min_width: float = DEFAULT_MIN_WIDTH,
-    jump_pt: float = DEFAULT_LINE_JUMP_PT,
+    min_width: float | None = None,
+    jump_pt: float | None = None,
     writer_id: str = "",
+    filter_drawings: bool = True,
     _allow_suffix_match: bool = True,
 ) -> list[TextLine]:
-    """Load handwritten lines from a PDF, JSON, JSONL file, or directory.
+    """Load handwritten lines from a PDF, JSON, JSONL, other ink file, or directory.
+
+    ``.rm``, ``.rmdoc``, ``.inkml``, ``.xopp`` inputs are read through
+    :mod:`deepcursive.inkio` and :mod:`deepcursive.lines` (branch ``feat/alpha1-ink``);
+    without them these formats raise ``ValueError``. ``jump_pt`` is the maximum
+    horizontal gap between words on one line (``style add --max-gap``).
 
     If ``path`` is a directory, loads all supported stroke files inside it
     (sorted), skipping any transcription-only JSON files in the folder so
@@ -286,8 +387,7 @@ def load_lines_from_file(
         tr_map = {str(k): str(v) for k, v in transcriptions.items()}
 
     if p.is_dir():
-        supported = {".pdf", ".json", ".jsonl"}
-        candidates = sorted(f for f in p.iterdir() if f.is_file() and f.suffix.lower() in supported)
+        candidates = sorted(f for f in p.rglob("*") if f.is_file() and _is_supported_input(f))
         doc_files: list[Path] = []
         dir_tr_files: list[Path] = []
         for f in candidates:
@@ -327,18 +427,32 @@ def load_lines_from_file(
                     min_width=min_width,
                     jump_pt=jump_pt,
                     writer_id=writer_id,
+                    filter_drawings=filter_drawings,
                     _allow_suffix_match=allow_suffix,
                 )
             )
         return all_lines
 
+    eff_min_width = DEFAULT_MIN_WIDTH if min_width is None else min_width
+    eff_jump_pt = DEFAULT_LINE_JUMP_PT if jump_pt is None else jump_pt
     suffix = p.suffix.lower()
     lines: list[TextLine] = []
     if suffix == ".pdf":
-        pdf_pages = extract_strokes(p, min_width=min_width)
+        pdf_pages = extract_strokes(p, min_width=eff_min_width)
         selected_idx = _parse_page_spec(pages, len(pdf_pages))
         selected = [pdf_pages[i] for i in selected_idx]
-        lines = cut_lines_from_pages(selected, source=p.name, jump_pt=jump_pt, writer_id=writer_id)
+        lines = cut_lines_from_pages(
+            selected, source=p.name, jump_pt=eff_jump_pt, writer_id=writer_id, filter_drawings=filter_drawings
+        )
+    elif _is_inkio_input(p):
+        lines = _load_lines_via_inkio(
+            p,
+            pages=pages,
+            min_width=min_width,
+            max_gap=jump_pt,
+            filter_drawings=filter_drawings,
+            writer_id=writer_id,
+        )
     elif suffix == ".jsonl":
         with p.open(encoding="utf-8") as fh:
             for idx, raw in enumerate(fh, 1):
@@ -346,7 +460,9 @@ def load_lines_from_file(
                 if not raw:
                     continue
                 obj = json.loads(raw)
-                line = _line_from_dict(obj, default_source=p.name, default_id=f"{p.stem}-{idx:04d}", writer_id=writer_id)
+                line = _line_from_dict(
+                    obj, default_source=p.name, default_id=f"{p.stem}-{idx:04d}", writer_id=writer_id, default_format="jsonl"
+                )
                 if line is not None:
                     lines.append(line)
     elif suffix == ".json":
@@ -379,17 +495,21 @@ def load_lines_from_file(
             lines = cut_lines_from_pages(
                 [fake_pages[i] for i in selected_idx],
                 source=str(data.get("source", p.name)),
-                jump_pt=jump_pt,
+                jump_pt=eff_jump_pt,
                 writer_id=writer_id,
+                filter_drawings=filter_drawings,
+                fmt="json",
             )
         elif isinstance(data, dict) and "strokes" in data:
-            line = _line_from_dict(data, default_source=p.name, default_id=p.stem, writer_id=writer_id)
+            line = _line_from_dict(data, default_source=p.name, default_id=p.stem, writer_id=writer_id, default_format="json")
             if line is not None:
                 lines.append(line)
         elif isinstance(data, list):
             if data and isinstance(data[0], dict):
                 for idx, obj in enumerate(data, 1):
-                    line = _line_from_dict(obj, default_source=p.name, default_id=f"{p.stem}-{idx:04d}", writer_id=writer_id)
+                    line = _line_from_dict(
+                        obj, default_source=p.name, default_id=f"{p.stem}-{idx:04d}", writer_id=writer_id, default_format="json"
+                    )
                     if line is not None:
                         lines.append(line)
             elif data and isinstance(data[0], list):
@@ -410,7 +530,10 @@ def load_lines_from_file(
         else:
             raise ValueError(f"unrecognized JSON structure in {p}")
     else:
-        raise ValueError(f"unsupported file extension {suffix!r} (expected .pdf, .json, or .jsonl)")
+        raise ValueError(
+            f"unsupported file extension {suffix!r} "
+            "(expected .pdf, .json, .jsonl, .rm, .rmdoc, .inkml, .xopp)"
+        )
 
     if tr_map:
         stem_prefix = f"{p.stem}:"
@@ -455,8 +578,22 @@ def load_dataset(
     min_lowercase_ratio: float = 0.6,
     exclude_math: bool = True,
     writer_id: str = "",
+    pages: str | None = None,
+    min_width: float | None = None,
+    jump_pt: float | None = None,
+    filter_drawings: bool = True,
 ) -> list[TextLine]:
-    """Load lines across one or multiple documents / files / directories."""
+    """Load lines across one or multiple documents / files / directories.
+
+    ``pages``, ``min_width``, ``jump_pt`` and ``filter_drawings`` are the cutting options
+    of ``deepcursive style add`` (``--pages``, ``--min-width``, ``--max-gap``, ``--keep-drawings``).
+    """
+    cut = {
+        "pages": pages,
+        "min_width": min_width,
+        "jump_pt": jump_pt,
+        "filter_drawings": filter_drawings,
+    }
     paths = [Path(inputs)] if isinstance(inputs, (str, Path)) else [Path(p) for p in inputs]
 
     tr_maps: list[dict[str, str]] = []
@@ -488,6 +625,7 @@ def load_dataset(
                     transcriptions=local_tr or None,
                     writer_id=writer_id,
                     _allow_suffix_match=True,
+                    **cut,
                 )
             )
     else:
@@ -502,6 +640,7 @@ def load_dataset(
                     transcriptions=merged_tr or None,
                     writer_id=writer_id,
                     _allow_suffix_match=allow_suffix,
+                    **cut,
                 )
             )
 

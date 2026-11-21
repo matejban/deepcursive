@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import sys
+import types
 
 import numpy as np
 import pytest
@@ -627,3 +629,128 @@ def test_diacritic_mining_with_durations_and_t_bar_rejection_and_overlay_nonunif
 
 
 
+
+
+_PEN_PAGE = (
+    b"1.27 w "
+    b"10 80 m 40 70 l 70 85 l 120 72 l S "
+    b"130 80 m 170 70 l 210 85 l S "
+    b"10 30 m 50 20 l 90 35 l 140 22 l S"
+)
+_LINES_KEYS = {"id", "source", "format", "page", "index", "unit", "bbox", "strokes"}
+
+
+def test_style_add_writes_shared_lines_jsonl_with_pages_append_and_text(data_tmp, tmp_path, capsys):
+    pdf = tmp_path / "notes.pdf"
+    pdf.write_bytes(make_pdf([{"contents": [(_PEN_PAGE, False)]}, {"contents": [(_PEN_PAGE, False)]}]))
+    sdir = data_tmp / "styles" / "ana"
+    lines_path = sdir / "lines.jsonl"
+
+    # --pages 1 -> only page 1; records have the shared lines.jsonl shape and `<stem>:pPP-NNN` ids.
+    assert cli.main(["style", "add", str(pdf), "--name", "ana", "--pages", "1"]) == 0
+    capsys.readouterr()
+    recs = [json.loads(r) for r in lines_path.read_text(encoding="utf-8").splitlines()]
+    assert recs and all(_LINES_KEYS <= set(r) for r in recs)
+    assert {r["page"] for r in recs} == {1}
+    assert all(r["id"].startswith("notes:p01-") and r["format"] == "pdf" and r["unit"] == "pt" for r in recs)
+    assert [r["index"] for r in recs] == list(range(1, len(recs) + 1))
+    assert all(len(r["bbox"]) == 4 and r["strokes"] and len(r["strokes"][0][0]) == 2 for r in recs)
+    meta = json.loads((sdir / "meta.json").read_text(encoding="utf-8"))
+    assert meta["kind"] == "lines" and meta["lines"] == len(recs)
+    assert (sdir / "text_style.json").is_file()
+
+    # Existing style without --force/--append fails; --force + --append is a usage error.
+    assert cli.main(["style", "add", str(pdf), "--name", "ana"]) == 1
+    assert "--force" in capsys.readouterr().err
+    assert cli.main(["style", "add", str(pdf), "--name", "ana", "--force", "--append"]) == 2
+    capsys.readouterr()
+
+    # --append adds page 2; re-adding page 1 keeps every id unique using `<stem>~N:pPP-NNN`.
+    assert cli.main(["style", "add", str(pdf), "--name", "ana", "--pages", "2", "--append"]) == 0
+    assert cli.main(["style", "add", str(pdf), "--name", "ana", "--pages", "1", "--append"]) == 0
+    capsys.readouterr()
+    recs2 = [json.loads(r) for r in lines_path.read_text(encoding="utf-8").splitlines()]
+    assert len(recs2) == 3 * len(recs)
+    assert len({r["id"] for r in recs2}) == len(recs2)
+    assert any(r["id"].startswith("notes~2:p01-") for r in recs2)
+    assert {r["page"] for r in recs2} == {1, 2}
+    assert json.loads((sdir / "meta.json").read_text(encoding="utf-8"))["lines"] == len(recs2)
+
+    # --force replaces the lines; --transcriptions are stored as top-level `text`, --max-refs in meta.json.
+    tr = tmp_path / "tr.json"
+    tr.write_text(json.dumps({"lines": {"notes:p01-001": "jedan dva tri"}}), encoding="utf-8")
+    assert cli.main(["style", "add", str(pdf), "--name", "ana", "--pages", "1", "--force",
+                     "--transcriptions", str(tr), "--max-refs", "2"]) == 0
+    capsys.readouterr()
+    recs3 = [json.loads(r) for r in lines_path.read_text(encoding="utf-8").splitlines()]
+    assert len(recs3) == len(recs)
+    assert recs3[0]["text"] == "jedan dva tri" and "text" not in recs3[1]
+    assert json.loads((sdir / "meta.json").read_text(encoding="utf-8"))["max_refs"] == 2
+
+    # Reserved name reports "reserved" and invalid page range fails cleanly.
+    assert cli.main(["style", "add", str(pdf), "--name", "generic"]) == 1
+    assert "reserved" in capsys.readouterr().err
+    assert cli.main(["style", "add", str(pdf), "--name", "ana", "--pages", "5-2", "--force"]) == 1
+    capsys.readouterr()
+
+
+def test_style_add_keeps_symbol_bank_meta_and_reads_inkio_formats(data_tmp, tmp_path, monkeypatch, capsys):
+    # An existing symbol-bank style keeps its bank and counts.
+    sdir = data_tmp / "styles" / "combo"
+    sdir.mkdir(parents=True)
+    (sdir / "bank.npz").write_bytes(b"placeholder")
+    (sdir / "meta.json").write_text(
+        json.dumps({"version": 2, "kind": "personal", "name": "combo", "symbols": 55, "variants": 682}),
+        encoding="utf-8",
+    )
+    pdf = tmp_path / "n.pdf"
+    pdf.write_bytes(make_pdf([{"contents": [(_PEN_PAGE, False)]}]))
+    assert cli.main(["style", "add", str(pdf), "--name", "combo"]) == 0
+    capsys.readouterr()
+    assert (sdir / "bank.npz").read_bytes() == b"placeholder"
+    meta = json.loads((sdir / "meta.json").read_text(encoding="utf-8"))
+    assert meta["symbols"] == 55 and meta["variants"] == 682 and meta["kind"] == "personal" and meta["lines"] >= 1
+
+    # Without deepcursive.inkio (branch feat/alpha1-ink) other ink formats fail cleanly.
+    ink = tmp_path / "page.xopp"
+    ink.write_bytes(b"x")
+    monkeypatch.setitem(sys.modules, "deepcursive.inkio", None)
+    assert cli.main(["style", "add", str(ink), "--name", "other"]) == 1
+    assert "inkio" in capsys.readouterr().err
+    monkeypatch.delitem(sys.modules, "deepcursive.inkio")
+
+    # With inkio/lines present (fakes with the same API) lines are converted to the shared format.
+    class FakeLine:
+        id, page, index, unit, source, format = "page:p01-001", 1, 1, "pt", "page.xopp", "xopp"
+        bbox = (0.0, 0.0, 100.0, 12.0)
+        annotations = {}
+        strokes = [np.array([[0.0, 0.0], [50.0, 10.0], [100.0, 2.0]])]
+
+    fake_inkio = types.ModuleType("deepcursive.inkio")
+    fake_inkio.InkFormatError = type("InkFormatError", (Exception,), {})
+    fake_inkio.read_ink = lambda path, min_width=None: object()
+    fake_lines = types.ModuleType("deepcursive.lines")
+    fake_lines.LineOptions = lambda max_gap=None, filter_drawings=True: (max_gap, filter_drawings)
+    fake_lines.cut_lines = lambda doc, options, pages, return_pages: [types.SimpleNamespace(lines=[FakeLine()])]
+    monkeypatch.setitem(sys.modules, "deepcursive.inkio", fake_inkio)
+    monkeypatch.setitem(sys.modules, "deepcursive.lines", fake_lines)
+    assert cli.main(["style", "add", str(ink), "--name", "other"]) == 0
+    capsys.readouterr()
+    rec = json.loads((data_tmp / "styles" / "other" / "lines.jsonl").read_text(encoding="utf-8").splitlines()[0])
+    assert _LINES_KEYS <= set(rec) and rec["id"] == "page:p01-001" and rec["format"] == "xopp"
+    assert rec["strokes"] == [[[0.0, 0.0], [50.0, 10.0], [100.0, 2.0]]]
+
+    # Extension point `add_style_from_lines` accepts alpha1-ink duck-typed Line objects and has concise str().
+    from deepcursive.textmodel import add_style_from_lines
+
+    class AlphaLine:
+        id, page, index, unit, source, format = "doc:p01-001", 1, 1, "pt", "doc.inkml", "inkml"
+        bbox = (0.0, 0.0, 120.0, 20.0)
+        annotations = {}
+        text = "Kratki primjer za tekstualni stil"
+        strokes = _sample_strokes()
+
+    ts = add_style_from_lines([AlphaLine()], "from-lines", max_refs=3, overwrite=True)
+    assert ts.name == "from-lines" and len(ts.ref_lines) == 1
+    assert "from-lines" in str(ts) and "reference line" in str(ts)
+    assert (data_tmp / "styles" / "from-lines" / "text_style.json").is_file()

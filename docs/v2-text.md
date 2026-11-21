@@ -20,13 +20,22 @@ the fine-tuning workflow (`scripts/finetune_text.py`).
 
 `deepcursive.textmodel` is writer- and document-agnostic:
 
-- `deepcursive style add <file_or_dir>... --name NAME [--transcriptions tr1.json ...]`
-  extracts/loads lines from one or multiple reMarkable vector PDFs, `.json`,
-  `.jsonl`, or directories, selects up to 5 clean reference lines maximizing
-  unique letter coverage, mines writer-specific diacritic strokes when
-  transcriptions are available, and stores the style under
-  `$DEEPCURSIVE_DATA/styles/NAME/` (`text_style.json`, `ref_lines.jsonl`,
-  `ref_primary.npy`, optional `diacritics.json`, optional `text_ckpt.pt`).
+- `deepcursive style add <file_or_dir>... --name NAME [--pages 1-5] [--force | --append]
+  [--min-width W] [--max-gap G] [--keep-drawings] [--transcriptions tr1.json ...] [--max-refs N]`
+  is the single command shared with the symbol-bank/ink-import work (same flags as on
+  `feat/alpha1-ink`). It cuts lines from one or multiple reMarkable vector PDFs, `.json`, `.jsonl`,
+  directories and (with `deepcursive.inkio`) `.rm`/`.rmdoc`/InkML/`.xopp`, and stores them under
+  `$DEEPCURSIVE_DATA/styles/NAME/`:
+  - `lines.jsonl`: all cut lines, one JSON record each: `id` (`<source stem>:pPP-NNN`, unique;
+    a clash on `--append` gets `<stem>~2:pPP-NNN`, `~3`...), `source`, `format`, `page`, `index`, `unit`, `bbox`,
+    `strokes` (`[[x, y], ...]` per stroke, y down), optional `annotations`, and optional `text`
+    (transcription, from `--transcriptions`);
+  - `meta.json`: line counts (`lines`, `lines_pages`, ..., optional `max_refs`), merged into any existing symbol-bank meta;
+  - for the text model: `text_style.json`, `ref_lines.jsonl` (up to `--max-refs` clean reference lines
+    maximizing unique letter coverage, same record format), `ref_primary.npy`, optional
+    `diacritics.json` (writer diacritic strokes, mined when transcriptions are available) and
+    optional `text_ckpt.pt`. Also exports `deepcursive.textmodel.add_style_from_lines` for the
+    `feat/alpha1-ink` CLI extension point.
 - `deepcursive.textmodel.write_line(text, style, ...)` returns `list[Stroke]`
   (or `WriteResult` with `return_result=True`).
 
