@@ -1352,7 +1352,11 @@ def read_inkml_ink(data: bytes, *, source: str = "", only_ink: bool = True) -> D
                 if tid:
                     trace_formats[tid] = parsed
                 if not current_ctx.channels:
-                    current_ctx = _InkmlContext(channels=parsed, brush=current_ctx.brush)
+                    current_ctx = _InkmlContext(
+                        channels=parsed,
+                        brush=current_ctx.brush,
+                        transform=current_ctx.transform,
+                    )
         elif t == "canvasTransform":
             tf_root = _parse_canvas_transform(child)
             ctid = _elem_id(child)
@@ -1397,6 +1401,9 @@ def read_inkml_ink(data: bytes, *, source: str = "", only_ink: bool = True) -> D
         tfref = resolve_ref(el.attrib.get("traceFormatRef"))
         if tfref and tfref in trace_formats:
             ch = trace_formats[tfref]
+        ctref = resolve_ref(el.attrib.get("canvasTransformRef"))
+        if ctref and ctref in transforms:
+            tf = transforms[ctref]
 
         rows = _decode_inkml_trace(el.text or "", ch)
         if not rows:
@@ -1535,14 +1542,19 @@ def read_inkml_ink(data: bytes, *, source: str = "", only_ink: bool = True) -> D
             # Apply group-level brushRef / contextRef and annotations.
             g_ch = list(local_ctx.channels)
             g_br = local_ctx.brush
+            g_tf = local_ctx.transform
             cref = resolve_ref(el.attrib.get("contextRef"))
             if cref and cref in contexts:
                 g_ch = list(contexts[cref].channels)
                 g_br = contexts[cref].brush
+                g_tf = contexts[cref].transform
             bref = resolve_ref(el.attrib.get("brushRef"))
             if bref and bref in brushes:
                 g_br = brushes[bref]
-            local_ctx = _InkmlContext(channels=g_ch, brush=g_br, transform=local_ctx.transform)
+            ctref = resolve_ref(el.attrib.get("canvasTransformRef"))
+            if ctref and ctref in transforms:
+                g_tf = transforms[ctref]
+            local_ctx = _InkmlContext(channels=g_ch, brush=g_br, transform=g_tf)
             gid = _elem_id(el)
             for c in el:
                 if _local_tag(c.tag) == "annotation":

@@ -257,6 +257,31 @@ def test_inkml_himetric_resolution_canvas_transform_and_unknown_unit_warning():
         doc_unk = read_ink_bytes(xml_unk)
     assert doc_unk.pages[0].unit == "furlongs"
 
+    # Finding 2e: <canvasTransform> declared before <traceFormat> and referenced via contextRef on <traceGroup>.
+    xml_ct_ctx = b"""<ink xmlns="http://www.w3.org/2003/InkML">
+      <definitions>
+        <canvasTransform xml:id="ct_scale">
+          <mapping type="affine"><matrix>2 0 5, 0 3 1</matrix></mapping>
+        </canvasTransform>
+        <context xml:id="ctx_scaled" canvasTransformRef="#ct_scale"/>
+      </definitions>
+      <canvasTransform xml:id="ct_root">
+        <mapping type="affine"><matrix>1 0 10, 0 1 20</matrix></mapping>
+      </canvasTransform>
+      <traceFormat>
+        <channel name="X" type="decimal" units="dev"/>
+        <channel name="Y" type="decimal" units="dev"/>
+      </traceFormat>
+      <trace>1 2, 3 4</trace>
+      <traceGroup contextRef="#ctx_scaled">
+        <trace>1 2, 3 4</trace>
+      </traceGroup>
+    </ink>"""
+    doc_ctx = read_ink_bytes(xml_ct_ctx)
+    assert len(doc_ctx.pages[0].strokes) == 2
+    np.testing.assert_allclose(doc_ctx.pages[0].strokes[0].points, [[11.0, 22.0], [13.0, 24.0]], atol=1e-5)
+    np.testing.assert_allclose(doc_ctx.pages[0].strokes[1].points, [[7.0, 7.0], [11.0, 13.0]], atol=1e-5)
+
 
 # --------------------------------------------------------------------------
 # 3. Xournal++ .xopp

@@ -185,7 +185,7 @@ def _run_style_add(args: argparse.Namespace) -> int:
 
 
 #: Extension point for the text-style builder (branch ``feat/v2-text``). If the module
-#: ``deepcursive.textmodel`` defines ``add_style_from_lines(lines, name, *, max_refs, overwrite)``
+#: ``deepcursive.textmodel`` defines ``add_style_from_lines(lines, name, *, max_refs, overwrite, append)``
 #: it is called with the lines just written to ``lines.jsonl`` (``deepcursive.lines.Line`` objects,
 #: ``Line.text`` filled from ``--transcriptions``). Without it, ``--max-refs`` has no effect.
 def _build_text_style(args: argparse.Namespace, rep) -> int:
@@ -200,7 +200,8 @@ def _build_text_style(args: argparse.Namespace, rep) -> int:
             rep.new_lines,
             args.name,
             max_refs=args.max_refs if args.max_refs is not None else 5,
-            overwrite=args.force or args.append,
+            overwrite=args.force,
+            append=args.append,
         )
     except Exception as exc:  # builder-specific errors (e.g. TextStyleError) are reported, not raised
         print(f"error: {exc}", file=sys.stderr)

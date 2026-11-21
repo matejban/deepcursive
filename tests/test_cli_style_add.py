@@ -157,6 +157,76 @@ def test_cli_style_add_preserves_existing_symbol_bank(data_tmp, capsys):
     assert "combo" in out and "55 symbols" in out and "lines" in out
 
 
+def test_cli_style_add_textmodel_extension_point(data_tmp, tmp_path, monkeypatch, capsys):
+    """Extension point calls deepcursive.textmodel.add_style_from_lines with exact flags."""
+    import types
+
+    calls: list[dict] = []
+
+    def fake_add_style_from_lines(lines, name, *, max_refs=5, overwrite=False, append=False):
+        calls.append(
+            {
+                "ids": [ln.id for ln in lines],
+                "texts": [ln.text for ln in lines],
+                "name": name,
+                "max_refs": max_refs,
+                "overwrite": overwrite,
+                "append": append,
+            }
+        )
+        return f"text style '{name}': {len(lines)} lines"
+
+    fake_mod = types.ModuleType("deepcursive.textmodel")
+    fake_mod.add_style_from_lines = fake_add_style_from_lines
+    monkeypatch.setitem(sys.modules, "deepcursive.textmodel", fake_mod)
+
+    xopp = DATA_DIR / "sample_notes.xopp"
+    tr = tmp_path / "tr.json"
+    tr.write_text(json.dumps({"lines": {"sample_notes:p01-001": "hello"}}), encoding="utf-8")
+
+    assert (
+        cli.main(
+            [
+                "style",
+                "add",
+                str(xopp),
+                "--name",
+                "ext_test",
+                "--pages",
+                "1",
+                "--transcriptions",
+                str(tr),
+                "--max-refs",
+                "3",
+            ]
+        )
+        == 0
+    )
+    capsys.readouterr()
+    assert len(calls) == 1
+    assert calls[0]["name"] == "ext_test"
+    assert calls[0]["max_refs"] == 3
+    assert calls[0]["overwrite"] is False
+    assert calls[0]["append"] is False
+    assert calls[0]["ids"][0] == "sample_notes:p01-001"
+    assert calls[0]["texts"][0] == "hello"
+
+    # --append must pass append=True, overwrite=False so textmodel merges with existing lines.jsonl.
+    assert cli.main(["style", "add", str(xopp), "--name", "ext_test", "--pages", "2", "--append"]) == 0
+    capsys.readouterr()
+    assert len(calls) == 2
+    assert calls[1]["overwrite"] is False
+    assert calls[1]["append"] is True
+    assert calls[1]["max_refs"] == 5
+
+    # --force must pass overwrite=True, append=False.
+    assert cli.main(["style", "add", str(xopp), "--name", "ext_test", "--pages", "1", "--force"]) == 0
+    capsys.readouterr()
+    assert len(calls) == 3
+    assert calls[2]["overwrite"] is True
+    assert calls[2]["append"] is False
+
+
 def test_cli_style_add_errors(data_tmp, tmp_path, monkeypatch, capsys):
     # Missing input file -> exit code 2
     assert cli.main(["style", "add", str(tmp_path / "nope.pdf"), "--name", "x"]) == 2
