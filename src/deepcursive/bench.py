@@ -405,7 +405,12 @@ BENCH_EQUIVALENT_TOKENS: dict[str, str] = {
 }
 
 _BENCH_EQUIV_CMD_RE = re.compile(r"\\(?:iff|bot|longrightarrow)(?![a-zA-Z])")
-_BENCH_DECIMAL_COMMA_RE = re.compile(r"(?<=\d),(?=\d)")
+_BENCH_DECIMAL_COMMA_RE = re.compile(r"(?<=\d)\s*\{\s*,\s*\}\s*(?=\d)")
+
+
+def _bench_canonicalize_keep_decimal_comma(latex: str) -> str:
+    s = canonicalize(latex)
+    return _BENCH_EQUIV_CMD_RE.sub(lambda m: BENCH_EQUIVALENT_TOKENS[m.group(0)], s)
 
 
 def bench_canonicalize(latex: str) -> str:
@@ -416,12 +421,29 @@ def bench_canonicalize(latex: str) -> str:
     - ``\\iff`` <-> ``\\Leftrightarrow``
     - ``\\perp`` <-> ``\\bot``
     - ``\\longrightarrow`` <-> ``\\rightarrow``
-    - decimal comma between digits (``3{,}14`` / ``3,14``) <-> decimal point (``3.14``).
+    - LaTeX decimal comma ``{,}`` between digits (``0{,}5``) <-> decimal point
+      (``0.5``); bare commas (e.g. ``f(1,2)``, ``(1,2)``) remain commas.
     """
-    s = canonicalize(latex)
-    s = _BENCH_EQUIV_CMD_RE.sub(lambda m: BENCH_EQUIVALENT_TOKENS[m.group(0)], s)
-    s = _BENCH_DECIMAL_COMMA_RE.sub(".", s)
-    return s
+    s = _BENCH_DECIMAL_COMMA_RE.sub(".", latex)
+    return _bench_canonicalize_keep_decimal_comma(s)
+
+
+def _bench_formula_ref_token_variants(ref_latex: str) -> list[list[str]]:
+    """Canonical token sequences accepted for a benchmark formula reference.
+
+    Always includes ``tokenize(bench_canonicalize(ref_latex))``. When the
+    reference explicitly writes a LaTeX decimal comma ``{,}`` between digits
+    (e.g. ``3{,}14``), also accepts the literal-comma canonical form
+    (``3,14``) so an accurate recognizer reading the drawn comma still passes,
+    while bare commas in references (e.g. ``f(1,2)``) never match ``.``.
+    """
+    primary = bench_canonicalize(ref_latex)
+    variants = [tokenize(primary)]
+    if _BENCH_DECIMAL_COMMA_RE.search(ref_latex):
+        literal_comma = _bench_canonicalize_keep_decimal_comma(ref_latex)
+        if literal_comma != primary:
+            variants.append(tokenize(literal_comma))
+    return variants
 
 
 # ---------------------------------------------------------------------------
@@ -1813,7 +1835,8 @@ def _evaluate_formula_items(
         weight = formula_frequency_weight(item.latex, token_freqs)
         model_ref_canon = canonicalize(item.latex)
         ref_canon = bench_canonicalize(item.latex)
-        ref_toks = tokenize(ref_canon)
+        ref_tok_variants = _bench_formula_ref_token_variants(item.latex)
+        ref_toks = ref_tok_variants[0]
         content_toks = [t for t in tokenize(model_ref_canon) if t not in ("{", "}")]
         p_cal = print_cal.get(item.id)
         cands = candidates_per_item[idx]
@@ -1827,8 +1850,11 @@ def _evaluate_formula_items(
             for k in range(len(seeds)):
                 pred_raw = main_preds.get((idx, k), "")
                 seed_preds.append(pred_raw)
-                pred_canon = bench_canonicalize(pred_raw)
-                ops = token_edit_ops(ref_toks, tokenize(pred_canon))
+                pred_toks = tokenize(bench_canonicalize(pred_raw))
+                ops = min(
+                    (token_edit_ops(rt, pred_toks) for rt in ref_tok_variants),
+                    key=lambda o: o.distance,
+                )
                 seed_passed.append(ops.distance == 0)
                 seed_cers.append(ops.distance / max(len(ref_toks), 1))
 
@@ -1953,7 +1979,11 @@ def _evaluate_formula_items(
                     for k in range(len(seeds)):
                         pr = fb_preds.get((idx, k), "")
                         fb_seed_preds.append(pr)
-                        ops = token_edit_ops(ref_toks, tokenize(bench_canonicalize(pr)))
+                        pr_toks = tokenize(bench_canonicalize(pr))
+                        ops = min(
+                            (token_edit_ops(rt, pr_toks) for rt in ref_tok_variants),
+                            key=lambda o: o.distance,
+                        )
                         fb_seed_passed.append(ops.distance == 0)
                         fb_seed_cers.append(ops.distance / max(len(ref_toks), 1))
                 fb_pc = sum(fb_seed_passed)

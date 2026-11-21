@@ -98,8 +98,11 @@ additionally treats the following visually identical spellings as equivalent:
 - `\iff` ↔ `\Leftrightarrow`
 - `\perp` ↔ `\bot`
 - `\longrightarrow` ↔ `\rightarrow`
-- Decimal comma between digits (`3{,}14`, `3,14`) ↔ decimal point (`3.14`);
-  non-decimal commas (e.g. `f(x, y)`) are unaffected.
+- LaTeX decimal comma `{,}` between digits (`0{,}5`, `3{,}14`) ↔ decimal
+  point (`0.5`, `3.14`); bare commas (including between digits, such as
+  `f(1,2)` or `(1,2)`) stay commas and are not treated as decimal points.
+  When a reference explicitly writes `{,}` between digits, the literal comma
+  reading (`3,14`) is also accepted alongside `3.14`.
 
 ### Frequency weights
 

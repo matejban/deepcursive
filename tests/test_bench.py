@@ -663,12 +663,20 @@ def test_benchmark_only_equivalent_spellings(tmp_path: Path, synthetic_bank):
     assert bench_canonicalize(r"a \iff b") == bench_canonicalize(r"a \Leftrightarrow b")
     assert bench_canonicalize(r"a \perp b") == bench_canonicalize(r"a \bot b")
     assert bench_canonicalize(r"a \longrightarrow b") == bench_canonicalize(r"a \rightarrow b")
+    assert bench_canonicalize("0{,}5") == bench_canonicalize("0.5")
     assert bench_canonicalize("x = 3{,}14") == bench_canonicalize("x = 3.14")
     assert bench_canonicalize(
         r"H ( z ) = \frac{1 - z^{-1}}{1 - 0{,}5 z^{-1}}"
     ) == bench_canonicalize(r"H(z)=\frac{1-z^{-1}}{1-0.5z^{-1}}")
-    # Non-decimal comma between letters stays a comma
+    # Bare commas between digits or letters MUST remain commas (not decimal points)
     assert bench_canonicalize("f ( x , y )") == "f(x,y)"
+    assert bench_canonicalize("f(1,2)") != bench_canonicalize("f(1.2)")
+    assert bench_canonicalize("f(1,2)") == "f(1,2)"
+    assert bench_canonicalize("(1,2)") == "(1,2)"
+    assert bench_canonicalize("(1, 2)") == "(1,2)"
+    assert bench_canonicalize("(1,2)") != bench_canonicalize("(1.2)")
+    assert bench_canonicalize("0,5") == "0,5"
+    assert bench_canonicalize("0,5") != bench_canonicalize("0.5")
 
     # Symbol carrier matching uses benchmark equivalences
     assert symbol_matched_in_carrier(r"\iff", r"a \iff b", r"a \Leftrightarrow b")
@@ -677,19 +685,26 @@ def test_benchmark_only_equivalent_spellings(tmp_path: Path, synthetic_bank):
     assert symbol_matched_in_carrier(r"\longrightarrow", r"a \longrightarrow b", r"a \rightarrow b")
 
     # Formula evaluation in run_benchmark accepts benchmark-equivalent judge predictions
+    # while rejecting bare-comma vs dot mismatches like f(1,2) vs f(1.2)
     bdir = tmp_path / "eq_bench"
     bdir.mkdir()
     (bdir / "formulas.tsv").write_text(
         "id\tlevel\tconstructs\tlatex\ttokens_in_model_vocab\tin_model_vocab_after_rewrite\t"
         "in_renderer\trenderer_how\tn_tokens\toov_tokens\n"
         "eq1\t1\tdecimal_comma\tH ( z ) = \\frac{1 - z^{-1}}{1 - 0{,}5 z^{-1}}\tyes\tyes\tyes\tbank\t31\t\n"
-        "eq2\t1\tarrow\ta \\rightarrow b\tyes\tyes\tyes\tbank\t3\t\n",
+        "eq2\t1\tdecimal_comma\tx = 3{,}14\tyes\tyes\tyes\tbank\t8\t\n"
+        "eq3\t1\tarrow\ta \\rightarrow b\tyes\tyes\tyes\tbank\t3\t\n"
+        "eq4\t1\tpair\tf ( 1 , 2 )\tyes\tyes\tyes\tbank\t6\t\n"
+        "eq5\t1\tpair\t( 1 , 2 )\tyes\tyes\tyes\tbank\t5\t\n",
         encoding="utf-8",
     )
     judge = FakeJudge(
         [
             r"H(z)= \frac{1-z^{-1}}{1-0.5z^{-1}}",
+            r"x=3,14",
             r"a \longrightarrow b",
+            r"f(1.2)",
+            r"(1.2)",
         ],
         name="fake",
     )
@@ -703,4 +718,10 @@ def test_benchmark_only_equivalent_spellings(tmp_path: Path, synthetic_bank):
         bank=synthetic_bank,
         cache_dir=tmp_path / "cache",
     )
-    assert rep["parts"]["formulas"]["summary"]["passed"] == 2
+    by_id = {it["id"]: it for it in rep["parts"]["formulas"]["items"]}
+    assert by_id["eq1"]["passed"] is True
+    assert by_id["eq2"]["passed"] is True
+    assert by_id["eq3"]["passed"] is True
+    assert by_id["eq4"]["passed"] is False
+    assert by_id["eq5"]["passed"] is False
+    assert rep["parts"]["formulas"]["summary"]["passed"] == 3
