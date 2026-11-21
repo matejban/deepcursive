@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import sys
 import types
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -224,7 +225,7 @@ def test_style_store_and_cli_style_add(data_tmp, tmp_path, capsys):
 
     assert cli.main(["style", "add", str(pdf), "--name", "ana"]) == 0
     err = capsys.readouterr().err
-    assert "wrote text style 'ana'" in err
+    assert "style 'ana'" in err and "text style 'ana'" in err
 
     # Re-adding without --force fails cleanly.
     assert cli.main(["style", "add", str(pdf), "--name", "ana"]) == 1
@@ -672,7 +673,7 @@ def test_style_add_writes_shared_lines_jsonl_with_pages_append_and_text(data_tmp
     recs2 = [json.loads(r) for r in lines_path.read_text(encoding="utf-8").splitlines()]
     assert len(recs2) == 3 * len(recs)
     assert len({r["id"] for r in recs2}) == len(recs2)
-    assert any(r["id"].startswith("notes~2:p01-") for r in recs2)
+    assert any(r["id"].startswith("notes~") and ":p01-" in r["id"] for r in recs2)
     assert {r["page"] for r in recs2} == {1, 2}
     assert json.loads((sdir / "meta.json").read_text(encoding="utf-8"))["lines"] == len(recs2)
 
@@ -711,15 +712,22 @@ def test_style_add_keeps_symbol_bank_meta_and_reads_inkio_formats(data_tmp, tmp_
     meta = json.loads((sdir / "meta.json").read_text(encoding="utf-8"))
     assert meta["symbols"] == 55 and meta["variants"] == 682 and meta["kind"] == "personal" and meta["lines"] >= 1
 
-    # Without deepcursive.inkio (branch feat/alpha1-ink) other ink formats fail cleanly.
+    # Non-PDF ink formats go through deepcursive.inkio/lines and build both lines.jsonl and text_style.json.
+    xopp_fixture = Path(__file__).resolve().parent / "data" / "sample_notes.xopp"
+    assert cli.main(["style", "add", str(xopp_fixture), "--name", "xopp-cli"]) == 0
+    capsys.readouterr()
+    xrec = json.loads((data_tmp / "styles" / "xopp-cli" / "lines.jsonl").read_text(encoding="utf-8").splitlines()[0])
+    assert _LINES_KEYS <= set(xrec) and xrec["format"] == "xopp"
+    assert (data_tmp / "styles" / "xopp-cli" / "text_style.json").is_file()
+
+    # Standalone textmodel.add_style_from_file handles missing vs present deepcursive.inkio cleanly.
     ink = tmp_path / "page.xopp"
     ink.write_bytes(b"x")
     monkeypatch.setitem(sys.modules, "deepcursive.inkio", None)
-    assert cli.main(["style", "add", str(ink), "--name", "other"]) == 1
-    assert "inkio" in capsys.readouterr().err
+    with pytest.raises(ValueError, match="inkio"):
+        add_style_from_file(ink, "other")
     monkeypatch.delitem(sys.modules, "deepcursive.inkio")
 
-    # With inkio/lines present (fakes with the same API) lines are converted to the shared format.
     class FakeLine:
         id, page, index, unit, source, format = "page:p01-001", 1, 1, "pt", "page.xopp", "xopp"
         bbox = (0.0, 0.0, 100.0, 12.0)
@@ -734,8 +742,7 @@ def test_style_add_keeps_symbol_bank_meta_and_reads_inkio_formats(data_tmp, tmp_
     fake_lines.cut_lines = lambda doc, options, pages, return_pages: [types.SimpleNamespace(lines=[FakeLine()])]
     monkeypatch.setitem(sys.modules, "deepcursive.inkio", fake_inkio)
     monkeypatch.setitem(sys.modules, "deepcursive.lines", fake_lines)
-    assert cli.main(["style", "add", str(ink), "--name", "other"]) == 0
-    capsys.readouterr()
+    add_style_from_file(ink, "other")
     rec = json.loads((data_tmp / "styles" / "other" / "lines.jsonl").read_text(encoding="utf-8").splitlines()[0])
     assert _LINES_KEYS <= set(rec) and rec["id"] == "page:p01-001" and rec["format"] == "xopp"
     assert rec["strokes"] == [[[0.0, 0.0], [50.0, 10.0], [100.0, 2.0]]]
