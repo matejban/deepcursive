@@ -213,8 +213,10 @@ def _build_text_style(args: argparse.Namespace, rep) -> int:
 def _run_styles(args: argparse.Namespace) -> int:
     from .styles import list_styles
     from .symbols import find_symbols_dir
+    from .textmodel import list_text_styles
 
     styles = list_styles()
+    text_styles = list_text_styles()
     names = {s.name for s in styles}
     for s in styles:
         if s.symbols > 0 and s.lines > 0:
@@ -223,9 +225,12 @@ def _run_styles(args: argparse.Namespace) -> int:
             print(f"{s.name:<20} {s.kind:<9} {s.lines:>4} lines  {s.path}")
         else:
             print(f"{s.name:<20} {s.kind:<9} {s.symbols:>4} symbols {s.variants:>6} variants  {s.path}")
+    for ts in text_styles:
+        ckpt_tag = " (fine-tuned)" if (ts.checkpoint and ts.checkpoint.is_file()) else ""
+        print(f"{ts.name:<20} {'text':<9} {len(ts.ref_lines):>4} refs{ckpt_tag:<16}  {ts.path}")
     if "generic" not in names and find_symbols_dir() is not None:
         print(f"{'generic':<20} {'generic':<9} (built from MathWriting on first use)")
-    if not styles and find_symbols_dir() is None:
+    if not styles and not text_styles and find_symbols_dir() is None:
         print("no styles installed (and no MathWriting data for the generic style)", file=sys.stderr)
     return 0
 
