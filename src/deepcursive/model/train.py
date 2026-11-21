@@ -313,6 +313,12 @@ def train(config: TrainConfig, log=print) -> dict:
                 + "\n  ".join(errors)
                 + "\nUse the original settings, or a new --run-name for a new run."
             )
+        old_total = checkpoint.get("train_config", {}).get("total_steps")
+        if old_total is not None and old_total != config.total_steps:
+            log(
+                f"WARNING: total_steps changed from {old_total} to {config.total_steps} on resume; "
+                f"the cosine learning-rate schedule changes from the current step on"
+            )
         for warning in warnings:
             log(f"resuming with a changed batch shape ({warning}); the rest of this epoch is batched differently")
         model.load_state_dict(checkpoint["model"])

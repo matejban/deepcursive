@@ -357,6 +357,10 @@ def test_resume_accepts_operational_changes(stopped_run):
     )
     assert summary["stop_reason"] == "finished" and summary["step"] == N_STEPS + 6
     assert any("changed batch shape" in m and "max_tokens" in m for m in messages)
+    assert any(
+        "total_steps changed from" in m and str(N_STEPS) in m and str(N_STEPS + 6) in m and "cosine" in m
+        for m in messages
+    )
 
 
 def test_resume_mismatches_skips_fields_an_older_checkpoint_lacks():
