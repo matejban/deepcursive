@@ -100,7 +100,7 @@ Lists installed handwriting style packs under `<DEEPCURSIVE_DATA>/styles/`.
 
 - **Arguments:** none
 - **Returns (`list[object]`):** list of styles with:
-  - `ime`: style name (e.g. `"generic"`, `"tinf"`)
+  - `ime`: style name (e.g. `"generic"`, `"my-hand"`)
   - `vrsta`: style kind (`"generic"`, `"personal"`, ...)
   - `simboli`: number of distinct symbols in the pack
   - `varijante`: total number of symbol variants

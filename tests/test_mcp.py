@@ -70,7 +70,7 @@ def test_napisi_from_file_path_and_settings(tmp_path, fake_default_bank):
     )
     res_c = mcp_tools.napisi(
         putanja=src,
-        postavke={"layout": " airy " if False else "airy", "slant": 0.0, "seed": 5, "grid": False},
+        postavke={"layout": "airy", "slant": 0.0, "seed": 5, "grid": False},
         izlaz="treci.pdf",
         output_dir=out_dir,
         allowed_dirs=[tmp_path],
