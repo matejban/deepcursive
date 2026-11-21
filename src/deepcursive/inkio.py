@@ -27,6 +27,7 @@ import json
 import math
 import re
 import struct
+import warnings
 import xml.etree.ElementTree as ET
 import zipfile
 from collections.abc import Sequence
@@ -45,7 +46,7 @@ from .remarkable import (
     PenStroke,
     read_pdf,
 )
-from .rm import RM_HEIGHT, RM_WIDTH, RmSceneUnavailable, require_rmscene, rm_to_pt
+from .rm import RM_HEIGHT, RM_WIDTH, RMPP_HEIGHT, RMPP_WIDTH, RmSceneUnavailable, require_rmscene, rm_to_pt
 
 
 class InkFormatError(ValueError):
@@ -288,11 +289,40 @@ _LENGTH_TO_PT: dict[str, float] = {
     "inches": 72.0,
     "cm": 72.0 / 2.54,
     "mm": 72.0 / 25.4,
+    "dm": 7200.0 / 25.4,
     "m": 72000.0 / 25.4,
     "um": 72.0 / 25400.0,
     "µm": 72.0 / 25400.0,
+    "nm": 72.0 / 25400000.0,
     "pc": 12.0,
+    "pica": 12.0,
+    "picas": 12.0,
+    "himetric": 72.0 / 2540.0,
+    "twip": 1.0 / 20.0,
+    "twips": 1.0 / 20.0,
 }
+
+
+def _parse_resolution_to_pt(val: float, units: str) -> float | None:
+    """Convert a channel ``resolution`` (ticks per unit length) into ``pt`` per tick."""
+    if val <= 0:
+        return None
+    u = units.strip().lower().replace(" ", "")
+    if u in ("dpi", "ppi", "dots/in", "dots/inch", "counts/in", "counts/inch"):
+        return 72.0 / val
+    for prefix in ("1/", "per/", "per_", "per-"):
+        if u.startswith(prefix):
+            base = u[len(prefix) :]
+            if base in _LENGTH_TO_PT:
+                return _LENGTH_TO_PT[base] / val
+    for suffix in ("^-1", "-1"):
+        if u.endswith(suffix):
+            base = u[: -len(suffix)]
+            if base in _LENGTH_TO_PT:
+                return _LENGTH_TO_PT[base] / val
+    if u in _LENGTH_TO_PT:
+        return _LENGTH_TO_PT[u] / val
+    return None
 
 _TIME_TO_SEC: dict[str, float] = {
     "s": 1.0,
@@ -386,6 +416,87 @@ def _rm_version(data: bytes) -> int:
     return int(m.group(1))
 
 
+def _normalize_portrait_device_size(w: float, h: float) -> tuple[float, float] | None:
+    if 300.0 <= w <= 10000.0 and 300.0 <= h <= 10000.0:
+        return (float(min(w, h)), float(max(w, h)))
+    return None
+
+
+def _extract_rm_v6_paper_size(data: bytes, rmscene: Any) -> tuple[float, float] | None:
+    """Read ``paper_size`` from a v6 ``SceneInfo`` block when present."""
+    try:
+        blocks = rmscene.read_blocks(io.BytesIO(data))
+        for b in blocks:
+            if getattr(b, "BLOCK_TYPE", None) != 0x0D and type(b).__name__ != "SceneInfo":
+                continue
+            ps = getattr(b, "paper_size", None)
+            if isinstance(ps, (tuple, list)) and len(ps) == 2 and ps[0] and ps[1]:
+                norm = _normalize_portrait_device_size(float(ps[0]), float(ps[1]))
+                if norm is not None:
+                    return norm
+            extra = getattr(b, "extra_data", b"") or b""
+            if len(extra) >= 8:
+                # Tag 5 subblock with tagged uint32(1) and uint32(2): 0x14 <w:u32> 0x24 <h:u32>
+                m = re.search(rb"\x14(.{4})\x24(.{4})", extra, re.DOTALL)
+                if m:
+                    w, h = struct.unpack("<II", m.group(1) + m.group(2))
+                    norm = _normalize_portrait_device_size(float(w), float(h))
+                    if norm is not None:
+                        return norm
+                # Or direct uint32 pair at the end of SceneInfo extra_data.
+                w, h = struct.unpack_from("<II", extra, len(extra) - 8)
+                norm = _normalize_portrait_device_size(float(w), float(h))
+                if norm is not None:
+                    return norm
+    except Exception:
+        return None
+    return None
+
+
+def _extract_rmdoc_device_size(content: dict[str, Any]) -> tuple[float, float] | None:
+    """Extract portrait device pixel dimensions from an ``.rmdoc`` ``.content`` dictionary."""
+    for wk, hk in (
+        ("customZoomPageWidth", "customZoomPageHeight"),
+        ("pageWidth", "pageHeight"),
+        ("screenWidth", "screenHeight"),
+    ):
+        w = content.get(wk)
+        h = content.get(hk)
+        if isinstance(w, (int, float)) and isinstance(h, (int, float)):
+            norm = _normalize_portrait_device_size(float(w), float(h))
+            if norm is not None:
+                return norm
+    ps = content.get("paperSize")
+    if isinstance(ps, (list, tuple)) and len(ps) == 2:
+        try:
+            norm = _normalize_portrait_device_size(float(ps[0]), float(ps[1]))
+            if norm is not None:
+                return norm
+        except (TypeError, ValueError):
+            pass
+    elif isinstance(ps, dict):
+        try:
+            norm = _normalize_portrait_device_size(float(ps["width"]), float(ps["height"]))
+            if norm is not None:
+                return norm
+        except (KeyError, TypeError, ValueError):
+            pass
+    dev = str(content.get("deviceType") or content.get("device") or "").lower().replace(" ", "")
+    if "paperpro" in dev or "rmpp" in dev:
+        return (float(RMPP_WIDTH), float(RMPP_HEIGHT))
+    if dev in ("rm1", "rm2", "remarkable1", "remarkable2"):
+        return (float(RM_WIDTH), float(RM_HEIGHT))
+    return None
+
+
+def _rotate_portrait_to_landscape(pts: np.ndarray, portrait_width: float) -> np.ndarray:
+    """Rotate portrait ``(N, 2)`` coordinates ``[0, W_p] x [0, H_p]`` 90° onto ``[0, H_p] x [0, W_p]``."""
+    out = np.empty_like(pts, dtype=np.float64)
+    out[:, 0] = pts[:, 1]
+    out[:, 1] = float(portrait_width) - pts[:, 0]
+    return out
+
+
 def _read_rm_legacy(
     data: bytes,
     version: int,
@@ -394,17 +505,22 @@ def _read_rm_legacy(
     page_width: float,
     page_height: float,
     only_ink: bool,
+    rm_width: float | None = None,
+    rm_height: float | None = None,
+    landscape: bool = False,
+    warn_missing_dims: bool = True,
 ) -> InkPage:
     """Read legacy reMarkable v3/v5 binary ``.rm`` bytes without ``rmscene``."""
-    # Legacy v3/v5 header is 43 bytes; coordinates are top-left [0, 1404] x [0, 1872].
+    # Legacy v3/v5 header is 43 bytes; coordinates are top-left [0, rm_width] x [0, rm_height].
     pos = 43
     if len(data) < pos + 4:
         raise InkFormatError("truncated legacy .rm file")
     (n_layers,) = struct.unpack_from("<i", data, pos)
     pos += 4
-    sx = float(page_width) / RM_WIDTH
-    sy = float(page_height) / RM_HEIGHT
-    strokes: list[InkStroke] = []
+
+    raw_strokes: list[tuple[np.ndarray, np.ndarray, float, int, int, int]] = []
+    max_x = 0.0
+    max_y = 0.0
     for li in range(max(0, n_layers)):
         if pos + 4 > len(data):
             raise InkFormatError("truncated legacy .rm layer")
@@ -429,27 +545,62 @@ def _read_rm_legacy(
                 raise InkFormatError("truncated legacy .rm points")
             if n_pts > 0:
                 arr = np.frombuffer(data, dtype="<f4", count=n_pts * 6, offset=pos).reshape(n_pts, 6)
-                pts = np.empty((n_pts, 2), dtype=np.float64)
-                pts[:, 0] = arr[:, 0] * sx
-                pts[:, 1] = arr[:, 1] * sy
+                xy = arr[:, :2].astype(np.float64).copy()
+                max_x = max(max_x, float(xy[:, 0].max()))
+                max_y = max(max_y, float(xy[:, 1].max()))
                 pressure = arr[:, 5].astype(np.float64).copy()
-                width_pt = float(brush_size) * sy
-                tool = _rm_tool_name(brush)
-                alpha = 0.4 if tool == "highlighter" else 1.0
-                color = _RM_COLOR_RGB.get(color_id, (0.0, 0.0, 0.0))
-                st = InkStroke(
-                    points=pts,
-                    width=max(width_pt, 0.1),
-                    color=color,
-                    alpha=alpha,
-                    pressure=pressure,
-                    tool=tool,
-                    annotations={"layer": f"Layer {li + 1}"},
-                )
-                if not only_ink or st.is_ink():
-                    strokes.append(st)
+                raw_strokes.append((xy, pressure, float(brush_size), brush, color_id, li))
             pos += pt_bytes
-    return InkPage(index=page_index, width=page_width, height=page_height, strokes=strokes, unit="pt")
+
+    if rm_width is not None and rm_height is not None:
+        eff_rm_w, eff_rm_h = float(min(rm_width, rm_height)), float(max(rm_width, rm_height))
+    elif max_x > RM_WIDTH + 1.0 or max_y > RM_HEIGHT + 1.0:
+        eff_rm_w, eff_rm_h = float(RMPP_WIDTH), float(RMPP_HEIGHT)
+        if warn_missing_dims:
+            warnings.warn(
+                "reMarkable device dimensions not found in file; inferred Paper Pro (1620x2160) from coordinates",
+                UserWarning,
+                stacklevel=2,
+            )
+    else:
+        eff_rm_w, eff_rm_h = float(RM_WIDTH), float(RM_HEIGHT)
+        if warn_missing_dims:
+            warnings.warn(
+                "reMarkable device dimensions not found in file; assuming reMarkable 2 (1404x1872)",
+                UserWarning,
+                stacklevel=2,
+            )
+
+    port_w = float(min(page_width, page_height)) if landscape else float(page_width)
+    port_h = float(max(page_width, page_height)) if landscape else float(page_height)
+    sx = port_w / eff_rm_w
+    sy = port_h / eff_rm_h
+
+    strokes: list[InkStroke] = []
+    for xy, pressure, brush_size, brush, color_id, li in raw_strokes:
+        pts = np.empty_like(xy, dtype=np.float64)
+        pts[:, 0] = xy[:, 0] * sx
+        pts[:, 1] = xy[:, 1] * sy
+        if landscape:
+            pts = _rotate_portrait_to_landscape(pts, port_w)
+        width_pt = brush_size * sy
+        tool = _rm_tool_name(brush)
+        alpha = 0.4 if tool == "highlighter" else 1.0
+        color = _RM_COLOR_RGB.get(color_id, (0.0, 0.0, 0.0))
+        st = InkStroke(
+            points=pts,
+            width=max(width_pt, 0.1),
+            color=color,
+            alpha=alpha,
+            pressure=pressure,
+            tool=tool,
+            annotations={"layer": f"Layer {li + 1}"},
+        )
+        if not only_ink or st.is_ink():
+            strokes.append(st)
+
+    out_w, out_h = (port_h, port_w) if landscape else (port_w, port_h)
+    return InkPage(index=page_index, width=out_w, height=out_h, strokes=strokes, unit="pt")
 
 
 def _walk_rm_lines(group: Any, si: Any, layer_name: str = "") -> list[tuple[Any, str]]:
@@ -475,6 +626,10 @@ def _read_rm_v6_page(
     page_width: float = PAGE_WIDTH,
     page_height: float = PAGE_HEIGHT,
     only_ink: bool = True,
+    rm_width: float | None = None,
+    rm_height: float | None = None,
+    landscape: bool = False,
+    warn_missing_dims: bool = True,
 ) -> InkPage:
     rmscene, si, _ = require_rmscene()
     try:
@@ -482,13 +637,54 @@ def _read_rm_v6_page(
     except Exception as exc:
         raise InkFormatError(f"failed to parse .rm v6 data: {exc}") from None
 
+    scene_dims = _extract_rm_v6_paper_size(data, rmscene)
+    if scene_dims is not None:
+        eff_rm_w, eff_rm_h = scene_dims
+    elif rm_width is not None and rm_height is not None:
+        eff_rm_w, eff_rm_h = float(min(rm_width, rm_height)), float(max(rm_width, rm_height))
+    else:
+        # Check if coordinates exceed reMarkable 2 bounds [-702, +702] x [0, 1872].
+        max_abs_x = 0.0
+        max_y = 0.0
+        for line, _ in _walk_rm_lines(tree.root, si):
+            for p in line.points:
+                max_abs_x = max(max_abs_x, abs(float(p.x)))
+                max_y = max(max_y, float(p.y))
+        if max_abs_x > RM_WIDTH / 2.0 + 1.0 or max_y > RM_HEIGHT + 1.0:
+            eff_rm_w, eff_rm_h = float(RMPP_WIDTH), float(RMPP_HEIGHT)
+            if warn_missing_dims:
+                warnings.warn(
+                    "reMarkable device dimensions not found in file; inferred Paper Pro (1620x2160) from coordinates",
+                    UserWarning,
+                    stacklevel=2,
+                )
+        else:
+            eff_rm_w, eff_rm_h = float(RM_WIDTH), float(RM_HEIGHT)
+            if warn_missing_dims:
+                warnings.warn(
+                    "reMarkable device dimensions not found in file; assuming reMarkable 2 (1404x1872)",
+                    UserWarning,
+                    stacklevel=2,
+                )
+
+    port_w = float(min(page_width, page_height)) if landscape else float(page_width)
+    port_h = float(max(page_width, page_height)) if landscape else float(page_height)
+    scale_y = port_h / eff_rm_h
+
     strokes: list[InkStroke] = []
-    scale_y = float(page_height) / RM_HEIGHT
     for line, layer_label in _walk_rm_lines(tree.root, si):
         if not line.points:
             continue
         rm_pts = np.array([[p.x, p.y] for p in line.points], dtype=np.float64)
-        pts = rm_to_pt(rm_pts, page_width=page_width, page_height=page_height).astype(np.float64)
+        pts = rm_to_pt(
+            rm_pts,
+            page_width=port_w,
+            page_height=port_h,
+            rm_width=eff_rm_w,
+            rm_height=eff_rm_h,
+        ).astype(np.float64)
+        if landscape:
+            pts = _rotate_portrait_to_landscape(pts, port_w)
         pressure = np.array([p.pressure / 255.0 for p in line.points], dtype=np.float64)
 
         tool_val = int(line.tool.value) if hasattr(line.tool, "value") else int(line.tool)
@@ -521,7 +717,8 @@ def _read_rm_v6_page(
             continue
         strokes.append(st)
 
-    return InkPage(index=page_index, width=page_width, height=page_height, strokes=strokes, unit="pt")
+    out_w, out_h = (port_h, port_w) if landscape else (port_w, port_h)
+    return InkPage(index=page_index, width=out_w, height=out_h, strokes=strokes, unit="pt")
 
 
 def read_rm_ink(
@@ -531,6 +728,9 @@ def read_rm_ink(
     page_width: float = PAGE_WIDTH,
     page_height: float = PAGE_HEIGHT,
     only_ink: bool = True,
+    rm_width: float | None = None,
+    rm_height: float | None = None,
+    landscape: bool = False,
 ) -> Document:
     """Read a single-page reMarkable ``.rm`` binary file into a :class:`Document`."""
     version = _rm_version(data)
@@ -541,6 +741,9 @@ def read_rm_ink(
             page_width=page_width,
             page_height=page_height,
             only_ink=only_ink,
+            rm_width=rm_width,
+            rm_height=rm_height,
+            landscape=landscape,
         )
     elif version in (3, 5):
         page = _read_rm_legacy(
@@ -550,6 +753,9 @@ def read_rm_ink(
             page_width=page_width,
             page_height=page_height,
             only_ink=only_ink,
+            rm_width=rm_width,
+            rm_height=rm_height,
+            landscape=landscape,
         )
     else:
         raise InkFormatError(f"unsupported reMarkable .rm version {version}")
@@ -620,25 +826,56 @@ def read_rmdoc_ink(
             except (UnicodeDecodeError, ValueError):
                 pass
 
-        w, h = float(page_width), float(page_height)
-        if content.get("orientation") == "landscape":
-            w, h = h, w
+        port_w = float(min(page_width, page_height))
+        port_h = float(max(page_width, page_height))
+        is_landscape = (
+            str(content.get("orientation", "")).lower() == "landscape"
+            or str(content.get("customZoomOrientation", "")).lower() == "landscape"
+        )
+        out_w, out_h = (port_h, port_w) if is_landscape else (port_w, port_h)
+        doc_dims = _extract_rmdoc_device_size(content)
+        rm_w = doc_dims[0] if doc_dims is not None else None
+        rm_h = doc_dims[1] if doc_dims is not None else None
+        warned_missing_dims = False
 
         pages: list[InkPage] = []
         for idx, pid in enumerate(page_ids):
             candidates = [f"{prefix}/{pid}.rm", f"{pid}.rm"]
             rm_entry = next((c for c in candidates if c in name_set), None)
             if rm_entry is None:
-                pages.append(InkPage(index=idx, width=w, height=h, strokes=[], unit="pt"))
+                pages.append(InkPage(index=idx, width=out_w, height=out_h, strokes=[], unit="pt"))
                 continue
             rm_bytes = zf.read(rm_entry)
             ver = _rm_version(rm_bytes)
             if ver >= 6:
-                pg = _read_rm_v6_page(rm_bytes, page_index=idx, page_width=w, page_height=h, only_ink=only_ink)
+                pg = _read_rm_v6_page(
+                    rm_bytes,
+                    page_index=idx,
+                    page_width=port_w,
+                    page_height=port_h,
+                    only_ink=only_ink,
+                    rm_width=rm_w,
+                    rm_height=rm_h,
+                    landscape=is_landscape,
+                    warn_missing_dims=not warned_missing_dims,
+                )
             elif ver in (3, 5):
-                pg = _read_rm_legacy(rm_bytes, ver, page_index=idx, page_width=w, page_height=h, only_ink=only_ink)
+                pg = _read_rm_legacy(
+                    rm_bytes,
+                    ver,
+                    page_index=idx,
+                    page_width=port_w,
+                    page_height=port_h,
+                    only_ink=only_ink,
+                    rm_width=rm_w,
+                    rm_height=rm_h,
+                    landscape=is_landscape,
+                    warn_missing_dims=not warned_missing_dims,
+                )
             else:
                 raise InkFormatError(f"unsupported .rm version {ver} on page {idx + 1}")
+            if doc_dims is None:
+                warned_missing_dims = True
             pages.append(pg)
 
     return Document(pages=pages, format="rmdoc", source=source, annotations=annotations)
@@ -663,6 +900,7 @@ class _ChannelSpec:
     orientation: str = "+ve"
     min_val: float | None = None
     max_val: float | None = None
+    scale_to_pt: float | None = None
 
 
 @dataclass
@@ -677,6 +915,8 @@ class _BrushSpec:
 class _InkmlContext:
     channels: list[_ChannelSpec]
     brush: _BrushSpec
+    transform: np.ndarray | None = None  # (2, 3) affine from canvasTransform, applied to raw X/Y
+    canvas_channels: list[_ChannelSpec] = field(default_factory=list)
 
 
 def _canonical_channel_kind(name: str) -> str:
@@ -706,17 +946,143 @@ def _parse_trace_format(el: ET.Element) -> list[_ChannelSpec]:
     for child in el:
         if _local_tag(child.tag) == "channel":
             name = child.attrib.get("name", "")
+            units = child.attrib.get("units", "").strip()
+            orientation = child.attrib.get("orientation", "+ve").strip()
+            min_val = _parse_optional_float(child.attrib.get("min"))
+            max_val = _parse_optional_float(child.attrib.get("max"))
+            scale_to_pt: float | None = None
+
+            for prop in child:
+                if _local_tag(prop.tag) != "channelProperty":
+                    continue
+                pname = prop.attrib.get("name", "").strip().lower()
+                pval = prop.attrib.get("value", "").strip()
+                punits = prop.attrib.get("units", "").strip()
+                if pname == "units" and not units and pval:
+                    units = pval
+                elif pname == "resolution":
+                    vf = _parse_optional_float(pval)
+                    if vf is not None and vf > 0:
+                        res_pt = _parse_resolution_to_pt(vf, punits or units)
+                        if res_pt is not None:
+                            scale_to_pt = res_pt
+                        else:
+                            warnings.warn(
+                                f"unrecognized InkML channelProperty resolution units {punits!r}",
+                                UserWarning,
+                                stacklevel=2,
+                            )
+                elif pname in ("scale", "step", "quantization"):
+                    vf = _parse_optional_float(pval)
+                    pu_low = (punits or units).lower()
+                    if vf is not None and vf > 0 and pu_low in _LENGTH_TO_PT:
+                        scale_to_pt = vf * _LENGTH_TO_PT[pu_low]
+
+            if scale_to_pt is None and units.lower() in _LENGTH_TO_PT:
+                scale_to_pt = _LENGTH_TO_PT[units.lower()]
+
             channels.append(
                 _ChannelSpec(
                     name=name,
                     kind=_canonical_channel_kind(name),
-                    units=child.attrib.get("units", "").strip(),
-                    orientation=child.attrib.get("orientation", "+ve").strip(),
-                    min_val=_parse_optional_float(child.attrib.get("min")),
-                    max_val=_parse_optional_float(child.attrib.get("max")),
+                    units=units,
+                    orientation=orientation,
+                    min_val=min_val,
+                    max_val=max_val,
+                    scale_to_pt=scale_to_pt,
                 )
             )
     return channels
+
+
+def _parse_affine_matrix_text(text: str) -> np.ndarray | None:
+    """Parse an InkML ``<matrix>`` / ``<affine>`` string into a ``(2, 3)`` affine array."""
+    s = text.strip()
+    if not s:
+        return None
+    sep = "," if "," in s else (";" if ";" in s else None)
+    if sep is not None:
+        rows: list[list[float]] = []
+        for raw_row in s.split(sep):
+            toks = raw_row.strip().split()
+            if not toks:
+                continue
+            try:
+                rows.append([float(v) for v in toks])
+            except ValueError:
+                return None
+        if len(rows) < 2 or any(len(r) < 2 for r in rows[:2]):
+            return None
+        if len(rows) == 3 and all(len(r) == 3 for r in rows):
+            # Support both standard column-vector [a b tx; c d ty; 0 0 1]
+            # and transposed row-vector [a c 0; b d 0; tx ty 1].
+            if np.allclose(rows[2], [0.0, 0.0, 1.0]) or not np.allclose([rows[0][2], rows[1][2], rows[2][2]], [0.0, 0.0, 1.0]):
+                return np.array(
+                    [
+                        [rows[0][0], rows[0][1], rows[0][2]],
+                        [rows[1][0], rows[1][1], rows[1][2]],
+                    ],
+                    dtype=np.float64,
+                )
+            return np.array(
+                [
+                    [rows[0][0], rows[1][0], rows[2][0]],
+                    [rows[0][1], rows[1][1], rows[2][1]],
+                ],
+                dtype=np.float64,
+            )
+        tx = rows[0][-1] if len(rows[0]) >= 3 else 0.0
+        ty = rows[1][-1] if len(rows[1]) >= 3 else 0.0
+        return np.array(
+            [
+                [rows[0][0], rows[0][1], tx],
+                [rows[1][0], rows[1][1], ty],
+            ],
+            dtype=np.float64,
+        )
+
+    try:
+        vals = [float(v) for v in s.split()]
+    except ValueError:
+        return None
+    if len(vals) == 4:
+        return np.array([[vals[0], vals[1], 0.0], [vals[2], vals[3], 0.0]], dtype=np.float64)
+    if len(vals) == 6:
+        return np.array([[vals[0], vals[1], vals[2]], [vals[3], vals[4], vals[5]]], dtype=np.float64)
+    if len(vals) == 9:
+        return _parse_affine_matrix_text(
+            f"{vals[0]} {vals[1]} {vals[2]}, {vals[3]} {vals[4]} {vals[5]}, {vals[6]} {vals[7]} {vals[8]}"
+        )
+    return None
+
+
+def _parse_canvas_transform(el: ET.Element) -> np.ndarray:
+    """Parse a W3C InkML ``<canvasTransform>`` element into a ``(2, 3)`` affine matrix."""
+    if el.attrib.get("matrix"):
+        mat = _parse_affine_matrix_text(el.attrib["matrix"])
+        if mat is not None:
+            return mat
+
+    # W3C InkML <canvasTransform> has 1 or 2 <mapping> children; the first is forward.
+    mappings = [c for c in el if _local_tag(c.tag) == "mapping"]
+    target_els = [mappings[0]] if mappings else [el]
+
+    for m_el in target_els:
+        mtype = m_el.attrib.get("type", "").strip().lower()
+        if mtype == "identity":
+            return np.array([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], dtype=np.float64)
+        for sub in m_el.iter():
+            if _local_tag(sub.tag) in ("matrix", "affine") and (sub.text or "").strip():
+                mat = _parse_affine_matrix_text(sub.text or "")
+                if mat is not None:
+                    return mat
+        if (m_el.text or "").strip():
+            mat = _parse_affine_matrix_text(m_el.text or "")
+            if mat is not None:
+                return mat
+
+    warnings.warn("unsupported or empty InkML <canvasTransform>; using identity transform", UserWarning, stacklevel=2)
+    return np.array([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], dtype=np.float64)
 
 
 def _parse_brush(el: ET.Element, base: _BrushSpec | None = None) -> _BrushSpec:
@@ -744,6 +1110,12 @@ def _parse_brush(el: ET.Element, base: _BrushSpec | None = None) -> _BrushSpec:
         elif pname == "width":
             w = _parse_optional_float(pval)
             if w is not None and w > 0:
+                if punits and punits not in _LENGTH_TO_PT:
+                    warnings.warn(
+                        f"unknown InkML brushProperty width unit {punits!r}; keeping raw width",
+                        UserWarning,
+                        stacklevel=2,
+                    )
                 width = w * _LENGTH_TO_PT.get(punits, 1.0)
         elif pname == "transparency":
             t = _parse_optional_float(pval)
@@ -796,6 +1168,7 @@ def _decode_inkml_trace(text: str, channels: Sequence[_ChannelSpec]) -> list[lis
     modes: list[str] = ["!"] * n_ch
     prev_val: list[float | None] = [None] * n_ch
     prev_vel: list[float] = [0.0] * n_ch
+    prev_acc: list[float] = [0.0] * n_ch
 
     for raw_pt in text.split(","):
         raw_pt = raw_pt.strip()
@@ -812,6 +1185,7 @@ def _decode_inkml_trace(text: str, channels: Sequence[_ChannelSpec]) -> list[lis
             modes.extend(["!"] * extra)
             prev_val.extend([None] * extra)
             prev_vel.extend([0.0] * extra)
+            prev_acc.extend([0.0] * extra)
             n_ch = len(modes)
 
         row: list[float | None] = [None] * n_ch
@@ -831,6 +1205,8 @@ def _decode_inkml_trace(text: str, channels: Sequence[_ChannelSpec]) -> list[lis
                         row[ci] = val
                         prev_val[ci] = val
                     elif modes[ci] == '"':
+                        # Repeat the previous acceleration (second difference), not the velocity.
+                        prev_vel[ci] = prev_vel[ci] + prev_acc[ci]
                         val = prev_val[ci] + prev_vel[ci]
                         row[ci] = val
                         prev_val[ci] = val
@@ -859,6 +1235,7 @@ def _decode_inkml_trace(text: str, channels: Sequence[_ChannelSpec]) -> list[lis
                 prev_val[ci] = val
                 row[ci] = val
             else:  # '"' second difference (acceleration)
+                prev_acc[ci] = raw_v
                 vel = prev_vel[ci] + raw_v
                 val = prev_val[ci] + vel
                 prev_vel[ci] = vel
@@ -886,6 +1263,7 @@ def read_inkml_ink(data: bytes, *, source: str = "", only_ink: bool = True) -> D
     trace_formats: dict[str, list[_ChannelSpec]] = {}
     brushes: dict[str, _BrushSpec] = {}
     contexts: dict[str, _InkmlContext] = {}
+    transforms: dict[str, np.ndarray] = {}
     doc_annotations: dict[str, str] = {}
 
     default_channels = [_ChannelSpec("X", "X"), _ChannelSpec("Y", "Y")]
@@ -908,9 +1286,20 @@ def read_inkml_ink(data: bytes, *, source: str = "", only_ink: bool = True) -> D
         b_ref = resolve_ref(el.attrib.get("brushRef"))
         if b_ref and b_ref in brushes:
             br = brushes[b_ref]
+        tf = parent.transform
+        if cref and cref in contexts:
+            tf = contexts[cref].transform
+        ct_ref = resolve_ref(el.attrib.get("canvasTransformRef"))
+        if ct_ref and ct_ref in transforms:
+            tf = transforms[ct_ref]
         for child in el:
             t = _local_tag(child.tag)
-            if t == "traceFormat":
+            if t == "canvasTransform":
+                tf = _parse_canvas_transform(child)
+                ctid = _elem_id(child)
+                if ctid:
+                    transforms[ctid] = tf
+            elif t == "traceFormat":
                 parsed = _parse_trace_format(child)
                 if parsed:
                     ch = parsed
@@ -922,7 +1311,7 @@ def read_inkml_ink(data: bytes, *, source: str = "", only_ink: bool = True) -> D
                 bid = _elem_id(child)
                 if bid:
                     brushes[bid] = br
-        ctx = _InkmlContext(channels=ch, brush=br)
+        ctx = _InkmlContext(channels=ch, brush=br, transform=tf)
         cid = _elem_id(el)
         if cid:
             contexts[cid] = ctx
@@ -936,6 +1325,11 @@ def read_inkml_ink(data: bytes, *, source: str = "", only_ink: bool = True) -> D
                 parsed = _parse_trace_format(child)
                 if parsed and tid:
                     trace_formats[tid] = parsed
+            elif t == "canvasTransform":
+                ctid = _elem_id(child)
+                parsed_tf = _parse_canvas_transform(child)
+                if ctid:
+                    transforms[ctid] = parsed_tf
             elif t == "brush":
                 bid = _elem_id(child)
                 base = brushes.get(resolve_ref(child.attrib.get("brushRef")))
@@ -959,6 +1353,12 @@ def read_inkml_ink(data: bytes, *, source: str = "", only_ink: bool = True) -> D
                     trace_formats[tid] = parsed
                 if not current_ctx.channels:
                     current_ctx = _InkmlContext(channels=parsed, brush=current_ctx.brush)
+        elif t == "canvasTransform":
+            tf_root = _parse_canvas_transform(child)
+            ctid = _elem_id(child)
+            if ctid:
+                transforms[ctid] = tf_root
+            current_ctx = _InkmlContext(channels=current_ctx.channels, brush=current_ctx.brush, transform=tf_root)
         elif t == "brush":
             parsed_b = _parse_brush(child, current_ctx.brush)
             bid = _elem_id(child)
@@ -974,6 +1374,7 @@ def read_inkml_ink(data: bytes, *, source: str = "", only_ink: bool = True) -> D
     strokes: list[InkStroke] = []
     strokes_by_id: dict[str, InkStroke] = {}
     resolved_unit = "unknown"
+    warned_units: set[tuple[str, str]] = set()
 
     def parse_trace_element(
         el: ET.Element,
@@ -984,10 +1385,12 @@ def read_inkml_ink(data: bytes, *, source: str = "", only_ink: bool = True) -> D
         nonlocal resolved_unit
         ch = ctx.channels
         br = ctx.brush
+        tf = ctx.transform
         cref = resolve_ref(el.attrib.get("contextRef"))
         if cref and cref in contexts:
             ch = contexts[cref].channels
             br = contexts[cref].brush
+            tf = contexts[cref].transform
         bref = resolve_ref(el.attrib.get("brushRef"))
         if bref and bref in brushes:
             br = brushes[bref]
@@ -1000,8 +1403,15 @@ def read_inkml_ink(data: bytes, *, source: str = "", only_ink: bool = True) -> D
             return
 
         effective_ch = ch if ch else default_channels
-        idx_x = next((i for i, c in enumerate(effective_ch) if c.kind == "X"), 0)
-        idx_y = next((i for i, c in enumerate(effective_ch) if c.kind == "Y"), 1)
+        idx_x_opt = next((i for i, c in enumerate(effective_ch) if c.kind == "X"), None)
+        idx_y_opt = next((i for i, c in enumerate(effective_ch) if c.kind == "Y"), None)
+        if idx_x_opt is None or idx_y_opt is None:
+            have = ", ".join(c.name for c in effective_ch) or "none"
+            raise InkFormatError(
+                f"InkML traceFormat must declare both X and Y channels (found: {have}); "
+                "refusing to guess which columns are the coordinates"
+            )
+        idx_x, idx_y = idx_x_opt, idx_y_opt
         idx_t = next((i for i, c in enumerate(effective_ch) if c.kind == "T"), None)
         idx_f = next((i for i, c in enumerate(effective_ch) if c.kind == "F"), None)
 
@@ -1013,12 +1423,45 @@ def read_inkml_ink(data: bytes, *, source: str = "", only_ink: bool = True) -> D
 
         ux = effective_ch[idx_x].units.lower() if idx_x < len(effective_ch) else ""
         uy = effective_ch[idx_y].units.lower() if idx_y < len(effective_ch) else ""
-        sx = _LENGTH_TO_PT.get(ux, 1.0)
-        sy = _LENGTH_TO_PT.get(uy, 1.0)
-        if ux in _LENGTH_TO_PT and uy in _LENGTH_TO_PT:
-            resolved_unit = "pt"
-        elif ux and ux == uy and resolved_unit == "unknown":
-            resolved_unit = ux
+        cx, cy = effective_ch[idx_x], effective_ch[idx_y]
+        sx_opt, sy_opt = cx.scale_to_pt, cy.scale_to_pt
+        if sx_opt is not None and sy_opt is not None:
+            sx, sy = sx_opt, sy_opt
+            trace_unit = "pt"
+        else:
+            # No physical scale known: keep raw coordinates but never claim "pt".
+            sx = sy = 1.0
+            if tf is not None:
+                trace_unit = "pt"  # canvasTransform maps device units to the canvas (points)
+            elif ux and ux == uy:
+                trace_unit = ux
+            else:
+                trace_unit = "unknown"
+            if tf is None and trace_unit not in ("dev", "unknown", "", "pt"):
+                key = (ux, uy)
+                if key not in warned_units:
+                    warned_units.add(key)
+                    warnings.warn(
+                        f"unknown InkML channel units {ux!r}/{uy!r}; keeping raw coordinates and "
+                        f"marking page unit as {trace_unit!r}",
+                        UserWarning,
+                        stacklevel=2,
+                    )
+            if ux != uy and tf is None and (sx_opt is None) != (sy_opt is None):
+                warnings.warn(
+                    f"InkML X and Y channels use different units ({ux!r} vs {uy!r}); "
+                    "page coordinates are not isotropic",
+                    UserWarning,
+                    stacklevel=2,
+                )
+        if resolved_unit in ("unknown", trace_unit):
+            resolved_unit = trace_unit
+        elif resolved_unit != trace_unit:
+            warnings.warn(
+                f"InkML traces use mixed coordinate units ({resolved_unit!r} and {trace_unit!r})",
+                UserWarning,
+                stacklevel=2,
+            )
 
         flip_x = -1.0 if (idx_x < len(effective_ch) and effective_ch[idx_x].orientation == "-ve") else 1.0
         flip_y = -1.0 if (idx_y < len(effective_ch) and effective_ch[idx_y].orientation == "-ve") else 1.0
@@ -1037,7 +1480,10 @@ def read_inkml_ink(data: bytes, *, source: str = "", only_ink: bool = True) -> D
         for r in rows:
             if idx_x >= len(r) or idx_y >= len(r) or r[idx_x] is None or r[idx_y] is None:
                 continue
-            pts_list.append((r[idx_x] * sx * flip_x, r[idx_y] * sy * flip_y))
+            rx, ry = r[idx_x], r[idx_y]
+            if tf is not None:
+                rx, ry = tf[0, 0] * rx + tf[0, 1] * ry + tf[0, 2], tf[1, 0] * rx + tf[1, 1] * ry + tf[1, 2]
+            pts_list.append((rx * sx * flip_x, ry * sy * flip_y))
             if has_t:
                 tv = r[idx_t] if (idx_t < len(r) and r[idx_t] is not None) else math.nan
                 ts_list.append(tv * st_scale if not math.isnan(tv) else math.nan)
@@ -1096,7 +1542,7 @@ def read_inkml_ink(data: bytes, *, source: str = "", only_ink: bool = True) -> D
             bref = resolve_ref(el.attrib.get("brushRef"))
             if bref and bref in brushes:
                 g_br = brushes[bref]
-            local_ctx = _InkmlContext(channels=g_ch, brush=g_br)
+            local_ctx = _InkmlContext(channels=g_ch, brush=g_br, transform=local_ctx.transform)
             gid = _elem_id(el)
             for c in el:
                 if _local_tag(c.tag) == "annotation":
@@ -1124,9 +1570,19 @@ def read_inkml_ink(data: bytes, *, source: str = "", only_ink: bool = True) -> D
             elif t == "traceFormat":
                 parsed = _parse_trace_format(child)
                 if parsed:
-                    local_ctx = _InkmlContext(channels=parsed, brush=local_ctx.brush)
+                    local_ctx = _InkmlContext(channels=parsed, brush=local_ctx.brush, transform=local_ctx.transform)
+            elif t == "canvasTransform":
+                tf_local = _parse_canvas_transform(child)
+                ctid = _elem_id(child)
+                if ctid:
+                    transforms[ctid] = tf_local
+                local_ctx = _InkmlContext(channels=local_ctx.channels, brush=local_ctx.brush, transform=tf_local)
             elif t == "brush":
-                local_ctx = _InkmlContext(channels=local_ctx.channels, brush=_parse_brush(child, local_ctx.brush))
+                local_ctx = _InkmlContext(
+                    channels=local_ctx.channels,
+                    brush=_parse_brush(child, local_ctx.brush),
+                    transform=local_ctx.transform,
+                )
             elif t == "trace":
                 parse_trace_element(child, local_ctx, local_group, local_ann)
             elif t == "traceGroup":
@@ -1146,8 +1602,9 @@ def read_inkml_ink(data: bytes, *, source: str = "", only_ink: bool = True) -> D
     if strokes:
         all_pts = np.concatenate([s.points for s in strokes], axis=0)
         (xmin, ymin), (xmax, ymax) = all_pts.min(axis=0), all_pts.max(axis=0)
-        width = float(max(xmax, xmax - xmin, 0.0))
-        height = float(max(ymax, ymax - ymin, 0.0))
+        # InkML has no page size: report the extent of the ink (not the offset of its far edge).
+        width = float(xmax - xmin)
+        height = float(ymax - ymin)
     else:
         width, height = 0.0, 0.0
 
@@ -1194,6 +1651,8 @@ def read_xopp_ink(data: bytes, *, source: str = "", only_ink: bool = True) -> Do
             page_strokes: list[InkStroke] = []
             for layer in child:
                 if _local_tag(layer.tag).lower() != "layer":
+                    continue
+                if layer.attrib.get("visible", "true").strip().lower() in ("false", "0", "no"):
                     continue
                 layer_name = layer.attrib.get("name", "")
                 for item in layer:

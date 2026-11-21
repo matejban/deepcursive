@@ -29,6 +29,10 @@ from .pdf import PAGE_HEIGHT, PAGE_WIDTH, STROKE_WIDTH, Page
 RM_WIDTH = 1404
 RM_HEIGHT = 1872
 
+#: reMarkable Paper Pro screen dimensions in pixels (v6 canvas: x in [-810, +810], y in [0, 2160]).
+RMPP_WIDTH = 1620
+RMPP_HEIGHT = 2160
+
 #: Default single layer name written into every exported page.
 DEFAULT_LAYER_NAME = "DeepCursive"
 
@@ -78,18 +82,20 @@ def pt_to_rm(
     *,
     page_width: float = PAGE_WIDTH,
     page_height: float = PAGE_HEIGHT,
+    rm_width: float = RM_WIDTH,
+    rm_height: float = RM_HEIGHT,
 ) -> np.ndarray:
     """Convert ``(N, 2)`` page points (origin top-left, ``y`` down) to v6 screen pixels.
 
     In v6 ``.rm`` files the origin is at the **top-center** of the page:
-    ``x in [-RM_WIDTH / 2, +RM_WIDTH / 2]`` and ``y in [0, RM_HEIGHT]``.
+    ``x in [-rm_width / 2, +rm_width / 2]`` and ``y in [0, rm_height]``.
     """
     arr = np.asarray(pts, dtype=np.float64)
     if arr.ndim != 2 or arr.shape[1] != 2:
         raise ValueError(f"expected (N, 2) coordinates, got shape {arr.shape}")
     out = np.empty_like(arr, dtype=np.float32)
-    out[:, 0] = arr[:, 0] * (RM_WIDTH / float(page_width)) - (RM_WIDTH / 2.0)
-    out[:, 1] = arr[:, 1] * (RM_HEIGHT / float(page_height))
+    out[:, 0] = arr[:, 0] * (float(rm_width) / float(page_width)) - (float(rm_width) / 2.0)
+    out[:, 1] = arr[:, 1] * (float(rm_height) / float(page_height))
     return out
 
 
@@ -98,14 +104,16 @@ def rm_to_pt(
     *,
     page_width: float = PAGE_WIDTH,
     page_height: float = PAGE_HEIGHT,
+    rm_width: float = RM_WIDTH,
+    rm_height: float = RM_HEIGHT,
 ) -> np.ndarray:
     """Inverse of :func:`pt_to_rm`: v6 screen pixels -> ``(N, 2)`` page points."""
     arr = np.asarray(pts, dtype=np.float64)
     if arr.ndim != 2 or arr.shape[1] != 2:
         raise ValueError(f"expected (N, 2) coordinates, got shape {arr.shape}")
     out = np.empty_like(arr, dtype=np.float32)
-    out[:, 0] = (arr[:, 0] + (RM_WIDTH / 2.0)) * (float(page_width) / RM_WIDTH)
-    out[:, 1] = arr[:, 1] * (float(page_height) / RM_HEIGHT)
+    out[:, 0] = (arr[:, 0] + (float(rm_width) / 2.0)) * (float(page_width) / float(rm_width))
+    out[:, 1] = arr[:, 1] * (float(page_height) / float(rm_height))
     return out
 
 

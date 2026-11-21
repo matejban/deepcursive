@@ -166,11 +166,96 @@ def test_inkml_second_difference_and_negative_y_orientation():
     </ink>"""
     doc = read_ink_bytes(xml)
     (s,) = doc.pages[0].strokes
-    # X: 1, 1.5 (v=0.5), 2.5 (v=1.0), 3.5 (repeat v=1.0)
-    # Y (raw): 2, 2.25 (v=0.25), 2.75 (v=0.5), 3.25 (v=0.5); negated by orientation="-ve"
-    expected_in = np.array([[1.0, -2.0], [1.5, -2.25], [2.5, -2.75], [3.5, -3.25]])
+    # X: 1, 1.5 (v=0.5), 2.5 (a=0.5 -> v=1.0), 4.0 (repeat a=0.5 -> v=1.5)
+    # Y (raw): 2, 2.25 (v=0.25), 2.75 (a=0.25 -> v=0.5), 3.5 (repeat a=0.25 -> v=0.75); negated by orientation="-ve"
+    expected_in = np.array([[1.0, -2.0], [1.5, -2.25], [2.5, -2.75], [4.0, -3.5]])
     np.testing.assert_allclose(s.points, expected_in * 72.0, atol=1e-6)
     assert doc.pages[0].unit == "pt"
+    assert doc.pages[0].width == pytest.approx(3.0 * 72.0)
+    assert doc.pages[0].height == pytest.approx(1.5 * 72.0)
+
+
+def test_inkml_missing_x_or_y_channel_raises():
+    # Finding 1: traceFormat without Y (e.g. X, T) or without X must raise InkFormatError,
+    # never silently alias T or F as X/Y.
+    xml_no_y = b"""<ink xmlns="http://www.w3.org/2003/InkML">
+      <traceFormat>
+        <channel name="X" type="decimal" units="pt"/>
+        <channel name="T" type="decimal" units="s"/>
+      </traceFormat>
+      <trace>1 5, 2 6</trace>
+    </ink>"""
+    with pytest.raises(InkFormatError, match="X and Y"):
+        read_ink_bytes(xml_no_y)
+
+    xml_no_x = b"""<ink xmlns="http://www.w3.org/2003/InkML">
+      <traceFormat>
+        <channel name="Y" type="decimal" units="pt"/>
+        <channel name="F" type="decimal"/>
+      </traceFormat>
+      <trace>1 5, 2 6</trace>
+    </ink>"""
+    with pytest.raises(InkFormatError, match="X and Y"):
+        read_ink_bytes(xml_no_x)
+
+
+def test_inkml_himetric_resolution_canvas_transform_and_unknown_unit_warning():
+    # Finding 2a: himetric (0.01 mm = 72/2540 pt -> 2540 himetric = 72 pt).
+    xml_himetric = b"""<ink xmlns="http://www.w3.org/2003/InkML">
+      <traceFormat>
+        <channel name="X" type="integer" units="himetric"/>
+        <channel name="Y" type="integer" units="himetric"/>
+      </traceFormat>
+      <trace>2540 5080, 1270 2540</trace>
+    </ink>"""
+    doc_hi = read_ink_bytes(xml_himetric)
+    assert doc_hi.pages[0].unit == "pt"
+    np.testing.assert_allclose(doc_hi.pages[0].strokes[0].points, [[72.0, 144.0], [36.0, 72.0]], atol=1e-5)
+
+    # Finding 2b: dev units with <channelProperty name="resolution" .../>.
+    xml_res = b"""<ink xmlns="http://www.w3.org/2003/InkML">
+      <traceFormat>
+        <channel name="X" type="integer" units="dev">
+          <channelProperty name="resolution" value="100" units="1/mm"/>
+        </channel>
+        <channel name="Y" type="integer" units="dev">
+          <channelProperty name="resolution" value="1000" units="1/in"/>
+        </channel>
+      </traceFormat>
+      <trace>2540 1000, 5080 2000</trace>
+    </ink>"""
+    doc_res = read_ink_bytes(xml_res)
+    assert doc_res.pages[0].unit == "pt"
+    np.testing.assert_allclose(doc_res.pages[0].strokes[0].points, [[72.0, 72.0], [144.0, 144.0]], atol=1e-5)
+
+    # Finding 2c: <canvasTransform> with affine <matrix>.
+    xml_ct = b"""<ink xmlns="http://www.w3.org/2003/InkML">
+      <traceFormat>
+        <channel name="X" type="decimal" units="dev"/>
+        <channel name="Y" type="decimal" units="dev"/>
+      </traceFormat>
+      <canvasTransform xml:id="ct1">
+        <mapping type="affine">
+          <matrix>0.5 0 10, 0 0.25 20</matrix>
+        </mapping>
+      </canvasTransform>
+      <trace>100 200, 200 400</trace>
+    </ink>"""
+    doc_ct = read_ink_bytes(xml_ct)
+    assert doc_ct.pages[0].unit == "pt"
+    np.testing.assert_allclose(doc_ct.pages[0].strokes[0].points, [[60.0, 70.0], [110.0, 120.0]], atol=1e-5)
+
+    # Finding 2d: unknown units must warn and not silently claim unit="pt".
+    xml_unk = b"""<ink xmlns="http://www.w3.org/2003/InkML">
+      <traceFormat>
+        <channel name="X" type="decimal" units="furlongs"/>
+        <channel name="Y" type="decimal" units="furlongs"/>
+      </traceFormat>
+      <trace>1 2, 3 4</trace>
+    </ink>"""
+    with pytest.warns(UserWarning, match="furlongs"):
+        doc_unk = read_ink_bytes(xml_unk)
+    assert doc_unk.pages[0].unit == "furlongs"
 
 
 # --------------------------------------------------------------------------
@@ -212,6 +297,25 @@ def test_read_xopp_fixture():
     assert tools == ["pen", "pen", "highlighter", "eraser", "pen"]
     assert not doc_all.pages[0].strokes[2].is_ink()
     assert not doc_all.pages[0].strokes[3].is_ink()
+
+
+def test_xopp_skips_hidden_layer():
+    # Finding 6: layer with visible="false" must be ignored.
+    xml = b"""<?xml version="1.0" standalone="no"?>
+    <xournal creator="test" fileversion="4">
+      <page width="445" height="594">
+        <layer name="Hidden" visible="false">
+          <stroke tool="pen" color="black" width="1.5">10 10 20 20</stroke>
+        </layer>
+        <layer name="Shown" visible="true">
+          <stroke tool="pen" color="black" width="1.5">30 40 50 60</stroke>
+        </layer>
+      </page>
+    </xournal>"""
+    doc = read_ink_bytes(xml)
+    assert len(doc.pages) == 1
+    assert len(doc.pages[0].strokes) == 1
+    np.testing.assert_allclose(doc.pages[0].strokes[0].points, [[30.0, 40.0], [50.0, 60.0]])
 
 
 # --------------------------------------------------------------------------
@@ -296,6 +400,75 @@ def test_rmdoc_respects_page_order_and_skips_deleted_pages():
     assert len(doc.pages) == 2
     assert len(doc.pages[0].strokes) == 0  # p_first ("ba")
     assert len(doc.pages[1].strokes) == 3  # p_second ("bb")
+
+
+def test_rmdoc_landscape_rotates_points_and_paper_pro_dimensions():
+    pytest.importorskip("rmscene")
+    from deepcursive import rm
+    from deepcursive.pdf import Page
+
+    # 1. Landscape rotation: draw a 40x40 pt square in portrait coordinates [100..140, 200..240].
+    square_pt = np.array([[100.0, 200.0], [140.0, 200.0], [140.0, 240.0], [100.0, 240.0]], dtype=np.float32)
+    rm_bytes = rm.render_rm_page(Page([square_pt]))
+
+    doc_id = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"
+    content_landscape = {
+        "cPages": {"pages": [{"id": "p1", "idx": {"value": "ba"}}]},
+        "orientation": "landscape",
+        "customZoomPageWidth": 1404,
+        "customZoomPageHeight": 1872,
+    }
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr(f"{doc_id}.content", json.dumps(content_landscape))
+        zf.writestr(f"{doc_id}/p1.rm", rm_bytes)
+
+    doc_land = read_ink_bytes(buf.getvalue())
+    pg = doc_land.pages[0]
+    assert (pg.width, pg.height) == (594.0, 445.0)
+    pts_land = pg.strokes[0].points
+    # Must remain a 40x40 square (isotropic rotation, no 4:3 / 3:4 anisotropic stretch).
+    assert np.ptp(pts_land[:, 0]) == pytest.approx(40.0, abs=0.05)
+    assert np.ptp(pts_land[:, 1]) == pytest.approx(40.0, abs=0.05)
+    # 90-degree rotation: x_land = y_port, y_land = W_port - x_port.
+    expected_land = np.column_stack([square_pt[:, 1], 445.0 - square_pt[:, 0]])
+    np.testing.assert_allclose(pts_land, expected_land, atol=0.05)
+
+    # 2. Paper Pro (1620 x 2160) dimensions in .content:
+    # Build a legacy v5 .rm with points at Paper Pro corners (0, 0) and (1620, 2160).
+    header = b"reMarkable .lines file, version=5          "
+    rm_pp = bytearray(header)
+    rm_pp += struct.pack("<i", 1)
+    rm_pp += struct.pack("<i", 1)
+    rm_pp += struct.pack("<iiifii", 4, 0, 0, 2.0, 0, 2)
+    rm_pp += struct.pack("<ffffff", 0.0, 0.0, 1.0, 0.0, 4.0, 0.5)
+    rm_pp += struct.pack("<ffffff", 1620.0, 2160.0, 1.0, 0.0, 4.0, 0.5)
+
+    content_pp = {
+        "cPages": {"pages": [{"id": "p1", "idx": {"value": "ba"}}]},
+        "orientation": "portrait",
+        "customZoomPageWidth": 1620,
+        "customZoomPageHeight": 2160,
+    }
+    buf_pp = io.BytesIO()
+    with zipfile.ZipFile(buf_pp, "w") as zf:
+        zf.writestr(f"{doc_id}.content", json.dumps(content_pp))
+        zf.writestr(f"{doc_id}/p1.rm", bytes(rm_pp))
+
+    doc_pp = read_ink_bytes(buf_pp.getvalue())
+    np.testing.assert_allclose(doc_pp.pages[0].strokes[0].points, [[0.0, 0.0], [445.0, 594.0]], atol=1e-3)
+
+    # 3. Missing device dimensions in both .content and .rm emits a clear warning.
+    content_no_dims = {
+        "cPages": {"pages": [{"id": "p1", "idx": {"value": "ba"}}]},
+        "orientation": "portrait",
+    }
+    buf_warn = io.BytesIO()
+    with zipfile.ZipFile(buf_warn, "w") as zf:
+        zf.writestr(f"{doc_id}.content", json.dumps(content_no_dims))
+        zf.writestr(f"{doc_id}/p1.rm", rm_bytes)
+    with pytest.warns(UserWarning, match="1404"):
+        read_ink_bytes(buf_warn.getvalue())
 
 
 # --------------------------------------------------------------------------
