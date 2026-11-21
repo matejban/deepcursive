@@ -12,6 +12,12 @@ def add_commands(sub) -> None:
     p = sub.add_parser("template", help="write the symbol template to fill in on a reMarkable")
     p.add_argument("-o", "--output", type=Path, default=Path("template.pdf"), help="template PDF")
     p.add_argument("--json", type=Path, help="cell description (default: OUTPUT with .json)")
+    p.add_argument("--missing-from", metavar="STYLE", default=None,
+                   help="only include symbols absent or rare in an existing style pack")
+    p.add_argument("--min-variants", type=int, default=4,
+                   help="with --missing-from: include symbols with fewer than this many variants (default 4)")
+    p.add_argument("--pages", type=int, default=1,
+                   help="with --missing-from: maximum pages to generate (default 1; 0 for all missing)")
 
     p = sub.add_parser("extract", help="pen strokes of a reMarkable PDF export as JSON")
     p.add_argument("input", type=Path, help="reMarkable PDF export")
@@ -25,6 +31,8 @@ def add_commands(sub) -> None:
     p.add_argument("--template", type=Path, required=True, help="template.json written with the template")
     p.add_argument("--name", required=True, help="name of the style (used as render --style NAME)")
     p.add_argument("--force", action="store_true", help="replace an existing style of that name")
+    p.add_argument("--merge", action="store_true",
+                   help="merge newly extracted variants into an existing style pack")
     p.add_argument("--min-width", type=float, default=None,
                    help="thinnest stroke that counts as ink (default 0.8 pt; lower it for a thin pen)")
     p.add_argument("--keep-suspicious", action="store_true",
@@ -38,9 +46,29 @@ def add_commands(sub) -> None:
 
 
 def _run_template(args: argparse.Namespace) -> int:
-    from .template import stats, write_template
+    from .styles import StyleError, load_pack
+    from .template import Geometry, TemplateError, build_template, missing_symbols, stats, write_template
 
-    tpl = write_template(args.output, args.json)
+    tpl = None
+    if args.missing_from:
+        try:
+            bank = load_pack(args.missing_from)
+        except StyleError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        g = Geometry()
+        max_rows = args.pages * g.rows_per_page if args.pages and args.pages > 0 else None
+        syms = missing_symbols(bank, min_variants=args.min_variants, max_rows=max_rows)
+        if not syms:
+            print(f"style '{args.missing_from}' already has at least {args.min_variants} variants of every symbol",
+                  file=sys.stderr)
+            return 1
+        try:
+            tpl = build_template(syms, g)
+        except TemplateError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
+    tpl = write_template(args.output, args.json, tpl=tpl)
     st = stats(tpl)
     json_path = args.json or args.output.with_suffix(".json")
     print(f"wrote {args.output} ({st.pages} pages, {st.symbols} symbols + {st.optional_rows} optional rows, "
@@ -79,7 +107,7 @@ def _run_build_style(args: argparse.Namespace) -> int:
     try:
         kwargs = {} if args.min_width is None else {"min_width": args.min_width}
         _, rep = build_style(args.input, args.template, args.name, overwrite=args.force,
-                             keep_suspicious=args.keep_suspicious, **kwargs)
+                             merge=args.merge, keep_suspicious=args.keep_suspicious, **kwargs)
     except (StyleError, TemplateError, PdfError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1

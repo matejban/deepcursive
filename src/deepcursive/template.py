@@ -249,6 +249,48 @@ def template_symbols(*, habits: bool = True) -> list[TemplateSymbol]:
     return ordered
 
 
+_MISSING_PRIORITY: dict[str, int] = {
+    lab: idx for idx, lab in enumerate((
+        "=", "+", "-", "(", ")", ",", ".", "[", "]", "|", "/", r"\cdot", r"\le", r"\ge", r"\ne",
+        r"\rightarrow", r"\Rightarrow", r"\in", r"\sum", r"\int", r"\infty", r"\times", r"\pm",
+        r"\approx", r"\sim", r"\partial", r"\emptyset", r"\{", r"\}", "<", ">", ":", r"\prime",
+        "x", "y", "n", "t", "i", "k", "a", "b", "c", "d", "f", "g", "p", "q", "r", "s", "u", "v", "z", "m",
+        "0", "1", "2", "3", "4", "5", "6", "7", "8", "9",
+        r"\alpha", r"\beta", r"\gamma", r"\delta", r"\epsilon", r"\theta", r"\lambda", r"\mu",
+        r"\pi", r"\rho", r"\sigma", r"\tau", r"\phi", r"\varphi", r"\omega", r"\Delta", r"\Sigma", r"\Omega",
+        "A", "B", "C", "D", "E", "F", "G", "H", "I", "K", "L", "M", "N", "P", "R", "S", "T", "U", "V", "W", "X", "Y", "Z",
+    ))
+}
+
+
+def missing_symbols(
+    bank,
+    *,
+    min_variants: int = 4,
+    max_rows: int | None = None,
+    symbols: Sequence[TemplateSymbol] | None = None,
+) -> list[TemplateSymbol]:
+    """Template rows whose label has fewer than ``min_variants`` variants in ``bank``.
+
+    Absent (0-variant) symbols come first, ordered by general math/text priority,
+    followed by rare (1..``min_variants``-1) symbols.
+    """
+    base = list(symbols) if symbols is not None else template_symbols(habits=False)
+    fallback = len(_MISSING_PRIORITY)
+    picked = []
+    for idx, sym in enumerate(base):
+        if sym.optional:
+            continue
+        count = len(bank.variants(sym.label))
+        if count < min_variants:
+            picked.append((count > 0, _MISSING_PRIORITY.get(sym.label, fallback), idx, sym))
+    picked.sort(key=lambda t: (t[0], t[1], t[2]))
+    out = [t[3] for t in picked]
+    if max_rows is not None and max_rows > 0:
+        out = out[:max_rows]
+    return out
+
+
 # ==========================================================================
 # Layout
 # ==========================================================================
@@ -693,5 +735,5 @@ def stats(tpl: Template) -> TemplateStats:
 
 __all__ = [
     "Cell", "Geometry", "Mark", "Template", "TemplateError", "TemplateSymbol",
-    "build_template", "load_template", "template_pdf", "template_symbols", "write_template",
+    "build_template", "load_template", "missing_symbols", "template_pdf", "template_symbols", "write_template",
 ]

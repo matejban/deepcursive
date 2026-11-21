@@ -458,6 +458,8 @@ class BuildReport:
     cells_total: int
     cells_filled: int
     warnings: list[str] = field(default_factory=list)
+    merged_symbols: int | None = None
+    merged_variants: int | None = None
 
     def to_json(self) -> dict:
         return asdict(self)
@@ -469,6 +471,8 @@ class BuildReport:
             f"{sum(self.variants.values())} variants "
             f"(cells: {self.cells_filled} filled of {self.cells_total})",
         ]
+        if self.merged_symbols is not None and self.merged_variants is not None:
+            lines.append(f"  merged total: {self.merged_symbols} symbols, {self.merged_variants} variants")
         if self.missing_pages:
             lines.append(f"  missing template pages: {', '.join(map(str, self.missing_pages))}")
         if self.unregistered_pages:
@@ -540,14 +544,20 @@ def build_style(
     out_dir: str | Path | None = None,
     min_width: float = DEFAULT_MIN_WIDTH,
     overwrite: bool = False,
+    merge: bool = False,
     keep_suspicious: bool = False,
 ) -> tuple[SymbolBank, BuildReport]:
-    """Build a personal style pack from a filled-in, exported template."""
+    """Build (or extend with ``merge=True``) a personal style pack from a filled-in template."""
     check_style_name(name)
+    if overwrite and merge:
+        raise StyleError("cannot use both --force and --merge")
     tpl = template if isinstance(template, Template) else load_template(template)
     out = Path(out_dir) if out_dir is not None else style_dir(name)
-    if (out / "bank.npz").exists() and not overwrite:
-        raise StyleError(f"style '{name}' already exists in {out}; use --force to replace it")
+    if merge:
+        if not (out / "bank.npz").is_file():
+            raise StyleError(f"style '{name}' does not exist in {out}; omit --merge to create it")
+    elif (out / "bank.npz").exists() and not overwrite:
+        raise StyleError(f"style '{name}' already exists in {out}; use --force to replace it or --merge to add to it")
     pages = read_pdf(filled_pdf)
     source_name = "<bytes>" if isinstance(filled_pdf, (bytes, bytearray)) else Path(filled_pdf).name
     warnings: list[str] = []
@@ -635,7 +645,8 @@ def build_style(
             suspicious.append({"cell": c.key, "label": c.label, "reasons": list(ci.flags), "excluded": exclude})
         if exclude:
             continue
-        source = f"{c.key}" + (f":{c.habit}" if c.habit else "")
+        key = f"{tpl.id}-{c.key}" if merge else c.key
+        source = f"{key}" + (f":{c.habit}" if c.habit else "")
         sym = normalize_ink(Ink([s.astype(np.float32) for s in ci.strokes]), c.label, source=source)
         if sym is None:
             continue
@@ -679,7 +690,85 @@ def build_style(
         raise StyleError("no handwriting found in any template cell; is this the filled-in export?\n"
                          + report.summary())
 
-    # 4. Write the pack.
+    # 4. Write (or merge into) the pack.
+    if merge:
+        old_bank = SymbolBank.load(out / "bank.npz", name=name)
+        old_variants = (
+            json.loads((out / "variants.json").read_text(encoding="utf-8"))
+            if (out / "variants.json").is_file()
+            else []
+        )
+        old_meta = (
+            json.loads((out / "meta.json").read_text(encoding="utf-8"))
+            if (out / "meta.json").is_file()
+            else {}
+        )
+        old_rep = (
+            json.loads((out / "report.json").read_text(encoding="utf-8"))
+            if (out / "report.json").is_file()
+            else {}
+        )
+        merged_symbols: dict[str, list[Symbol]] = {
+            lab: list(old_bank.variants(lab)) for lab in old_bank.labels()
+        }
+        existing_sources = {v.source for vs in merged_symbols.values() for v in vs}
+        max_num: dict[str, int] = {}
+        for v in old_variants:
+            lab = v.get("label", "")
+            max_num[lab] = max(max_num.get(lab, 0), int(v.get("number", 0)))
+        for lab, new_vs in symbols.items():
+            dst = merged_symbols.setdefault(lab, [])
+            for sym in new_vs:
+                if sym.source not in existing_sources:
+                    dst.append(sym)
+                    existing_sources.add(sym.source)
+        merged_variants = list(old_variants)
+        seen_vsrc = {v.get("source") for v in old_variants}
+        for v in variant_info:
+            if v["source"] in seen_vsrc:
+                continue
+            lab = v["label"]
+            max_num[lab] = max_num.get(lab, 0) + 1
+            merged_variants.append({
+                **v,
+                "number": max_num[lab],
+                "flags": [],
+                "reasons": [],
+            })
+            seen_vsrc.add(v["source"])
+        bank = SymbolBank(merged_symbols, name=name)
+        report.merged_symbols = len(bank.labels())
+        report.merged_variants = len(bank)
+        bank.save(out / "bank.npz")
+        meta = {
+            **old_meta,
+            "version": BANK_VERSION,
+            "kind": "personal",
+            "name": name,
+            "symbols": len(bank.labels()),
+            "variants": len(bank),
+            "source_size_unit": "pt",
+            "license": "personal handwriting of the pack's author; not derived from MathWriting",
+        }
+        merged_templates = list(old_meta.get("merged_templates", []))
+        if tpl.id not in merged_templates:
+            merged_templates.append(tpl.id)
+        meta["merged_templates"] = merged_templates
+        rep_out = {
+            **old_rep,
+            "name": name,
+            "symbols": len(bank.labels()),
+            "variants": len(bank),
+            "per_symbol": {lab: len(bank.variants(lab)) for lab in bank.labels()},
+            "pruned": old_rep.get("pruned", []),
+            "merged": list(old_rep.get("merged", [])) + [report.to_json()],
+        }
+        (out / "meta.json").write_text(json.dumps(meta, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        (out / "report.json").write_text(json.dumps(rep_out, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
+        (out / "variants.json").write_text(json.dumps(merged_variants, indent=1, ensure_ascii=False) + "\n",
+                                           encoding="utf-8")
+        return bank, report
+
     if out.exists() and overwrite:
         for fname in ("bank.npz", "meta.json", "report.json", "variants.json"):
             (out / fname).unlink(missing_ok=True)
