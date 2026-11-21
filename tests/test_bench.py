@@ -456,3 +456,153 @@ def test_weighted_coverage_includes_unknown_items_and_no_dataset_report(
     assert all(it["weight"] is None for it in rep_nd["parts"]["symbols"]["items"])
     md_nd = (out_nodata / "report.md").read_text(encoding="utf-8")
     assert "težine nisu dostupne" in md_nd
+
+
+def test_examples_and_help_use_style_ime_placeholder():
+    cli_src = (REPO_ROOT / "scripts" / "bench.py").read_text(encoding="utf-8")
+    bench_src = (REPO_ROOT / "src" / "deepcursive" / "bench.py").read_text(encoding="utf-8")
+    assert "style:IME" in cli_src
+    assert "style:tinf" not in cli_src
+    assert "outputs/bench/tinf" not in cli_src
+    assert "style:tinf" not in bench_src
+    assert "style:IME" in bench_src
+
+    with pytest.raises(ValueError, match="style:IME"):
+        parse_system_spec("style:")
+    with pytest.raises(ValueError, match="style:IME"):
+        parse_system_spec("bogus")
+
+
+def _assert_summary_partition(summary: dict) -> None:
+    parts_sum = (
+        summary["passed"]
+        + summary["unsupported"]
+        + summary["out_of_vocab"]
+        + summary["judge_blind"]
+        + summary["misread"]
+    )
+    assert parts_sum == summary["total"]
+    assert summary["supported"] + summary["unsupported"] + summary["out_of_vocab"] == summary["total"]
+
+
+def _assert_items_mutually_exclusive(items: list[dict], summary: dict) -> None:
+    expected_reason = {
+        "pass": None,
+        "unsupported": REASON_UNSUPPORTED,
+        "out_of_vocab": REASON_OUT_OF_VOCAB,
+        "judge_blind": REASON_JUDGE_BLIND,
+        "misread": REASON_MISREAD,
+    }
+    counts = {k: 0 for k in expected_reason}
+    for it in items:
+        st = it["status"]
+        assert st in expected_reason
+        counts[st] += 1
+        assert it["failure_reason"] == expected_reason[st]
+        if st == "pass":
+            assert it["passed"] is True
+            assert it["supported"] is True
+        elif st in ("unsupported", "out_of_vocab"):
+            assert it["passed"] is False
+            assert it["supported"] is False
+        else:
+            assert it["passed"] is False
+            assert it["supported"] is True
+    assert counts["pass"] == summary["passed"]
+    assert counts["unsupported"] == summary["unsupported"]
+    assert counts["out_of_vocab"] == summary["out_of_vocab"]
+    assert counts["judge_blind"] == summary["judge_blind"]
+    assert counts["misread"] == summary["misread"]
+    _assert_summary_partition(summary)
+
+
+def test_failure_reason_exclusivity_at_item_level(tmp_path: Path, synthetic_bank):
+    # Mini bench with symbols & formulas covering pass, unsupported, out_of_vocab, judge_blind, misread
+    bdir = tmp_path / "mini_bench"
+    bdir.mkdir()
+    (bdir / "symbols.tsv").write_text(
+        "id\tlatex\tcategory\tcarrier\tin_model_vocab\tin_model_vocab_after_rewrite\t"
+        "carrier_in_model_vocab\tin_renderer\trenderer_how\tcarrier_in_renderer\t"
+        "carrier_renderer_how\tin_tinf_bank\n"
+        "s1\t0\tdigit\tx = 0 + y\tyes\tyes\tyes\tyes\tbank\tyes\tbank\tno\n"
+        "s2\t1\tdigit\tx = 1 + y\tyes\tyes\tyes\tyes\tbank\tyes\tbank\tno\n"
+        "s3\t2\tdigit\tx = 2 + y\tyes\tyes\tyes\tyes\tbank\tyes\tbank\tno\n"
+        "s4\t\\oslash\toperator\ta \\oslash b\tno\tno\tno\tno\toutline\tno\tbank+outline\tno\n",
+        encoding="utf-8",
+    )
+    (bdir / "formulas.tsv").write_text(
+        "id\tlevel\tconstructs\tlatex\ttokens_in_model_vocab\tin_model_vocab_after_rewrite\t"
+        "in_renderer\trenderer_how\tn_tokens\toov_tokens\n"
+        "f1\t1\tadd\tx + 1\tyes\tyes\tyes\tbank\t3\t\n"
+        "f2\t1\tadd\tx + 2\tyes\tyes\tyes\tbank\t3\t\n"
+        "f3\t1\tbold\t\\mathbf{x}\tno\tno\tyes\tbank\t4\t\\mathbf\n"
+        "f4\t1\talign\t\\begin{aligned} a & = b \\end{aligned}\tno\tyes\tno\tunsupported\t7\t\n",
+        encoding="utf-8",
+    )
+
+    cache_dir = tmp_path / "cache"
+    # 1) Print system (2 seeds -> threshold 2/2):
+    #    s1: 2/2 pass, s2: 1/2 misread, s3: 0/2 judge_blind, s4: unsupported (outline -> 0 judge calls)
+    #    f1: 2/2 pass, f2: 0/2 judge_blind, f3: 1/2 misread, f4: unsupported (0 judge calls)
+    print_judge = FakeJudge(
+        [
+            "x = 0 + y", "x = 0 + y",
+            "x = 1 + y", "z = 9",
+            "z = 9", "z = 9",
+            "x + 1", "x + 1",
+            "z", "z",
+            "\\mathbf{x}", "z",
+        ],
+        name="fake",
+    )
+    rep_p = run_benchmark(
+        system="print",
+        parts="symbols,formulas",
+        out_dir=tmp_path / "out_print",
+        seeds=[0, 1],
+        judge=print_judge,
+        bench_dir=bdir,
+        bank=synthetic_bank,
+        cache_dir=cache_dir,
+    )
+    _assert_items_mutually_exclusive(
+        rep_p["parts"]["symbols"]["items"], rep_p["parts"]["symbols"]["summary"]
+    )
+    assert rep_p["parts"]["symbols"]["summary"]["passed"] == 1
+    assert rep_p["parts"]["symbols"]["summary"]["misread"] == 1
+    assert rep_p["parts"]["symbols"]["summary"]["judge_blind"] == 1
+    assert rep_p["parts"]["symbols"]["summary"]["unsupported"] == 1
+    for cat_sum in rep_p["parts"]["symbols"]["by_category"].values():
+        _assert_summary_partition(cat_sum)
+
+    _assert_items_mutually_exclusive(
+        rep_p["parts"]["formulas"]["items"], rep_p["parts"]["formulas"]["summary"]
+    )
+    assert rep_p["parts"]["formulas"]["summary"]["passed"] == 1
+    assert rep_p["parts"]["formulas"]["summary"]["misread"] == 1
+    assert rep_p["parts"]["formulas"]["summary"]["judge_blind"] == 1
+    assert rep_p["parts"]["formulas"]["summary"]["unsupported"] == 1
+
+    # 2) Model system: vocab supports s1, s2, f1, f2; s3/s4/f3/f4 are OOV
+    ckpt = _make_tiny_checkpoint(
+        tmp_path / "tiny_excl.pt",
+        ["x = 0 + y", "x = 1 + y", "x + 1", "x + 2"],
+    )
+    model_judge = FakeJudge(["x = 0 + y", "x = 0 + y", "z = 9", "z = 9"] * 10, name="fake")
+    rep_m = run_benchmark(
+        system=f"model:{ckpt}",
+        parts="symbols,formulas",
+        out_dir=tmp_path / "out_model",
+        seeds=[0, 1],
+        device="cpu",
+        judge=model_judge,
+        bench_dir=bdir,
+        bank=synthetic_bank,
+        cache_dir=cache_dir,
+    )
+    for part_name in ("symbols", "formulas"):
+        part = rep_m["parts"][part_name]
+        _assert_items_mutually_exclusive(part["items"], part["summary"])
+        _assert_summary_partition(part["strict_summary"])
+        _assert_summary_partition(part["fallback_summary"])
+        assert part["summary"]["out_of_vocab"] >= 1

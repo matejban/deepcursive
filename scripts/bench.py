@@ -3,7 +3,7 @@
 
 Examples:
     .venv/bin/python scripts/bench.py --system print --parts symbols,formulas,text --out outputs/bench/print
-    .venv/bin/python scripts/bench.py --system style:tinf --parts symbols,formulas,text --out outputs/bench/tinf
+    .venv/bin/python scripts/bench.py --system style:IME --parts symbols,formulas,text --out outputs/bench/IME
     .venv/bin/python scripts/bench.py --system model:data/runs/pilot-v2/last.pt --parts symbols,formulas --out outputs/bench/pilot-v2 --device cpu
 """
 
@@ -36,7 +36,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--system",
         required=True,
-        help="System to evaluate: 'print', 'style:NAME', or 'model:CHECKPOINT'.",
+        help="System to evaluate: 'print', 'style:IME', or 'model:CHECKPOINT'.",
     )
     parser.add_argument(
         "--parts",

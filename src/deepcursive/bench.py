@@ -10,7 +10,7 @@ Implements the coverage benchmark defined in decision note
 
 Systems evaluated:
 - ``print``: generic symbol-bank renderer (:class:`MathtextEngine`)
-- ``style:<NAME>``: personal style pack (:func:`deepcursive.styles.load_style`)
+- ``style:IME``: personal style pack (:func:`deepcursive.styles.load_style`)
 - ``model:<CHECKPOINT>``: neural formula model (after MathWriting rewrite, strict
   raw-LaTeX alongside it, and system-with-fallback where unsupported items fall
   back to the renderer).
@@ -980,7 +980,7 @@ def parse_system_spec(spec: str) -> SystemSpec:
     if s.startswith("style:"):
         name = s.split(":", 1)[1].strip()
         if not name:
-            raise ValueError("Invalid --system 'style:': expected style:NAME")
+            raise ValueError("Invalid --system 'style:': expected style:IME")
         return SystemSpec(raw=s, kind="style", arg=name)
     if s.startswith("model:"):
         ckpt = s.split(":", 1)[1].strip()
@@ -988,7 +988,7 @@ def parse_system_spec(spec: str) -> SystemSpec:
             raise ValueError("Invalid --system 'model:': expected model:CHECKPOINT")
         return SystemSpec(raw=s, kind="model", arg=ckpt)
     raise ValueError(
-        f"Invalid --system {spec!r}; expected 'print', 'style:NAME', or 'model:CHECKPOINT'"
+        f"Invalid --system {spec!r}; expected 'print', 'style:IME', or 'model:CHECKPOINT'"
     )
 
 
@@ -1454,7 +1454,8 @@ def _evaluate_symbol_items(
             reason_hr = None
             detail = None
         else:
-            fk = cands[0].failure_kind if cands else "unsupported"
+            first_unsup = next((c for c in cands if not c.supported), None)
+            fk = (first_unsup.failure_kind if first_unsup is not None else None) or "unsupported"
             status, reason_hr = classify_failure_reason(
                 supported=supported,
                 failure_kind=fk,
@@ -1470,7 +1471,11 @@ def _evaluate_symbol_items(
                 seed_preds[0] if seed_preds else "",
             )
             if not supported:
-                detail = cands[0].unsupported_reason if cands else "nepodržano"
+                detail = (
+                    first_unsup.unsupported_reason
+                    if first_unsup is not None and first_unsup.unsupported_reason
+                    else "nepodržano"
+                )
             elif _uses_font_substitution(item.latex, item.carrier_renderer_how) and is_renderer:
                 detail = f"zamjena u rendereru ({item.renderer_how}) -> pročitano: {canonicalize(first_fail_pred) if first_fail_pred else ''}"
             else:
@@ -1481,7 +1486,7 @@ def _evaluate_symbol_items(
         if supported and seed_preds and p_cal and p_cal.get("pred_canon"):
             matches_print_pred = canonicalize(seed_preds[0]) == p_cal["pred_canon"]
 
-        # Standalone personal check for style:tinf
+        # Standalone personal check for style:IME
         sym_in_personal = False
         if isinstance(writer_cache.get(seeds[0]), StyleWriter):
             sw = writer_cache[seeds[0]]
@@ -1821,7 +1826,8 @@ def _evaluate_formula_items(
             reason_hr = None
             detail = None
         else:
-            fk = cands[0].failure_kind if cands else "unsupported"
+            first_unsup = next((c for c in cands if not c.supported), None)
+            fk = (first_unsup.failure_kind if first_unsup is not None else None) or "unsupported"
             status, reason_hr = classify_failure_reason(
                 supported=supported,
                 failure_kind=fk,
@@ -1837,7 +1843,11 @@ def _evaluate_formula_items(
                 seed_preds[0] if seed_preds else "",
             )
             if not supported:
-                detail = cands[0].unsupported_reason if cands else "nepodržano"
+                detail = (
+                    first_unsup.unsupported_reason
+                    if first_unsup is not None and first_unsup.unsupported_reason
+                    else "nepodržano"
+                )
             elif _uses_font_substitution(item.latex, item.renderer_how) and is_renderer:
                 detail = f"zamjena u rendereru ({item.renderer_how}) -> pročitano: {canonicalize(first_fail_pred) if first_fail_pred else ''}"
             else:
