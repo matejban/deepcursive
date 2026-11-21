@@ -205,6 +205,31 @@ def test_napisi_blocks_case_insensitive_protected_dirs_and_file_symlink(tmp_path
     assert not target_outside.exists()
 
 
+def test_default_allowed_roots_excludes_filesystem_root(tmp_path, monkeypatch, fake_default_bank):
+    secret = tmp_path / "secret.md"
+    secret.write_text("# Tajna", encoding="utf-8")
+    out_dir = tmp_path / "out"
+
+    monkeypatch.setattr(Path, "cwd", classmethod(lambda cls: Path("/")))
+
+    roots = mcp_tools._default_allowed_roots()
+    assert Path("/") not in roots
+
+    # Reading a file outside REPO_ROOT / data_dir must be rejected when cwd is '/'
+    with pytest.raises(ValueError, match="outside allowed directories"):
+        mcp_tools.napisi(putanja=secret, output_dir=out_dir)
+
+    # Default output directory falls back under REPO_ROOT, not '/outputs/mcp'
+    default_out = mcp_tools._resolve_output_dir(None, roots)
+    assert default_out == (mcp_tools.REPO_ROOT / mcp_tools.DEFAULT_OUTPUT_SUBDIR).resolve()
+
+    # Explicitly passing filesystem root is rejected
+    with pytest.raises(ValueError, match="filesystem root"):
+        mcp_tools.napisi(SAMPLE_MD, output_dir="/")
+    with pytest.raises(ValueError, match="filesystem root"):
+        mcp_tools.napisi(SAMPLE_MD, output_dir=out_dir, allowed_dirs=["/"])
+
+
 def test_popis_stilova_and_dodaj_stil_stub(tmp_path, monkeypatch, synthetic_bank):
     monkeypatch.setenv("DEEPCURSIVE_DATA", str(tmp_path))
     style_dir = tmp_path / "styles" / "moj_stil"

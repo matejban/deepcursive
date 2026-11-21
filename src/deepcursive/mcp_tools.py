@@ -77,22 +77,42 @@ def require_mcp() -> Any:
 # --------------------------------------------------------------------------
 
 
+def _is_fs_root(path: Path) -> bool:
+    return path == path.parent
+
+
+def _resolve_dir_entry(raw: str | Path, label: str) -> Path:
+    p = _check_no_traversal(raw, label)
+    candidate = p if p.is_absolute() else (Path.cwd() / p)
+    resolved = candidate.resolve()
+    if _is_fs_root(resolved):
+        raise ValueError(f"filesystem root is not allowed as {label}: {raw}")
+    return resolved
+
+
 def _default_allowed_roots(extra: Sequence[str | Path] | None = None) -> tuple[Path, ...]:
-    roots: list[Path] = [
+    candidates: list[Path] = [
         Path.cwd().resolve(),
         REPO_ROOT.resolve(),
         data_dir().resolve(),
     ]
+    roots: list[Path] = [r for r in candidates if not _is_fs_root(r)]
     if extra:
         for item in extra:
-            p = Path(item)
-            if ".." in p.parts:
-                raise ValueError(f"path traversal ('..') is not allowed in allowed directory: {item}")
-            roots.append(p.resolve())
+            roots.append(_resolve_dir_entry(item, "allowed directory"))
     unique: list[Path] = []
     for r in roots:
         if r not in unique:
             unique.append(r)
+    return tuple(unique)
+
+
+def _explicit_allowed_roots(allowed_dirs: Sequence[str | Path]) -> tuple[Path, ...]:
+    unique: list[Path] = []
+    for d in allowed_dirs:
+        resolved = _resolve_dir_entry(d, "allowed directory")
+        if resolved not in unique:
+            unique.append(resolved)
     return tuple(unique)
 
 
@@ -153,11 +173,11 @@ def _resolve_output_dir(
     allowed_roots: Sequence[Path],
 ) -> Path:
     if output_dir is None:
-        base = (Path.cwd() / DEFAULT_OUTPUT_SUBDIR).resolve()
+        cwd = Path.cwd().resolve()
+        anchor = REPO_ROOT.resolve() if _is_fs_root(cwd) else cwd
+        base = (anchor / DEFAULT_OUTPUT_SUBDIR).resolve()
     else:
-        p = _check_no_traversal(output_dir, "output directory")
-        candidate = p if p.is_absolute() else (Path.cwd() / p)
-        base = candidate.resolve()
+        base = _resolve_dir_entry(output_dir, "output directory")
     if not _is_within_any(base, allowed_roots):
         allowed_str = ", ".join(str(r) for r in allowed_roots)
         raise ValueError(
@@ -390,13 +410,14 @@ def napisi(
     if dokument is not None and putanja is not None:
         raise ValueError("pass either 'dokument' or 'putanja', not both")
 
-    extra_roots: list[str | Path] = list(allowed_dirs) if allowed_dirs is not None else []
-    if output_dir is not None and allowed_dirs is None:
-        _check_no_traversal(output_dir, "output directory")
-        extra_roots.append(output_dir)
-    roots = _default_allowed_roots(extra_roots) if allowed_dirs is None else tuple(
-        _check_no_traversal(d, "allowed directory").resolve() for d in allowed_dirs
-    )
+    if allowed_dirs is None:
+        extra_roots: list[str | Path] = []
+        if output_dir is not None:
+            _resolve_dir_entry(output_dir, "output directory")
+            extra_roots.append(output_dir)
+        roots = _default_allowed_roots(extra_roots)
+    else:
+        roots = _explicit_allowed_roots(allowed_dirs)
 
     options, seed, grid, fmt, engine, chosen_izlaz, explicit_kind = _parse_settings(postavke, izlaz)
     base_out_dir = _resolve_output_dir(output_dir, roots)
