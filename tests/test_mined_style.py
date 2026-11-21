@@ -119,6 +119,64 @@ def test_a_dash_read_as_cdot_is_dropped(synthetic_bank):
     assert not rank_variants([rec], [dash])[0]["excluded"]
 
 
+def test_rank_variants_counts_kept_after_exclusion(synthetic_bank):
+    x = synthetic_bank.variants("x")
+    # 2 raw candidates, 1 excluded -> surviving variant must say "only 1 variant", not "only 2 variants".
+    recs = [{"status": "full", "shape_rank": 1}, {"status": "full", "shape_rank": 20}]
+    ranks = rank_variants(recs, [x[0], x[1]])
+    assert [r["excluded"] for r in ranks] == [False, True]
+    assert "only 1 variant" in ranks[0]["flags"]
+    assert "only 2 variants" not in ranks[0]["flags"]
+
+    # 5 raw candidates, 3 outliers excluded -> 2 surviving variants must be flagged "only 2 variants".
+    others = [synthetic_bank.variants(lab)[0] for lab in (r"\alpha", "+", "=")]
+    recs5 = [
+        {"status": "full", "shape_rank": 1},
+        {"status": "full", "shape_rank": 2},
+        {"status": "partial", "shape_rank": 20},
+        {"status": "partial", "shape_rank": 25},
+        {"status": "partial", "shape_rank": 30},
+    ]
+    ranks5 = rank_variants(recs5, [x[0], x[1], *others])
+    kept5 = [r for r in ranks5 if not r["excluded"]]
+    assert len(kept5) == 2
+    assert all("only 2 variants" in r["flags"] for r in kept5)
+
+
+def test_rank_variants_personal_habit_dots_and_confirmed_rare(synthetic_bank):
+    # Dots are exempt from shape_rank, FEW_MAX_RANK, and small-size penalties.
+    dot = symbol_from_strokes([np.array([[10.0, 10.0]])], ".")
+    big_dot = symbol_from_strokes([np.array([[10.0, 10.0], [11.0, 11.0]])], ".")
+    dot_recs = [
+        {"status": "full", "label": ".", "em_pt": 20.0, "shape_rank": 40, "shape_top": [","]},
+        {"status": "full", "label": ".", "em_pt": 20.0, "shape_rank": 35, "shape_top": [","]},
+    ]
+    dot_ranks = rank_variants(dot_recs, [dot, dot])
+    assert not any(r["excluded"] for r in dot_ranks)
+    assert not any("shape closer" in f for r in dot_ranks for f in r["reasons"])
+
+    # Clean zero-size dot among slightly larger dots is not penalized for being smaller than median.
+    mixed_dot_recs = [{"status": "full", "label": ".", "em_pt": 20.0}] * 5
+    mixed_ranks = rank_variants(mixed_dot_recs, [dot, big_dot, big_dot, big_dot, big_dot])
+    assert not any("size" in f for f in mixed_ranks[0]["reasons"])
+
+    # Consistent personal habit (n >= 4, low typicality) is not orange-flagged just for high shape_rank.
+    one = synthetic_bank.variants("x")[0]
+    habit_recs = [{"status": "full", "shape_rank": 12, "shape_top": [r"\Lambda"]} for _ in range(6)]
+    habit_ranks = rank_variants(habit_recs, [one] * 6)
+    assert not any(r["excluded"] for r in habit_ranks)
+    assert not any(r["flags"] for r in habit_ranks)
+
+    # Human-confirmed rare symbol (status=="full", transcribed) tolerates shape_rank up to 15.
+    x = synthetic_bank.variants("x")
+    rare_recs = [
+        {"status": "full", "shape_rank": 10, "transcribed": "L1"},
+        {"status": "full", "shape_rank": 10},  # not confirmed: still dropped
+    ]
+    rare_ranks = rank_variants(rare_recs, [x[0], x[1]])
+    assert [r["excluded"] for r in rare_ranks] == [False, True]
+
+
 def test_transcription_check_drops_contradicted_symbols():
     from deepcursive.mined_style import check_with_transcription, label_in_text
 

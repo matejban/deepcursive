@@ -292,38 +292,43 @@ def read_mined(path: Path) -> list[dict]:
     return [json.loads(line) for line in Path(path).read_text(encoding="utf-8").splitlines() if line.strip()]
 
 
-def _typicality(symbols: Sequence[Symbol]) -> np.ndarray:
-    """Median shape distance to the other variants, relative to the label's median."""
+def _typicality(symbols: Sequence[Symbol]) -> tuple[np.ndarray, np.ndarray]:
+    """``(relative, raw)`` median shape distance to the other variants."""
     n = len(symbols)
     if n < 3:
-        return np.ones(n)
+        return np.ones(n), np.ones(n)
     desc = np.stack([shape_descriptor(s) for s in symbols])
     dist = np.sqrt(np.maximum(2.0 - 2.0 * desc @ desc.T, 0.0))
     np.fill_diagonal(dist, np.nan)
     med = np.nanmedian(dist, axis=1)
-    return med / max(float(np.median(med)), 1e-6)
+    return med / max(float(np.median(med)), 0.15), med
 
 
-# Calibrated by eye on the contact sheets of the first real pack (tinf): above
-# EXCLUDE_SCORE nearly every variant was a mis-cut or a misread symbol; between
-# FLAG_SCORE and EXCLUDE_SCORE about half were. Labels with fewer than
-# FEW_VARIANTS variants cannot be judged against their siblings, so there the
-# shape must also agree with other writers (rank <= FEW_MAX_RANK); a label the
-# reference does not know (rank 0) cannot be checked and is dropped.
+# Empirical thresholds calibrated on handwritten lecture notes: above
+# EXCLUDE_SCORE nearly every variant is a mis-cut or misread symbol; between
+# FLAG_SCORE and EXCLUDE_SCORE variants warrant a look. Labels with fewer than
+# FEW_VARIANTS candidates cannot be judged against their siblings alone, so
+# there the shape must also agree with other writers (rank <= FEW_MAX_RANK, or
+# <= FEW_MAX_RANK_CONFIRMED when a full alignment is backed by a human
+# transcription); a label the reference does not know (rank 0) cannot be
+# checked and is dropped (unless it is a dot, where a 12x12 raster has no
+# discriminative power).
 EXCLUDE_SCORE = 2.2
 FLAG_SCORE = 1.7
 FEW_VARIANTS = 8
 FEW_MAX_RANK = 5
+FEW_MAX_RANK_CONFIRMED = 15
 
 
 def rank_variants(records: Sequence[dict], symbols: Sequence[Symbol]) -> list[dict]:
     """Score, flags and exclusion of every variant of one label (``records`` aligned with ``symbols``).
 
     ``flags`` is non-empty only for variants worth a second look (score at least
-    ``FLAG_SCORE``); ``reasons`` always lists what raised the score.
+    ``FLAG_SCORE``, or at most two surviving variants); ``reasons`` always lists
+    what raised the score.
     """
     n = len(records)
-    typ = _typicality(symbols)
+    typ, raw_med = _typicality(symbols)
     counts = Counter(len(s.strokes) for s in symbols)
     mode = counts.most_common(1)[0][0] if counts else 0
     sizes = np.array([s.source_size for s in symbols])
@@ -331,38 +336,61 @@ def rank_variants(records: Sequence[dict], symbols: Sequence[Symbol]) -> list[di
     out = []
     for k in range(n):
         r, s = records[k], symbols[k]
+        is_dot = r.get("label") in DOT_LABELS
+        consistent_habit = (
+            n >= 4 and r.get("status") != "partial" and typ[k] <= 1.25 and raw_med[k] <= 0.72
+        )
         reasons, score = [], float(typ[k])
         if n >= 4 and typ[k] > 1.5:
             reasons.append(f"unlike the others (x{typ[k]:.1f})")
             score += 1.0
         rank = r.get("shape_rank")
-        if rank and rank > 5:
-            reasons.append(f"shape closer to {', '.join(r.get('shape_top', [])[:3])}")
-            score += 0.8
+        if not is_dot and rank and rank > 5:
+            # A tight personal cluster reflects a consistent personal habit rather than an outlier.
+            if consistent_habit:
+                score += 0.3
+            else:
+                reasons.append(f"shape closer to {', '.join(r.get('shape_top', [])[:3])}")
+                score += 0.8
         if r.get("status") == "partial":
             reasons.append("formula only partly matched")
             score += 0.3
         if n >= 4 and len(s.strokes) != mode and counts[len(s.strokes)] <= max(1, 0.2 * n):
             reasons.append(f"{len(s.strokes)} strokes (usual {mode})")
             score += 0.4
-        if n >= 4 and med_size > 0 and not 0.5 <= s.source_size / med_size <= 2.0:
-            reasons.append(f"size x{s.source_size / med_size:.1f}")
-            score += 0.6
+        if n >= 4 and med_size > 0:
+            size_ratio = s.source_size / med_size
+            too_small = (not is_dot) and size_ratio < 0.5
+            too_large = size_ratio > 2.0
+            if too_small or too_large:
+                reasons.append(f"size x{size_ratio:.1f}")
+                score += 0.6
         excluded = score > EXCLUDE_SCORE
         # Unlike its own siblings AND unlike the label among other writers.
-        excluded |= n >= 4 and typ[k] > 1.8 and bool(rank and rank > 10)
-        if n < FEW_VARIANTS and rank is not None and (rank == 0 or rank > FEW_MAX_RANK):
-            excluded = True
-            if rank == 0:
-                reasons.append("no reference shape to check against")
+        excluded |= (not is_dot) and n >= 4 and typ[k] > 1.8 and bool(rank and rank > 10)
+        if not is_dot and n < FEW_VARIANTS and rank is not None:
+            # With 4..FEW_VARIANTS-1 variants, a genuinely tight personal cluster is
+            # self-corroborated and should not be dropped for differing from generic writers.
+            if not consistent_habit:
+                confirmed = bool(r.get("transcribed")) and r.get("status") == "full"
+                max_rank = FEW_MAX_RANK_CONFIRMED if confirmed else FEW_MAX_RANK
+                if rank == 0 or rank > max_rank:
+                    excluded = True
+                    if rank == 0:
+                        reasons.append("no reference shape to check against")
         em = r.get("em_pt") or 0.0
-        if r.get("label") in DOT_LABELS and em > 0 and s.source_size / em > DOT_MAX_EM:
+        if is_dot and em > 0 and s.source_size / em > DOT_MAX_EM:
             excluded = True
             reasons.append(f"too large for a dot ({s.source_size / em:.2f} em)")
-        flags = reasons if score >= FLAG_SCORE else []
-        if n <= 2:  # nothing to compare with: always worth a look
-            flags = reasons + [f"only {n} variant{'s' if n > 1 else ''}"]
+        flags = list(reasons) if score >= FLAG_SCORE else []
         out.append({"score": round(score, 3), "flags": flags, "reasons": reasons, "excluded": bool(excluded)})
+    # Flag rare labels based on the number of *surviving* variants after exclusion.
+    n_kept = sum(1 for item in out if not item["excluded"])
+    if 0 < n_kept <= 2:
+        note = f"only {n_kept} variant{'s' if n_kept > 1 else ''}"
+        for item in out:
+            if not item["excluded"]:
+                item["flags"] = list(item["reasons"]) + [note]
     return out
 
 
@@ -403,7 +431,7 @@ def build_mined_pack(mined: Path | Sequence[dict], name: str, *, out_dir: Path |
     for label in sorted(by_label):
         pairs = by_label[label]
         ranks = rank_variants([p[0] for p in pairs], [p[1] for p in pairs])
-        order = sorted(range(len(pairs)), key=lambda k: ranks[k]["score"])
+        order = sorted(range(len(pairs)), key=lambda k: (bool(ranks[k]["flags"]), ranks[k]["score"]))
         number = 0
         kept = []
         for k in order:
@@ -634,6 +662,7 @@ def prune_variants(name: str, pairs: Sequence[tuple[str, int]]) -> dict:
 
 
 __all__ = [
-    "build_mined_pack", "contact_sheet", "label_slug", "mine_alignments", "parse_reject", "prune_style", "prune_variants",
-    "rank_variants", "read_mined", "write_review",
+    "MINED_FORMAT", "build_mined_pack", "check_with_transcription", "contact_sheet",
+    "extract_math_spans", "label_in_text", "label_slug", "mine_alignments", "parse_reject",
+    "prune_style", "prune_variants", "rank_variants", "read_mined", "write_review",
 ]
