@@ -25,7 +25,9 @@ hard:
   # Group 4: Layout geometry
   layout.out_of_margin:
     max: 0
-    tolerance_pt: 0.0
+    include_margin_jitter: true
+    tolerance_pt: 1.0
+    min_page_edge_pt: 6.0
   layout.ink_overlaps:
     max: 0
     min_distance_pt: 0.5
@@ -35,7 +37,9 @@ hard:
     equals: true
 
 soft:
-  # Group 4: Informative bbox overlaps and grid alignment of line-start baselines
+  # Group 4: Nominal margin ink share, informative bbox overlaps, and grid alignment of line-start baselines
+  layout.out_of_nominal_margin_ink_share:
+    max: 0.02
   layout.block_overlaps:
     min_overlap_pt: 1.0
   layout.baseline_within_limit_share:

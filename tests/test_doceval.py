@@ -96,6 +96,10 @@ documents:
     assert targets.max_scaled == 0
     assert targets.max_table_cells_diff == 0
     assert targets.max_out_of_margin == 0
+    assert targets.include_margin_jitter is True
+    assert targets.margin_tolerance_pt == pytest.approx(1.0)
+    assert targets.min_page_edge_pt == pytest.approx(6.0)
+    assert targets.max_out_of_nominal_margin_ink_share == pytest.approx(0.02)
     assert targets.max_ink_overlaps == 0
     assert targets.min_ink_distance_pt == pytest.approx(0.5)
     assert targets.max_block_overlaps is None
@@ -212,37 +216,109 @@ def test_group1_layout_table_detects_dropped_cell(synthetic_bank):
 
 
 def test_group4_margin_violations_known_answers():
-    opt = LayoutOptions()
+    opt = LayoutOptions()  # default margin_jitter = 0.8 pt -> effective hard tolerance = 0.8 + 1.0 = 1.8 pt
     top = (opt.first_row - 1.2) * opt.pitch
     bottom = opt.page_height - 0.5 * opt.pitch
 
+    # 1. Strictly inside nominal margins -> 0 hard violations, 0% outside nominal margin.
     inside = np.array([[opt.text_left + 5.0, top + 10.0], [opt.text_right - 5.0, bottom - 10.0]])
     ok = measure_margins([Page([inside])], opt)
     assert ok.out_of_margin == 0
+    assert ok.nominal_out_of_margin == 0
     assert ok.max_overshoot_pt == pytest.approx(0.0)
+    assert ok.nominal_max_overshoot_pt == pytest.approx(0.0)
+    assert ok.nominal_out_of_margin_ink_share == pytest.approx(0.0)
     assert ok.outside_page == 0
+    assert ok.effective_tolerance_pt == pytest.approx(opt.margin_jitter + 1.0)
 
+    # 2. Within expanded tolerance (1.5 pt <= 0.8 + 1.0 = 1.8 pt, and >= 6 pt from page edge):
+    #    passes hard threshold (out_of_margin == 0), measured by soft nominal share (1.5 / 150 = 1% <= 2%).
+    within_tol = np.array([[opt.text_left - 1.5, 100.0], [opt.text_left + 148.5, 100.0]])
+    m_within = measure_margins([Page([within_tol])], opt)
+    assert m_within.out_of_margin == 0
+    assert m_within.page_edge_violations == 0
+    assert m_within.nominal_out_of_margin == 1
+    assert m_within.nominal_max_overshoot_pt == pytest.approx(1.5)
+    assert m_within.nominal_out_of_margin_ink_length_pt == pytest.approx(1.5)
+    assert m_within.total_ink_length_pt == pytest.approx(150.0)
+    assert m_within.nominal_out_of_margin_ink_share == pytest.approx(0.01)
+
+    # Dynamic margin_jitter from LayoutOptions: with margin_jitter=2.5 (eff_tol = 3.5 pt),
+    # a 3.0 pt overshoot is within tolerance; with default margin_jitter=0.8 (eff_tol = 1.8 pt) it fails!
+    overshoot_3pt = np.array([[opt.text_left - 3.0, 100.0], [opt.text_left + 97.0, 100.0]])
+    opt_wide_jitter = LayoutOptions(margin_jitter=2.5)
+    assert measure_margins([Page([overshoot_3pt])], opt_wide_jitter).out_of_margin == 0
+    assert measure_margins([Page([overshoot_3pt])], opt).out_of_margin == 1
+
+    # 3. Outside expanded tolerance (> 1.8 pt beyond nominal margin, still >= 6 pt from page edge):
+    #    fails hard threshold, and reports violating page and block when blocks are supplied.
     left_bad = np.array([[opt.text_left - 3.0, 100.0], [opt.text_left + 10.0, 100.0]])
     right_bad = np.array([[opt.text_right - 10.0, 100.0], [opt.text_right + 4.0, 100.0]])
     top_bad = np.array([[100.0, top - 2.0], [120.0, top + 5.0]])
-    bot_bad = np.array([[100.0, bottom - 5.0], [120.0, bottom + 5.0]])
-    off_page = np.array([[-5.0, 100.0], [10.0, 100.0]])
+    bot_bad = np.array([[100.0, bottom - 5.0], [120.0, bottom + 2.0]])
+    blk_ok = _mk_block(0, "line", [[(opt.text_left - 1.5, 80.0), (opt.text_left + 50.0, 80.0)]])
+    blk_bad = _mk_block(1, "line", [[(opt.text_left - 3.0, 100.0), (opt.text_left + 10.0, 100.0)]])
 
-    m = measure_margins([Page([inside, left_bad, right_bad, top_bad, bot_bad, off_page])], opt)
-    assert m.out_of_margin == 5
-    assert m.left_violations == 2  # left_bad + off_page
-    assert m.right_violations == 1
-    assert m.top_violations == 1
-    assert m.bottom_violations == 1
-    assert m.outside_page == 1
-    assert m.max_right_overshoot_pt == pytest.approx(4.0)
-    assert m.max_top_overshoot_pt == pytest.approx(2.0)
-    assert m.max_bottom_overshoot_pt == pytest.approx(5.0)
-    assert m.max_overshoot_pt == pytest.approx(opt.text_left + 5.0)
+    m_out = measure_margins(
+        [Page([inside, left_bad, right_bad, top_bad, bot_bad])],
+        opt,
+        blocks=[blk_ok, blk_bad],
+    )
+    assert m_out.out_of_margin == 4
+    assert m_out.left_violations == 1
+    assert m_out.right_violations == 1
+    assert m_out.top_violations == 1
+    assert m_out.bottom_violations == 1
+    assert m_out.page_edge_violations == 0
+    assert m_out.nominal_max_left_overshoot_pt == pytest.approx(3.0)
+    assert m_out.nominal_max_right_overshoot_pt == pytest.approx(4.0)
+    assert m_out.nominal_max_top_overshoot_pt == pytest.approx(2.0)
+    assert m_out.nominal_max_bottom_overshoot_pt == pytest.approx(2.0)
+    assert m_out.max_right_overshoot_pt == pytest.approx(4.0 - 1.8)
+    assert m_out.max_bottom_overshoot_pt == pytest.approx(2.0 - 1.8)
+    assert len(m_out.violations) == 1
+    assert (m_out.violations[0].page, m_out.violations[0].page_block_index, m_out.violations[0].kind) == (2, 1, "line")
+    assert m_out.violations[0].nominal_overshoot_pt == pytest.approx(3.0)
+    assert m_out.violations[0].max_overshoot_pt == pytest.approx(3.0 - 1.8)
 
-    # Tolerance filters small overshoots while keeping larger ones.
-    tol = measure_margins([Page([inside, left_bad, right_bad, top_bad, bot_bad])], opt, tolerance_pt=3.5)
-    assert tol.out_of_margin == 2  # right_bad (4.0) and bot_bad (5.0)
+    # 4. Too close to PAGE edge (< 6 pt), even when within expanded nominal margin:
+    #    set margin_left=0.5 (text_left ~ 8.245 pt) and margin_jitter=4.0 (expanded left = 3.245 pt).
+    #    A stroke at x=4.5 pt is inside the expanded margin (4.5 >= 3.245), but < 6 pt from the page edge!
+    opt_near_edge = LayoutOptions(margin_left=0.5, margin_jitter=4.0)
+    near_page_edge = np.array([[4.5, 100.0], [104.5, 100.0]])
+    blk_edge = _mk_block(0, "line", [[(4.5, 100.0), (104.5, 100.0)]])
+    m_edge = measure_margins([Page([near_page_edge])], opt_near_edge, blocks=[blk_edge])
+    assert m_edge.out_of_margin == 1
+    assert m_edge.page_edge_violations == 1
+    assert m_edge.min_page_edge_distance_pt == pytest.approx(4.5)
+    assert len(m_edge.violations) == 1
+    assert "page_edge" in m_edge.violations[0].sides
+
+    # 5. Soft threshold (> 2% of total stroke length outside nominal margin) fails soft_passed
+    #    even when every stroke stays within the hard expanded tolerance (1.5 pt <= 1.8 pt).
+    p_ref, _ = _synthetic_handwriting_page()
+    from deepcursive.doceval.metrics import LayoutMetrics
+
+    short_heavy_out = np.array([[opt.text_left - 1.5, 100.0], [opt.text_left + 13.5, 100.0]])  # 1.5 / 15.0 = 10% > 2%
+    m_soft_fail = measure_margins([Page([short_heavy_out])], opt)
+    assert m_soft_fail.out_of_margin == 0
+    assert m_soft_fail.nominal_out_of_margin_ink_share == pytest.approx(0.10)
+    sr_soft_fail = evaluate_seed_metrics(
+        seed=0,
+        pages=1,
+        content=measure_content([], 0, 0),
+        layout=LayoutMetrics(
+            margins=m_soft_fail,
+            ink_overlaps=measure_ink_overlaps([]),
+            overlaps=measure_overlaps([]),
+            baselines=measure_baselines([3 * opt.pitch], opt.pitch),
+        ),
+        appearance=document_appearance_stats([p_ref], options=opt),
+        repro_speed=measure_reproducibility_and_speed(b"a", b"a", 0.1, 1),
+        targets=EvalTargets(),
+    )
+    assert sr_soft_fail.hard_passed is True
+    assert sr_soft_fail.soft_passed is False
 
 
 def _mk_block(

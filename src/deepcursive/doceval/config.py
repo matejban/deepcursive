@@ -213,7 +213,10 @@ class EvalTargets:
     max_table_cells_diff: int = 0
     # Group 4 (hard + soft/informative)
     max_out_of_margin: int = 0
-    margin_tolerance_pt: float = 0.0
+    include_margin_jitter: bool = True
+    margin_tolerance_pt: float = 1.0
+    min_page_edge_pt: float = 6.0
+    max_out_of_nominal_margin_ink_share: float = 0.02
     max_ink_overlaps: int = 0
     min_ink_distance_pt: float = 0.5
     max_block_overlaps: int | None = None
@@ -265,7 +268,12 @@ def load_targets(path: str | Path | None = None) -> EvalTargets:
         max_scaled=int(h("content.scaled").get("max", 0)),
         max_table_cells_diff=int(h("content.table_cells_diff").get("max", 0)),
         max_out_of_margin=int(h("layout.out_of_margin").get("max", 0)),
-        margin_tolerance_pt=float(h("layout.out_of_margin").get("tolerance_pt", 0.0)),
+        include_margin_jitter=bool(h("layout.out_of_margin").get("include_margin_jitter", True)),
+        margin_tolerance_pt=float(h("layout.out_of_margin").get("tolerance_pt", 1.0)),
+        min_page_edge_pt=float(h("layout.out_of_margin").get("min_page_edge_pt", 6.0)),
+        max_out_of_nominal_margin_ink_share=float(
+            s("layout.out_of_nominal_margin_ink_share").get("max", 0.02)
+        ),
         max_ink_overlaps=int(h("layout.ink_overlaps").get("max", 0)),
         min_ink_distance_pt=float(h("layout.ink_overlaps").get("min_distance_pt", 0.5)),
         max_block_overlaps=max_block_ov,

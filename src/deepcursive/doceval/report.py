@@ -7,7 +7,7 @@ import math
 from pathlib import Path
 from typing import Any
 
-from .metrics import APPEARANCE_KEYS, InkOverlapPair, OverlapEvent
+from .metrics import APPEARANCE_KEYS, InkOverlapPair, MarginViolation, OverlapEvent
 from .runner import DocumentReport, EvalSuiteReport, MetricCheck, SeedReport
 
 
@@ -15,6 +15,22 @@ def _clean_float(value: float, digits: int = 4) -> float | None:
     if math.isnan(value) or math.isinf(value):
         return None
     return round(float(value), digits)
+
+
+def _margin_violation_to_dict(v: MarginViolation) -> dict[str, Any]:
+    return {
+        "page": v.page,
+        "block_index": v.block_index,
+        "page_block_index": v.page_block_index,
+        "kind": v.kind,
+        "role": v.role,
+        "stroke_count": v.stroke_count,
+        "sides": list(v.sides),
+        "max_overshoot_pt": round(v.max_overshoot_pt, 3),
+        "nominal_overshoot_pt": round(v.nominal_overshoot_pt, 3),
+        "min_page_edge_distance_pt": _clean_float(v.min_page_edge_distance_pt, 3),
+        "bbox": [round(val, 2) for val in v.bbox],
+    }
 
 
 def _ink_pair_to_dict(pair: InkOverlapPair) -> dict[str, Any]:
@@ -110,13 +126,28 @@ def _seed_to_dict(sr: SeedReport) -> dict[str, Any]:
                     "right_violations": m.right_violations,
                     "top_violations": m.top_violations,
                     "bottom_violations": m.bottom_violations,
+                    "page_edge_violations": m.page_edge_violations,
                     "outside_page": m.outside_page,
                     "max_overshoot_pt": round(m.max_overshoot_pt, 3),
                     "max_left_overshoot_pt": round(m.max_left_overshoot_pt, 3),
                     "max_right_overshoot_pt": round(m.max_right_overshoot_pt, 3),
                     "max_top_overshoot_pt": round(m.max_top_overshoot_pt, 3),
                     "max_bottom_overshoot_pt": round(m.max_bottom_overshoot_pt, 3),
+                    "min_page_edge_distance_pt": _clean_float(m.min_page_edge_distance_pt, 3),
+                    "margin_jitter_pt": round(m.margin_jitter_pt, 3),
                     "tolerance_pt": m.tolerance_pt,
+                    "effective_tolerance_pt": round(m.effective_tolerance_pt, 3),
+                    "min_page_edge_pt": m.min_page_edge_pt,
+                    "nominal_out_of_margin": m.nominal_out_of_margin,
+                    "nominal_max_overshoot_pt": round(m.nominal_max_overshoot_pt, 3),
+                    "nominal_max_left_overshoot_pt": round(m.nominal_max_left_overshoot_pt, 3),
+                    "nominal_max_right_overshoot_pt": round(m.nominal_max_right_overshoot_pt, 3),
+                    "nominal_max_top_overshoot_pt": round(m.nominal_max_top_overshoot_pt, 3),
+                    "nominal_max_bottom_overshoot_pt": round(m.nominal_max_bottom_overshoot_pt, 3),
+                    "nominal_out_of_margin_ink_length_pt": round(m.nominal_out_of_margin_ink_length_pt, 3),
+                    "total_ink_length_pt": round(m.total_ink_length_pt, 3),
+                    "nominal_out_of_margin_ink_share": round(m.nominal_out_of_margin_ink_share, 6),
+                    "violations": [_margin_violation_to_dict(v) for v in m.violations[:50]],
                 },
                 "ink_overlaps": {
                     "count": ink_ov.count,
@@ -229,7 +260,7 @@ def _fmt_value(check: MetricCheck) -> str:
     if isinstance(val, int):
         return str(val)
     if isinstance(val, float):
-        if check.key == "layout.baseline_within_limit_share":
+        if check.key in ("layout.baseline_within_limit_share", "layout.out_of_nominal_margin_ink_share"):
             return f"{val * 100:.2f} %"
         if check.key == "layout.line_slope_deg":
             return f"{val:.2f}°"
@@ -281,6 +312,19 @@ def _render_seed_md(sr: SeedReport) -> list[str]:
         for c in failed_hard:
             extra = f" ({c.detail})" if c.detail else ""
             lines.append(f"- `{c.key}`: vrijednost `{_fmt_value(c)}`, prag `{c.threshold}`{extra}")
+        if sr.layout.margins.violations:
+            shown_m = sr.layout.margins.violations[:10]
+            m_parts = [
+                f"str. {v.page} blok #{v.page_block_index} ({v.kind}{'/' + v.role if v.role else ''}, "
+                f"izvan proš. +{v.max_overshoot_pt:.2f} pt, izvan naz. {v.nominal_overshoot_pt:.2f} pt)"
+                for v in shown_m
+            ]
+            more_m = (
+                f" (+ još {len(sr.layout.margins.violations) - len(shown_m)})"
+                if len(sr.layout.margins.violations) > len(shown_m)
+                else ""
+            )
+            lines.append(f"- Blokovi izvan proširene margine: {', '.join(m_parts)}{more_m}")
         if sr.layout.ink_overlaps.violations:
             shown = sr.layout.ink_overlaps.violations[:10]
             parts = [
