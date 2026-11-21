@@ -38,7 +38,7 @@ _REPO_SRC = Path(__file__).resolve().parents[1] / "src"
 if str(_REPO_SRC) not in sys.path:
     sys.path.insert(0, str(_REPO_SRC))
 
-from deepcursive.textmodel.dataset import line_id_matches, load_dataset
+from deepcursive.textmodel.dataset import DatasetStats, load_dataset
 from deepcursive.textmodel.training import (
     DEFAULT_SAMPLE_SENTENCES,
     FinetuneConfig,
@@ -67,9 +67,21 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="one or more transcription files (.json, .jsonl)",
     )
+    ap.add_argument(
+        "--kinds",
+        nargs="+",
+        choices=("prose", "code"),
+        default=["prose"],
+        help="transcription line kinds to include (lines without a kind default to 'prose')",
+    )
     ap.add_argument("--all-lines", action="store_true", help="keep non-prose lines (default: clean cursive prose only)")
     ap.add_argument("--max-lines", type=int, default=0, help="limit target dataset to first N lines (0 = all)")
-    ap.add_argument("--holdout-ids", nargs="*", default=(), help="line IDs to exclude from training (eval holdout)")
+    ap.add_argument(
+        "--holdout-ids",
+        nargs="*",
+        default=(),
+        help="line IDs to exclude from training (prefixed '<document>:pPP-NNN' or unprefixed when unambiguous)",
+    )
 
     # Replay / general diacritics (Step 8)
     ap.add_argument("--replay-lines", nargs="*", type=Path, default=None, help="optional multi-writer replay JSON/JSONL files")
@@ -105,16 +117,23 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
 
-    target_lines = load_dataset(
-        args.lines,
-        transcriptions=args.transcriptions,
-        prose_only=not args.all_lines,
-        require_text=True,
-        writer_id=args.name,
-    )
-    if args.holdout_ids:
-        hold = set(args.holdout_ids)
-        target_lines = [ln for ln in target_lines if not line_id_matches(ln, hold)]
+    stats = DatasetStats()
+    try:
+        target_lines = load_dataset(
+            args.lines,
+            transcriptions=args.transcriptions,
+            prose_only=not args.all_lines,
+            require_text=True,
+            kinds=args.kinds,
+            holdout_ids=args.holdout_ids,
+            writer_id=args.name,
+            stats=stats,
+        )
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+
+    print(stats.format_summary(), flush=True)
     if args.max_lines > 0:
         target_lines = target_lines[: args.max_lines]
 

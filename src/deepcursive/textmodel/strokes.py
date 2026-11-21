@@ -37,6 +37,7 @@ class TextLine:
     writer_id: str = ""
     bbox: tuple[float, float, float, float] | None = None
     extra: dict[str, object] = field(default_factory=dict)
+    kind: str = ""
 
     def num_points(self) -> int:
         return int(sum(len(s) for s in self.strokes))

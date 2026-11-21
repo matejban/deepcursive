@@ -195,13 +195,13 @@ def test_multidoc_dataset_loading_and_reference_selection(tmp_path):
     all_lines = load_dataset([doc1, doc2], transcriptions=[tr1, tr2])
     assert len(all_lines) == 3
     prose = load_dataset([doc1, doc2], transcriptions=[tr1, tr2], prose_only=True)
-    assert [ln.id for ln in prose] == ["d1-1", "d2-1"]
+    assert [ln.id for ln in prose] == ["doc1:d1-1", "doc2:d2-1"]
     assert not is_clean_prose("$H(X) = 1$")
     assert is_clean_prose("Model komunikacijskog sustava")
 
     refs = select_reference_lines(all_lines, max_refs=2)
     assert len(refs) == 2
-    assert {r.id for r in refs} == {"d1-1", "d2-1"}
+    assert {r.id for r in refs} == {"doc1:d1-1", "doc2:d2-1"}
 
     # Loading a directory reads all supported files.
     sub = tmp_path / "corpus"
@@ -761,3 +761,300 @@ def test_style_add_keeps_symbol_bank_meta_and_reads_inkio_formats(data_tmp, tmp_
     assert ts.name == "from-lines" and len(ts.ref_lines) == 1
     assert "from-lines" in str(ts) and "reference line" in str(ts)
     assert (data_tmp / "styles" / "from-lines" / "text_style.json").is_file()
+
+
+def _load_finetune_script_module():
+    import importlib.util
+
+    script_path = Path(__file__).resolve().parents[1] / "scripts" / "finetune_text.py"
+    spec = importlib.util.spec_from_file_location("finetune_text", script_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_transcription_kind_filtering_and_cli_kinds_report(tmp_path, monkeypatch, capsys):
+    # Document 1: legacy transcription without `kind` (must default to "prose").
+    d_tinf = tmp_path / "tinf"
+    d_tinf.mkdir()
+    l_tinf = d_tinf / "retci.json"
+    tr_tinf = d_tinf / "transkripcija.json"
+    l_tinf.write_text(
+        json.dumps(
+            [
+                {"id": "p01-001", "page": 1, "strokes": [s.tolist() for s in _sample_strokes()]},
+                {"id": "p01-002", "page": 1, "strokes": [s.tolist() for s in _sample_strokes(offset_y=30.0)]},
+            ]
+        ),
+        encoding="utf-8",
+    )
+    tr_tinf.write_text(
+        json.dumps(
+            {
+                "lines": {
+                    "p01-001": "Teorija informacije mjeri entropiju izvora",
+                },
+                "skip": ["p01-002"],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    # Document 2: transcription with explicit `kind` ("prose" and "code"),
+    # where the code line would otherwise pass `is_clean_prose`.
+    d_arh = tmp_path / "arh-programski"
+    d_arh.mkdir()
+    l_arh = d_arh / "retci.json"
+    tr_arh = d_arh / "transkripcija.json"
+    l_arh.write_text(
+        json.dumps(
+            [
+                {"id": "p01-001", "page": 1, "strokes": [s.tolist() for s in _sample_strokes()]},
+                {"id": "p01-002", "page": 1, "strokes": [s.tolist() for s in _sample_strokes(offset_y=30.0)]},
+                {"id": "p01-003", "page": 1, "strokes": [s.tolist() for s in _sample_strokes(offset_y=60.0)]},
+            ]
+        ),
+        encoding="utf-8",
+    )
+    tr_arh.write_text(
+        json.dumps(
+            {
+                "lines": {
+                    "p01-001": "Negativan broj ostaje isti na pocetku",
+                    "p01-002": "bool MaxNepar(int a[], int n, int* najveci){",
+                    "p01-003": "1k → 2k",
+                },
+                "kind": {
+                    "p01-001": "prose",
+                    "p01-002": "code",
+                    "p01-003": "prose",
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    # 1. Dataset loader with prose_only=True excludes `kind: "code"` even when text looks lowercase/alpha.
+    prose_lines = load_dataset([l_tinf, l_arh], transcriptions=[tr_tinf, tr_arh], prose_only=True, require_text=True)
+    assert [ln.id for ln in prose_lines] == ["tinf:p01-001", "arh-programski:p01-001"]
+
+    # 2. Explicitly requesting both prose and code keeps the code line too.
+    both_lines = load_dataset(
+        [l_tinf, l_arh],
+        transcriptions=[tr_tinf, tr_arh],
+        kinds=("prose", "code"),
+        prose_only=True,
+        require_text=True,
+    )
+    assert [ln.id for ln in both_lines] == ["tinf:p01-001", "arh-programski:p01-001", "arh-programski:p01-002"]
+
+    # 3. CLI default `--kinds` is prose only and prints counts per kind and per document.
+    mod = _load_finetune_script_module()
+    captured: list[TextLine] = []
+
+    def fake_finetune(target_lines, cfg, **kwargs):
+        captured.clear()
+        captured.extend(target_lines)
+        return {"ok": True}
+
+    monkeypatch.setattr(mod, "finetune_scrawler", fake_finetune)
+    rc = mod.main(
+        [
+            "--name", "writer-kind",
+            "--lines", str(l_tinf), str(l_arh),
+            "--transcriptions", str(tr_tinf), str(tr_arh),
+            "--steps", "1",
+        ]
+    )
+    assert rc == 0
+    assert [ln.id for ln in captured] == ["tinf:p01-001", "arh-programski:p01-001"]
+    out = capsys.readouterr().out
+    assert "prose" in out and "code" in out
+    assert "tinf" in out and "arh-programski" in out
+    assert "kept=2" in out
+
+    # 4. CLI with `--kinds prose code` keeps the code line as well.
+    rc2 = mod.main(
+        [
+            "--name", "writer-kind",
+            "--lines", str(l_tinf), str(l_arh),
+            "--transcriptions", str(tr_tinf), str(tr_arh),
+            "--kinds", "prose", "code",
+            "--steps", "1",
+        ]
+    )
+    assert rc2 == 0
+    assert [ln.id for ln in captured] == ["tinf:p01-001", "arh-programski:p01-001", "arh-programski:p01-002"]
+    out2 = capsys.readouterr().out
+    assert "kept=3" in out2
+
+
+def test_multidoc_retci_json_unique_prefixed_ids_transcriptions_and_holdout(tmp_path, monkeypatch, capsys):
+    d_baze = tmp_path / "baze"
+    d_num = tmp_path / "nummat"
+    d_baze.mkdir()
+    d_num.mkdir()
+
+    l_baze = d_baze / "retci.json"
+    tr_baze = d_baze / "transkripcija.json"
+    l_num = d_num / "retci.json"
+    tr_num = d_num / "transkripcija.json"
+
+    l_baze.write_text(
+        json.dumps(
+            [
+                {"id": "p01-001", "page": 1, "strokes": [s.tolist() for s in _sample_strokes()]},
+                {"id": "p01-002", "page": 1, "strokes": [s.tolist() for s in _sample_strokes(offset_y=30.0)]},
+            ]
+        ),
+        encoding="utf-8",
+    )
+    tr_baze.write_text(
+        json.dumps(
+            {
+                "lines": {
+                    "p01-001": "Operacije nad relacijom u bazama podataka",
+                    "p01-002": "Prirodno spajanje tablica po kljucu",
+                },
+                "kind": {"p01-001": "prose", "p01-002": "prose"},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    l_num.write_text(
+        json.dumps(
+            [
+                {"id": "p01-001", "page": 1, "strokes": [s.tolist() for s in _sample_strokes()]},
+                {"id": "p01-002", "page": 1, "strokes": [s.tolist() for s in _sample_strokes(offset_y=30.0)]},
+                {"id": "p02-001", "page": 2, "strokes": [s.tolist() for s in _sample_strokes(offset_y=60.0)]},
+            ]
+        ),
+        encoding="utf-8",
+    )
+    tr_num.write_text(
+        json.dumps(
+            {
+                "lines": {
+                    "p01-001": "Numericka analiza i aproksimacija funkcija",
+                    "p01-002": "Pogreska zaokruzivanja u pokretnom zarezu",
+                    "p02-001": "Iterativna metoda za sustav jednadzbi",
+                },
+                "kind": {"p01-001": "prose", "p01-002": "prose", "p02-001": "prose"},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    # 1. Multiple retci.json files get unique `<document>:pPP-NNN` IDs and per-document transcriptions.
+    lines = load_dataset([l_baze, l_num], transcriptions=[tr_baze, tr_num], require_text=True)
+    ids = [ln.id for ln in lines]
+    assert ids == ["baze:p01-001", "baze:p01-002", "nummat:p01-001", "nummat:p01-002", "nummat:p02-001"]
+    assert len(set(ids)) == len(ids)
+    by_id = {ln.id: ln.text for ln in lines}
+    assert by_id["baze:p01-001"].startswith("Operacije nad relacijom")
+    assert by_id["nummat:p01-001"].startswith("Numericka analiza")
+
+    # Even if transcription files are passed in a different order from --lines,
+    # sibling files in distinct document folders still pair with their own document.
+    lines_reordered = load_dataset([l_baze, l_num], transcriptions=[tr_num, tr_baze], require_text=True)
+    by_id_reordered = {ln.id: ln.text for ln in lines_reordered}
+    assert by_id_reordered["baze:p01-001"].startswith("Operacije nad relacijom")
+    assert by_id_reordered["nummat:p01-001"].startswith("Numericka analiza")
+
+    # 2. CLI `--holdout-ids` with prefixed ID excludes only that document's line.
+    mod = _load_finetune_script_module()
+    captured: list[TextLine] = []
+
+    def fake_finetune(target_lines, cfg, **kwargs):
+        captured.clear()
+        captured.extend(target_lines)
+        return {"ok": True}
+
+    monkeypatch.setattr(mod, "finetune_scrawler", fake_finetune)
+    rc = mod.main(
+        [
+            "--name", "writer-ids",
+            "--lines", str(l_baze), str(l_num),
+            "--transcriptions", str(tr_baze), str(tr_num),
+            "--holdout-ids", "baze:p01-001",
+            "--steps", "1",
+        ]
+    )
+    assert rc == 0
+    assert [ln.id for ln in captured] == ["baze:p01-002", "nummat:p01-001", "nummat:p01-002", "nummat:p02-001"]
+    capsys.readouterr()
+
+    # 3. Ambiguous unprefixed `--holdout-ids p01-001` across multiple documents fails with a clear error.
+    rc_ambig = mod.main(
+        [
+            "--name", "writer-ids",
+            "--lines", str(l_baze), str(l_num),
+            "--transcriptions", str(tr_baze), str(tr_num),
+            "--holdout-ids", "p01-001",
+            "--steps", "1",
+        ]
+    )
+    assert rc_ambig != 0
+    err = capsys.readouterr().err
+    assert "p01-001" in err
+    assert "baze:p01-001" in err and "nummat:p01-001" in err
+
+    # 4. Single document accepts both unprefixed and prefixed `--holdout-ids`.
+    rc_single_unpref = mod.main(
+        [
+            "--name", "writer-one",
+            "--lines", str(l_baze),
+            "--transcriptions", str(tr_baze),
+            "--holdout-ids", "p01-001",
+            "--steps", "1",
+        ]
+    )
+    assert rc_single_unpref == 0
+    assert len(captured) == 1 and captured[0].text.startswith("Prirodno spajanje")
+    capsys.readouterr()
+
+    rc_single_pref = mod.main(
+        [
+            "--name", "writer-one",
+            "--lines", str(l_baze),
+            "--transcriptions", str(tr_baze),
+            "--holdout-ids", "baze:p01-002",
+            "--steps", "1",
+        ]
+    )
+    assert rc_single_pref == 0
+    assert len(captured) == 1 and captured[0].text.startswith("Operacije nad relacijom")
+    capsys.readouterr()
+
+    # 5. Direct unit checks for resolve_holdout_ids, JSONL kind loading, and DatasetStats.
+    from deepcursive.textmodel import DatasetStats, load_transcriptions_with_kinds, resolve_holdout_ids
+
+    with pytest.raises(ValueError, match="ambiguous holdout ID 'p01-001'"):
+        resolve_holdout_ids(lines, ["p01-001"])
+    assert resolve_holdout_ids(lines, ["baze:p01-001"]) == {"baze:p01-001"}
+    assert resolve_holdout_ids(lines, ["p02-001"]) == {"nummat:p02-001"}
+
+    jsonl_tr = tmp_path / "kinds.jsonl"
+    jsonl_tr.write_text(
+        json.dumps({"id": "p01-001", "text": "return 0;", "kind": "code"}) + "\n"
+        + json.dumps({"id": "p01-002", "text": "Obican redak proze"}) + "\n",
+        encoding="utf-8",
+    )
+    t_map, k_map = load_transcriptions_with_kinds(jsonl_tr)
+    assert t_map == {"p01-001": "return 0;", "p01-002": "Obican redak proze"}
+    assert k_map == {"p01-001": "code"}
+
+    st = DatasetStats()
+    kept_st = load_dataset(
+        [l_baze, l_num],
+        transcriptions=[tr_baze, tr_num],
+        prose_only=True,
+        require_text=True,
+        holdout_ids=["baze:p01-001"],
+        stats=st,
+    )
+    assert len(kept_st) == 4 and st.kept == 4 and st.dropped_holdout == 1
+    assert st.by_document["baze"].kept == 1 and st.by_document["baze"].dropped_holdout == 1
+    assert st.by_document["nummat"].kept == 3 and st.by_kind["prose"].kept == 4

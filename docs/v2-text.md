@@ -82,14 +82,20 @@ Built into `deepcursive.textmodel.training` and `scripts/finetune_text.py`:
 
 ## 4. Fine-Tuning Command (M4 MPS, ready once GPU is free)
 
+Multi-document dataset loading (`deepcursive.textmodel.dataset.load_dataset` and `scripts/finetune_text.py`):
+- **Line kinds (`--kinds prose [code]`):** transcription files may carry a per-line `kind` mapping (e.g. `"kind": {"p01-001": "prose", "p11-004": "code"}` in JSON or `"kind"` per JSONL row); lines without a `kind` default to `prose`. `scripts/finetune_text.py` defaults to `--kinds prose` (keeping code lines out of prose training unless `--kinds prose code` is explicitly passed) and prints a per-kind and per-document summary of kept and discarded lines before training starts.
+- **Unique multi-document IDs & per-document transcriptions:** when multiple line files (such as several `retci.json` files in per-document folders) are loaded together, unprefixed line IDs are automatically prefixed with their document label (`<document>:pPP-NNN`, matching `lines.jsonl` — e.g. `baze:p11-021`, `nummat:p45-012`), and transcriptions are paired per document so overlapping `pPP-NNN` IDs never collide in `--holdout-ids` or CTC duration alignment.
+- **Holdout IDs (`--holdout-ids`):** accepts prefixed `<document>:pPP-NNN` IDs (recommended for multi-document runs) as well as unprefixed `pPP-NNN` IDs when unambiguous (e.g. a single document). An ambiguous unprefixed ID that matches multiple documents exits with an error listing the conflicting prefixed IDs.
+
 Personal fine-tuning (single writer, one or more documents):
 
 ```bash
 PYTHONPATH=src data/ext/venv-text/bin/python scripts/finetune_text.py \
   --name my-hand \
-  --lines path/to/notes.pdf \
-  --transcriptions path/to/transcriptions.json \
-  --holdout-ids p01-005 p02-010 \
+  --lines path/to/doc1/retci.json path/to/doc2/retci.json \
+  --transcriptions path/to/doc1/transkripcija.json path/to/doc2/transkripcija.json \
+  --kinds prose \
+  --holdout-ids doc1:p01-005 doc2:p02-010 \
   --steps 2000 --batch-size 4 --grad-accum 4 \
   --lr 1e-4 --new-token-lr-mult 3.0 --warmup-steps 50 \
   --planner-steps 300 --sample-every 250 --save-every 250 \
