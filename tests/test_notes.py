@@ -138,3 +138,26 @@ def test_write_text_lines_jsonl_and_png(pages, tmp_path):
         assert set(rec) >= {"id", "page", "bbox", "strokes", "strokes_norm", "flags", "clean",
                             "normalization", "kinds", "stroke_ids"}
         assert (tmp_path / "img" / f"{rec['id']}.png").is_file()
+
+
+def test_wide_radical_is_not_cut_as_diagram(synthetic_bank):
+    from deepcursive.notes import is_diagram_stroke
+    from notes_sim import write_formula
+
+    u = 10.0
+    # Wide radical \sqrt{a+b+c}: width 6u, height 1.2u, hook + overline length ~72.
+    assert not is_diagram_stroke((0.0, 0.0, 60.0, 12.0), 72.0, u)
+    # Straight diagonal line of the same box has length ~61.2 < w + 0.6*h -> still a diagram stroke.
+    diag = np.array([[0.0, 0.0], [60.0, 12.0]])
+    assert is_diagram_stroke((0.0, 0.0, 60.0, 12.0), float(np.hypot(60.0, 12.0)), u, points=diag)
+    # Very wide stroke (> 12u) is still a diagram stroke.
+    assert is_diagram_stroke((0.0, 0.0, 140.0, 12.0), 155.0, u)
+
+    # Full page segmentation: a wide single-stroke radical over "a+b+c" stays in the FORMULA chunk.
+    sim = write_formula("a+b+c", synthetic_bank, np.random.default_rng(0), size=16.0, origin=(50.0, 100.0))
+    pts = np.concatenate(sim.strokes)
+    x0, y0 = pts.min(axis=0)
+    x1, y1 = pts.max(axis=0)
+    rad = np.array([[x0 - 12.0, 0.5 * (y0 + y1)], [x0 - 8.0, y1 + 1.0], [x0 - 4.0, y0 - 4.0], [x1 + 3.0, y0 - 4.0]])
+    chunks, _ = segment_page([rad] + list(sim.strokes), unit=u)
+    assert len(chunks) == 1 and chunks[0].kind == FORMULA

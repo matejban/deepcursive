@@ -124,11 +124,33 @@ def is_flat(box, unit: float) -> bool:
     return h < 0.3 * unit and w > 2.5 * max(h, 0.2)
 
 
-def is_diagram_stroke(box, length: float, unit: float) -> bool:
-    """:func:`is_long`, except a flat bar of formula width (a fraction bar)."""
+def is_radical_stroke(box, length: float, unit: float, points: np.ndarray | None = None) -> bool:
+    """A wide one-stroke square-root sign (left hook + top overline of formula width)."""
+    w, h = box[2] - box[0], box[3] - box[1]
+    if not (w <= 12.0 * unit and 0.3 * unit <= h <= 2.5 * unit and w >= 2.0 * h):
+        return False
+    if length < w + 0.6 * h:
+        return False
+    if points is None:
+        return True
+    p = _pts(points)
+    if len(p) < 3:
+        return False
+    left = p[p[:, 0] <= box[0] + 0.35 * w]
+    right = p[p[:, 0] >= box[0] + 0.35 * w]
+    if not len(left) or not len(right):
+        return False
+    # Left hook drops near the bottom of the box; right overline runs along the top.
+    return bool(left[:, 1].max() >= box[1] + 0.65 * h and right[:, 1].max() <= box[1] + 0.4 * h)
+
+
+def is_diagram_stroke(box, length: float, unit: float, points: np.ndarray | None = None) -> bool:
+    """:func:`is_long`, except a flat fraction bar or a wide radical of formula width."""
     if not is_long(box, length, unit):
         return False
-    return not (is_flat(box, unit) and box[2] - box[0] <= 12.0 * unit)
+    if is_flat(box, unit) and box[2] - box[0] <= 12.0 * unit:
+        return False
+    return not is_radical_stroke(box, length, unit, points)
 
 
 def chunk_strokes(
@@ -156,7 +178,7 @@ def chunk_strokes(
     cur_long = False
     for i in range(len(strokes)):
         box = tuple(float(v) for v in boxes[i])
-        long_ = is_diagram_stroke(box, lengths[i], unit)
+        long_ = is_diagram_stroke(box, lengths[i], unit, strokes[i])
         if cur is not None and not long_ and not cur_long:
             # Near the last few strokes written, not just the chunk: a new
             # line that starts back at the margin is below the chunk's box
@@ -205,7 +227,7 @@ def chunk_features(chunk: Chunk, strokes: Sequence, unit: float) -> dict:
     # Strokes that are long relative to their own box: wiggly cursive.
     diag = np.hypot(boxes[:, 2] - boxes[:, 0], boxes[:, 3] - boxes[:, 1]) + 1e-9
     wiggle = float(np.median(lengths[real] / diag[real])) if n_real else 0.0
-    n_long = int(sum(is_diagram_stroke(tuple(b), l, unit) for b, l in zip(boxes, lengths)))
+    n_long = int(sum(is_diagram_stroke(tuple(b), l, unit, s) for b, l, s in zip(boxes, lengths, sub)))
     return {
         "strokes": len(idx),
         "real_strokes": n_real,
