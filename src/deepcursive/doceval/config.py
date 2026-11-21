@@ -212,11 +212,10 @@ class EvalTargets:
     max_scaled: int = 0
     max_table_cells_diff: int = 0
     # Group 4 (hard + soft/informative)
-    max_out_of_margin: int = 0
-    include_margin_jitter: bool = True
-    margin_tolerance_pt: float = 1.0
+    max_page_edge_violations: int = 0
     min_page_edge_pt: float = 6.0
     max_out_of_nominal_margin_ink_share: float = 0.02
+    max_out_of_nominal_margin_max_pt: float | None = None
     max_ink_overlaps: int = 0
     min_ink_distance_pt: float = 0.5
     max_block_overlaps: int | None = None
@@ -257,6 +256,10 @@ def load_targets(path: str | Path | None = None) -> EvalTargets:
         return _section(soft, name)
 
     unmeasured = _section(data, "unmeasured_groups")
+    edge_cfg = h("layout.page_edge_violations")
+    nom_max_cfg = s("layout.out_of_nominal_margin_max_pt")
+    raw_nom_max = nom_max_cfg.get("max", None)
+    max_nom_max_pt = None if raw_nom_max is None else float(raw_nom_max)
     block_ov_cfg = s("layout.block_overlaps") or h("layout.block_overlaps")
     raw_max_block_ov = block_ov_cfg.get("max", None)
     max_block_ov = None if raw_max_block_ov is None else int(raw_max_block_ov)
@@ -267,13 +270,12 @@ def load_targets(path: str | Path | None = None) -> EvalTargets:
         max_raw=int(h("content.raw").get("max", 0)),
         max_scaled=int(h("content.scaled").get("max", 0)),
         max_table_cells_diff=int(h("content.table_cells_diff").get("max", 0)),
-        max_out_of_margin=int(h("layout.out_of_margin").get("max", 0)),
-        include_margin_jitter=bool(h("layout.out_of_margin").get("include_margin_jitter", True)),
-        margin_tolerance_pt=float(h("layout.out_of_margin").get("tolerance_pt", 1.0)),
-        min_page_edge_pt=float(h("layout.out_of_margin").get("min_page_edge_pt", 6.0)),
+        max_page_edge_violations=int(edge_cfg.get("max", 0)),
+        min_page_edge_pt=float(edge_cfg.get("min_page_edge_pt", 6.0)),
         max_out_of_nominal_margin_ink_share=float(
             s("layout.out_of_nominal_margin_ink_share").get("max", 0.02)
         ),
+        max_out_of_nominal_margin_max_pt=max_nom_max_pt,
         max_ink_overlaps=int(h("layout.ink_overlaps").get("max", 0)),
         min_ink_distance_pt=float(h("layout.ink_overlaps").get("min_distance_pt", 0.5)),
         max_block_overlaps=max_block_ov,

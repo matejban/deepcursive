@@ -23,10 +23,9 @@ hard:
     max: 0
 
   # Group 4: Layout geometry
-  layout.out_of_margin:
+  # Hard threshold only catches defects: strokes clipped, outside page, or < 6 pt from page edge.
+  layout.page_edge_violations:
     max: 0
-    include_margin_jitter: true
-    tolerance_pt: 1.0
     min_page_edge_pt: 6.0
   layout.ink_overlaps:
     max: 0
@@ -37,9 +36,10 @@ hard:
     equals: true
 
 soft:
-  # Group 4: Nominal margin ink share, informative bbox overlaps, and grid alignment of line-start baselines
+  # Group 4: Nominal margin excursions (soft), informative bbox overlaps, and grid alignment of line-start baselines
   layout.out_of_nominal_margin_ink_share:
     max: 0.02
+  layout.out_of_nominal_margin_max_pt: {}
   layout.block_overlaps:
     min_overlap_pt: 1.0
   layout.baseline_within_limit_share:

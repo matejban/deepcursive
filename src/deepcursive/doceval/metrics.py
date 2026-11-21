@@ -118,7 +118,7 @@ class UnmeasuredGroup:
 
 @dataclass(frozen=True)
 class MarginViolation:
-    """One placed block that violates the hard margin or page-edge boundary."""
+    """One placed block with strokes closer than ``min_page_edge_pt`` to a page edge."""
 
     page: int  # 1-based for human readability
     block_index: int  # 0-based index in LayoutInfo.blocks
@@ -127,32 +127,28 @@ class MarginViolation:
     role: str
     stroke_count: int
     sides: tuple[str, ...]
-    max_overshoot_pt: float  # beyond expanded/clamped hard margin
-    nominal_overshoot_pt: float  # beyond nominal margin (without expansion)
+    max_intrusion_pt: float  # penetration into the < min_page_edge_pt page-edge zone
+    nominal_overshoot_pt: float  # beyond nominal margin
     min_page_edge_distance_pt: float
     bbox: tuple[float, float, float, float]
 
 
 @dataclass(frozen=True)
 class MarginMetrics:
-    out_of_margin: int
-    left_violations: int
-    right_violations: int
-    top_violations: int
-    bottom_violations: int
+    page_edge_violations: int
+    left_edge_violations: int
+    right_edge_violations: int
+    top_edge_violations: int
+    bottom_edge_violations: int
     outside_page: int
-    max_overshoot_pt: float
-    max_left_overshoot_pt: float
-    max_right_overshoot_pt: float
-    max_top_overshoot_pt: float
-    max_bottom_overshoot_pt: float
-    tolerance_pt: float = 1.0
-    margin_jitter_pt: float = 0.0
-    effective_tolerance_pt: float = 1.0
     min_page_edge_pt: float = 6.0
-    page_edge_violations: int = 0
     min_page_edge_distance_pt: float = math.inf
+    max_page_edge_intrusion_pt: float = 0.0
     nominal_out_of_margin: int = 0
+    nominal_left_violations: int = 0
+    nominal_right_violations: int = 0
+    nominal_top_violations: int = 0
+    nominal_bottom_violations: int = 0
     nominal_max_overshoot_pt: float = 0.0
     nominal_max_left_overshoot_pt: float = 0.0
     nominal_max_right_overshoot_pt: float = 0.0
@@ -226,44 +222,22 @@ class LayoutMetrics:
     baselines: BaselineMetrics
 
 
-def effective_margin_tolerance(
-    options: LayoutOptions,
-    tolerance_pt: float = 1.0,
-    *,
-    include_margin_jitter: bool = True,
-) -> float:
-    """Return total margin expansion in pt: ``(|options.margin_jitter| if enabled) + tolerance_pt``."""
-    jitter = abs(float(getattr(options, "margin_jitter", 0.0))) if include_margin_jitter else 0.0
-    return jitter + float(tolerance_pt)
-
-
 def margin_bounds(
     options: LayoutOptions,
     tolerance_pt: float = 0.0,
-    *,
-    include_margin_jitter: bool = False,
-    min_page_edge_pt: float = 0.0,
 ) -> tuple[float, float, float, float]:
-    """Allowed ``(left, top, right, bottom)`` ink box derived from :class:`LayoutOptions`.
+    """Nominal ``(left, top, right, bottom)`` margin box derived from :class:`LayoutOptions`.
 
     Horizontal nominal limits are ``[text_left, text_right]``; vertical nominal
     limits match the invariants enforced by :class:`~deepcursive.layout.PageBuilder`:
     ``(first_row - 1.2) * pitch`` at the top and ``page_height - 0.5 * pitch``
-    at the bottom. When ``include_margin_jitter`` is True, ``options.margin_jitter``
-    is added to ``tolerance_pt``; when ``min_page_edge_pt > 0``, the box is clamped
-    so no boundary comes closer than ``min_page_edge_pt`` to the page edges.
+    at the bottom.
     """
-    tol = effective_margin_tolerance(options, tolerance_pt, include_margin_jitter=include_margin_jitter)
+    tol = float(tolerance_pt)
     left = options.text_left - tol
     right = options.text_right + tol
     top = (options.first_row - 1.2) * options.pitch - tol
     bottom = options.page_height - 0.5 * options.pitch + tol
-    edge = max(0.0, float(min_page_edge_pt))
-    if edge > 0.0:
-        left = max(left, edge)
-        top = max(top, edge)
-        right = min(right, options.page_width - edge)
-        bottom = min(bottom, options.page_height - edge)
     return left, top, right, bottom
 
 
@@ -316,43 +290,34 @@ def measure_margins(
     pages: Sequence[Page] | Sequence[Sequence[np.ndarray]],
     options: LayoutOptions,
     *,
-    tolerance_pt: float = 1.0,
-    include_margin_jitter: bool = True,
     min_page_edge_pt: float = 6.0,
     blocks: Sequence[PlacedBlock] | None = None,
 ) -> MarginMetrics:
-    """Measure hard and soft margin metrics across all pages.
+    """Measure hard page-edge safety and soft nominal-margin metrics across all pages.
 
-    Hard threshold:
-        No stroke outside the nominal margin expanded by
-        ``(|options.margin_jitter| if include_margin_jitter else 0) + tolerance_pt``,
-        and never closer than ``min_page_edge_pt`` to any page edge.
+    Hard threshold (defects only):
+        No stroke may come closer than ``min_page_edge_pt`` (default 6 pt) to
+        any page edge (which also catches clipped ink or strokes outside the page).
 
-    Soft threshold:
-        Share of total stroke arc-length lying outside the unexpanded nominal
-        margin box, plus the maximum nominal overshoot in points.
+    Soft indicators (never fail exit code):
+        Share of total stroke arc-length lying outside the nominal margin box,
+        plus the maximum nominal overshoot in points.
     """
     nom_left, nom_top, nom_right, nom_bottom = margin_bounds(options, 0.0)
-    left, top, right, bottom = margin_bounds(
-        options,
-        tolerance_pt,
-        include_margin_jitter=include_margin_jitter,
-        min_page_edge_pt=min_page_edge_pt,
-    )
-    jitter_pt = abs(float(getattr(options, "margin_jitter", 0.0))) if include_margin_jitter else 0.0
-    eff_tol = effective_margin_tolerance(
-        options, tolerance_pt, include_margin_jitter=include_margin_jitter
-    )
     edge_lim = max(0.0, float(min_page_edge_pt))
+    safe_left = edge_lim
+    safe_top = edge_lim
+    safe_right = options.page_width - edge_lim
+    safe_bottom = options.page_height - edge_lim
 
-    out_total = 0
-    v_left = v_right = v_top = v_bottom = 0
     page_edge_violations = 0
+    e_left = e_right = e_top = e_bottom = 0
     outside_page = 0
-    max_l = max_r = max_t = max_b = 0.0
     min_edge_dist = math.inf
+    max_edge_intrusion = 0.0
 
     nom_out_total = 0
+    nom_v_left = nom_v_right = nom_v_top = nom_v_bottom = 0
     nom_max_l = nom_max_r = nom_max_t = nom_max_b = 0.0
     total_ink_len = 0.0
     nom_out_ink_len = 0.0
@@ -366,7 +331,7 @@ def measure_margins(
             x0, y0 = float(pts[:, 0].min()), float(pts[:, 1].min())
             x1, y1 = float(pts[:, 0].max()), float(pts[:, 1].max())
 
-            # Nominal margin checks (no expansion)
+            # Soft nominal margin indicators (no expansion)
             ndl = max(0.0, nom_left - x0)
             ndr = max(0.0, x1 - nom_right)
             ndt = max(0.0, nom_top - y0)
@@ -375,12 +340,16 @@ def measure_margins(
                 ndl > _MARGIN_EPS or ndr > _MARGIN_EPS or ndt > _MARGIN_EPS or ndb > _MARGIN_EPS
             )
             if ndl > _MARGIN_EPS:
+                nom_v_left += 1
                 nom_max_l = max(nom_max_l, ndl)
             if ndr > _MARGIN_EPS:
+                nom_v_right += 1
                 nom_max_r = max(nom_max_r, ndr)
             if ndt > _MARGIN_EPS:
+                nom_v_top += 1
                 nom_max_t = max(nom_max_t, ndt)
             if ndb > _MARGIN_EPS:
+                nom_v_bottom += 1
                 nom_max_b = max(nom_max_b, ndb)
             if is_nom_out:
                 nom_out_total += 1
@@ -392,38 +361,25 @@ def measure_margins(
             else:
                 total_ink_len += _stroke_length(pts)
 
-            # Distance to page edges [0, page_width] x [0, page_height]
+            # Hard page-edge guard: no stroke closer than min_page_edge_pt to page edges
             edge_dist = min(x0, options.page_width - x1, y0, options.page_height - y1)
             min_edge_dist = min(min_edge_dist, edge_dist)
-            is_edge_viol = edge_lim > 0.0 and edge_dist < edge_lim - _MARGIN_EPS
-            if is_edge_viol:
+            el = max(0.0, safe_left - x0)
+            er = max(0.0, x1 - safe_right)
+            et = max(0.0, safe_top - y0)
+            eb = max(0.0, y1 - safe_bottom)
+            if el > _MARGIN_EPS:
+                e_left += 1
+            if er > _MARGIN_EPS:
+                e_right += 1
+            if et > _MARGIN_EPS:
+                e_top += 1
+            if eb > _MARGIN_EPS:
+                e_bottom += 1
+            intrusion = max(el, er, et, eb)
+            if intrusion > _MARGIN_EPS:
                 page_edge_violations += 1
-
-            # Hard margin checks (expanded by margin_jitter + tolerance_pt, clamped to min_page_edge_pt)
-            dl = max(0.0, left - x0)
-            dr = max(0.0, x1 - right)
-            dt = max(0.0, top - y0)
-            db = max(0.0, y1 - bottom)
-            if dl > _MARGIN_EPS:
-                v_left += 1
-                max_l = max(max_l, dl)
-            if dr > _MARGIN_EPS:
-                v_right += 1
-                max_r = max(max_r, dr)
-            if dt > _MARGIN_EPS:
-                v_top += 1
-                max_t = max(max_t, dt)
-            if db > _MARGIN_EPS:
-                v_bottom += 1
-                max_b = max(max_b, db)
-            if (
-                dl > _MARGIN_EPS
-                or dr > _MARGIN_EPS
-                or dt > _MARGIN_EPS
-                or db > _MARGIN_EPS
-                or is_edge_viol
-            ):
-                out_total += 1
+                max_edge_intrusion = max(max_edge_intrusion, intrusion)
             if (
                 x0 < -_MARGIN_EPS
                 or x1 > options.page_width + _MARGIN_EPS
@@ -443,7 +399,7 @@ def measure_margins(
                 continue
             b_viol_strokes = 0
             b_sides: set[str] = set()
-            b_max_ov = 0.0
+            b_max_intrusion = 0.0
             b_nom_ov = 0.0
             b_min_edge = math.inf
             for stroke in blk.strokes:
@@ -452,31 +408,23 @@ def measure_margins(
                     continue
                 x0, y0 = float(pts[:, 0].min()), float(pts[:, 1].min())
                 x1, y1 = float(pts[:, 0].max()), float(pts[:, 1].max())
-                dl = max(0.0, left - x0)
-                dr = max(0.0, x1 - right)
-                dt = max(0.0, top - y0)
-                db = max(0.0, y1 - bottom)
-                edge_dist = min(x0, options.page_width - x1, y0, options.page_height - y1)
-                is_edge_viol = edge_lim > 0.0 and edge_dist < edge_lim - _MARGIN_EPS
-                if (
-                    dl > _MARGIN_EPS
-                    or dr > _MARGIN_EPS
-                    or dt > _MARGIN_EPS
-                    or db > _MARGIN_EPS
-                    or is_edge_viol
-                ):
+                el = max(0.0, safe_left - x0)
+                er = max(0.0, x1 - safe_right)
+                et = max(0.0, safe_top - y0)
+                eb = max(0.0, y1 - safe_bottom)
+                intrusion = max(el, er, et, eb)
+                if intrusion > _MARGIN_EPS:
                     b_viol_strokes += 1
-                    if dl > _MARGIN_EPS:
+                    if el > _MARGIN_EPS:
                         b_sides.add("left")
-                    if dr > _MARGIN_EPS:
+                    if er > _MARGIN_EPS:
                         b_sides.add("right")
-                    if dt > _MARGIN_EPS:
+                    if et > _MARGIN_EPS:
                         b_sides.add("top")
-                    if db > _MARGIN_EPS:
+                    if eb > _MARGIN_EPS:
                         b_sides.add("bottom")
-                    if is_edge_viol:
-                        b_sides.add("page_edge")
-                    b_max_ov = max(b_max_ov, dl, dr, dt, db)
+                    edge_dist = min(x0, options.page_width - x1, y0, options.page_height - y1)
+                    b_max_intrusion = max(b_max_intrusion, intrusion)
                     ndl = max(0.0, nom_left - x0)
                     ndr = max(0.0, x1 - nom_right)
                     ndt = max(0.0, nom_top - y0)
@@ -485,7 +433,7 @@ def measure_margins(
                     b_min_edge = min(b_min_edge, edge_dist)
             if b_viol_strokes > 0:
                 ordered_sides = tuple(
-                    s for s in ("left", "right", "top", "bottom", "page_edge") if s in b_sides
+                    s for s in ("left", "right", "top", "bottom") if s in b_sides
                 )
                 violations.append(
                     MarginViolation(
@@ -496,7 +444,7 @@ def measure_margins(
                         role=blk.role,
                         stroke_count=b_viol_strokes,
                         sides=ordered_sides,
-                        max_overshoot_pt=b_max_ov,
+                        max_intrusion_pt=b_max_intrusion,
                         nominal_overshoot_pt=b_nom_ov,
                         min_page_edge_distance_pt=b_min_edge,
                         bbox=blk.bbox,
@@ -505,24 +453,20 @@ def measure_margins(
 
     nom_share = nom_out_ink_len / total_ink_len if total_ink_len > 0.0 else 0.0
     return MarginMetrics(
-        out_of_margin=out_total,
-        left_violations=v_left,
-        right_violations=v_right,
-        top_violations=v_top,
-        bottom_violations=v_bottom,
-        outside_page=outside_page,
-        max_overshoot_pt=max(max_l, max_r, max_t, max_b),
-        max_left_overshoot_pt=max_l,
-        max_right_overshoot_pt=max_r,
-        max_top_overshoot_pt=max_t,
-        max_bottom_overshoot_pt=max_b,
-        tolerance_pt=float(tolerance_pt),
-        margin_jitter_pt=jitter_pt,
-        effective_tolerance_pt=eff_tol,
-        min_page_edge_pt=edge_lim,
         page_edge_violations=page_edge_violations,
+        left_edge_violations=e_left,
+        right_edge_violations=e_right,
+        top_edge_violations=e_top,
+        bottom_edge_violations=e_bottom,
+        outside_page=outside_page,
+        min_page_edge_pt=edge_lim,
         min_page_edge_distance_pt=min_edge_dist,
+        max_page_edge_intrusion_pt=max_edge_intrusion,
         nominal_out_of_margin=nom_out_total,
+        nominal_left_violations=nom_v_left,
+        nominal_right_violations=nom_v_right,
+        nominal_top_violations=nom_v_top,
+        nominal_bottom_violations=nom_v_bottom,
         nominal_max_overshoot_pt=max(nom_max_l, nom_max_r, nom_max_t, nom_max_b),
         nominal_max_left_overshoot_pt=nom_max_l,
         nominal_max_right_overshoot_pt=nom_max_r,
@@ -904,8 +848,6 @@ def measure_layout(
     pages: Sequence[Page],
     layout_info: LayoutInfo,
     *,
-    margin_tolerance_pt: float = 1.0,
-    include_margin_jitter: bool = True,
     min_page_edge_pt: float = 6.0,
     min_ink_distance_pt: float = 0.5,
     min_overlap_pt: float = 1.0,
@@ -916,8 +858,6 @@ def measure_layout(
         margins=measure_margins(
             pages,
             layout_info.options,
-            tolerance_pt=margin_tolerance_pt,
-            include_margin_jitter=include_margin_jitter,
             min_page_edge_pt=min_page_edge_pt,
             blocks=layout_info.blocks,
         ),

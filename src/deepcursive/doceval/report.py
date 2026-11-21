@@ -26,7 +26,7 @@ def _margin_violation_to_dict(v: MarginViolation) -> dict[str, Any]:
         "role": v.role,
         "stroke_count": v.stroke_count,
         "sides": list(v.sides),
-        "max_overshoot_pt": round(v.max_overshoot_pt, 3),
+        "max_intrusion_pt": round(v.max_intrusion_pt, 3),
         "nominal_overshoot_pt": round(v.nominal_overshoot_pt, 3),
         "min_page_edge_distance_pt": _clean_float(v.min_page_edge_distance_pt, 3),
         "bbox": [round(val, 2) for val in v.bbox],
@@ -121,24 +121,20 @@ def _seed_to_dict(sr: SeedReport) -> dict[str, Any]:
             },
             "4_layout": {
                 "margins": {
-                    "out_of_margin": m.out_of_margin,
-                    "left_violations": m.left_violations,
-                    "right_violations": m.right_violations,
-                    "top_violations": m.top_violations,
-                    "bottom_violations": m.bottom_violations,
                     "page_edge_violations": m.page_edge_violations,
+                    "left_edge_violations": m.left_edge_violations,
+                    "right_edge_violations": m.right_edge_violations,
+                    "top_edge_violations": m.top_edge_violations,
+                    "bottom_edge_violations": m.bottom_edge_violations,
                     "outside_page": m.outside_page,
-                    "max_overshoot_pt": round(m.max_overshoot_pt, 3),
-                    "max_left_overshoot_pt": round(m.max_left_overshoot_pt, 3),
-                    "max_right_overshoot_pt": round(m.max_right_overshoot_pt, 3),
-                    "max_top_overshoot_pt": round(m.max_top_overshoot_pt, 3),
-                    "max_bottom_overshoot_pt": round(m.max_bottom_overshoot_pt, 3),
-                    "min_page_edge_distance_pt": _clean_float(m.min_page_edge_distance_pt, 3),
-                    "margin_jitter_pt": round(m.margin_jitter_pt, 3),
-                    "tolerance_pt": m.tolerance_pt,
-                    "effective_tolerance_pt": round(m.effective_tolerance_pt, 3),
                     "min_page_edge_pt": m.min_page_edge_pt,
+                    "min_page_edge_distance_pt": _clean_float(m.min_page_edge_distance_pt, 3),
+                    "max_page_edge_intrusion_pt": round(m.max_page_edge_intrusion_pt, 3),
                     "nominal_out_of_margin": m.nominal_out_of_margin,
+                    "nominal_left_violations": m.nominal_left_violations,
+                    "nominal_right_violations": m.nominal_right_violations,
+                    "nominal_top_violations": m.nominal_top_violations,
+                    "nominal_bottom_violations": m.nominal_bottom_violations,
                     "nominal_max_overshoot_pt": round(m.nominal_max_overshoot_pt, 3),
                     "nominal_max_left_overshoot_pt": round(m.nominal_max_left_overshoot_pt, 3),
                     "nominal_max_right_overshoot_pt": round(m.nominal_max_right_overshoot_pt, 3),
@@ -262,6 +258,8 @@ def _fmt_value(check: MetricCheck) -> str:
     if isinstance(val, float):
         if check.key in ("layout.baseline_within_limit_share", "layout.out_of_nominal_margin_ink_share"):
             return f"{val * 100:.2f} %"
+        if check.key == "layout.out_of_nominal_margin_max_pt":
+            return f"{val:.2f} pt"
         if check.key == "layout.line_slope_deg":
             return f"{val:.2f}°"
         if check.key == "speed.seconds_per_page":
@@ -316,7 +314,7 @@ def _render_seed_md(sr: SeedReport) -> list[str]:
             shown_m = sr.layout.margins.violations[:10]
             m_parts = [
                 f"str. {v.page} blok #{v.page_block_index} ({v.kind}{'/' + v.role if v.role else ''}, "
-                f"izvan proš. +{v.max_overshoot_pt:.2f} pt, izvan naz. {v.nominal_overshoot_pt:.2f} pt)"
+                f"rub {v.min_page_edge_distance_pt:.2f} pt, izvan naz. {v.nominal_overshoot_pt:.2f} pt)"
                 for v in shown_m
             ]
             more_m = (
@@ -324,7 +322,7 @@ def _render_seed_md(sr: SeedReport) -> list[str]:
                 if len(sr.layout.margins.violations) > len(shown_m)
                 else ""
             )
-            lines.append(f"- Blokovi izvan proširene margine: {', '.join(m_parts)}{more_m}")
+            lines.append(f"- Blokovi preblizu rubu stranice: {', '.join(m_parts)}{more_m}")
         if sr.layout.ink_overlaps.violations:
             shown = sr.layout.ink_overlaps.violations[:10]
             parts = [

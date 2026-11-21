@@ -211,35 +211,39 @@ def evaluate_seed_metrics(
             )
         )
 
-    # Group 4: Layout (margins + true ink overlaps hard; nominal margin ink share & baseline start soft; bbox overlaps & line slope info)
+    # Group 4: Layout (page-edge guard + true ink overlaps hard; nominal margin excursions & baseline start soft; bbox overlaps & line slope info)
     m = layout.margins
-    if m.out_of_margin > 0:
+    min_edge_s = (
+        f"{m.min_page_edge_distance_pt:.2f} pt"
+        if m.min_page_edge_distance_pt < float("inf")
+        else "nema poteza"
+    )
+    if m.page_edge_violations > 0:
         viol_blocks_s = ""
         if m.violations:
             parts = [
-                f"str. {v.page} blok #{v.page_block_index} ({v.kind}{'/' + v.role if v.role else ''}, +{v.max_overshoot_pt:.2f} pt)"
+                f"str. {v.page} blok #{v.page_block_index} ({v.kind}{'/' + v.role if v.role else ''}, "
+                f"udalj. {v.min_page_edge_distance_pt:.2f} pt)"
                 for v in m.violations[:5]
             ]
             if len(m.violations) > 5:
                 parts.append(f"+{len(m.violations) - 5}")
             viol_blocks_s = f"; blokovi: {', '.join(parts)}"
-        margin_detail = (
-            f"L={m.left_violations}, D={m.right_violations}, G={m.top_violations}, "
-            f"Do={m.bottom_violations}, rub<{m.min_page_edge_pt:g}pt={m.page_edge_violations}, "
-            f"tol={m.effective_tolerance_pt:.2f} pt, maks. +{m.max_overshoot_pt:.2f} pt "
-            f"(izvan nazivne {m.nominal_max_overshoot_pt:.2f} pt){viol_blocks_s}"
+        edge_detail = (
+            f"L={m.left_edge_violations}, D={m.right_edge_violations}, G={m.top_edge_violations}, "
+            f"Do={m.bottom_edge_violations}, izvan str.={m.outside_page}, "
+            f"min. udalj. {min_edge_s}{viol_blocks_s}"
         )
     else:
-        margin_detail = (
-            f"tol={m.effective_tolerance_pt:.2f} pt ({m.margin_jitter_pt:g}+{m.tolerance_pt:g} pt), "
-            f"rub str. ≥ {m.min_page_edge_pt:g} pt"
-        )
+        edge_detail = f"min. udaljenost od ruba str. {min_edge_s} (granica ≥ {m.min_page_edge_pt:g} pt)"
     checks.append(
         MetricCheck(
-            4, "layout.out_of_margin", "Tinta izvan proširene margine (poteza)", m.out_of_margin,
-            f"≤ {targets.max_out_of_margin}", "hard",
-            m.out_of_margin <= targets.max_out_of_margin,
-            detail=margin_detail,
+            4, "layout.page_edge_violations",
+            f"Tinta preblizu rubu stranice (< {m.min_page_edge_pt:g} pt)",
+            m.page_edge_violations,
+            f"≤ {targets.max_page_edge_violations}", "hard",
+            m.page_edge_violations <= targets.max_page_edge_violations,
+            detail=edge_detail,
         )
     )
     nom_margin_detail = (
@@ -258,6 +262,36 @@ def evaluate_seed_metrics(
             detail=nom_margin_detail,
         )
     )
+    nom_max_detail = (
+        f"L={m.nominal_max_left_overshoot_pt:.2f}, D={m.nominal_max_right_overshoot_pt:.2f}, "
+        f"G={m.nominal_max_top_overshoot_pt:.2f}, Do={m.nominal_max_bottom_overshoot_pt:.2f} pt"
+        if m.nominal_max_overshoot_pt > 0.0
+        else "unutar nazivnih margina"
+    )
+    if targets.max_out_of_nominal_margin_max_pt is None:
+        checks.append(
+            MetricCheck(
+                4, "layout.out_of_nominal_margin_max_pt",
+                "Najveći izlazak izvan nazivne margine (pt)",
+                m.nominal_max_overshoot_pt,
+                "informativno",
+                "info",
+                None,
+                detail=nom_max_detail,
+            )
+        )
+    else:
+        checks.append(
+            MetricCheck(
+                4, "layout.out_of_nominal_margin_max_pt",
+                "Najveći izlazak izvan nazivne margine (pt)",
+                m.nominal_max_overshoot_pt,
+                f"≤ {targets.max_out_of_nominal_margin_max_pt:g} pt",
+                "soft",
+                m.nominal_max_overshoot_pt <= targets.max_out_of_nominal_margin_max_pt + 1e-12,
+                detail=nom_max_detail,
+            )
+        )
     ink_ov = layout.ink_overlaps
     ink_min_s = f"{ink_ov.min_distance_pt:.2f} pt" if ink_ov.min_distance_pt < float("inf") else "nema parova"
     ink_detail = f"min. udaljenost {ink_min_s}"
@@ -450,8 +484,6 @@ def evaluate_document(
         layout = measure_layout(
             res1.pages,
             res1.layout,
-            margin_tolerance_pt=targets.margin_tolerance_pt,
-            include_margin_jitter=targets.include_margin_jitter,
             min_page_edge_pt=targets.min_page_edge_pt,
             min_ink_distance_pt=targets.min_ink_distance_pt,
             min_overlap_pt=targets.min_overlap_pt,
