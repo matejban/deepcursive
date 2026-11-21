@@ -460,13 +460,17 @@ def test_weighted_coverage_includes_unknown_items_and_no_dataset_report(
 
 
 def test_examples_and_help_use_style_ime_placeholder():
+    import re
+
     cli_src = (REPO_ROOT / "scripts" / "bench.py").read_text(encoding="utf-8")
     bench_src = (REPO_ROOT / "src" / "deepcursive" / "bench.py").read_text(encoding="utf-8")
     assert "style:IME" in cli_src
-    assert "style:tinf" not in cli_src
-    assert "outputs/bench/tinf" not in cli_src
-    assert "style:tinf" not in bench_src
     assert "style:IME" in bench_src
+    # All literal style:<token> examples in CLI/bench code must use the IME placeholder
+    cli_style_refs = set(re.findall(r"style:[A-Za-z0-9_-]+", cli_src))
+    bench_style_refs = set(re.findall(r"style:[A-Za-z0-9_-]+", bench_src))
+    assert cli_style_refs == {"style:IME"}
+    assert bench_style_refs == {"style:IME"}
 
     with pytest.raises(ValueError, match="style:IME"):
         parse_system_spec("style:")
@@ -618,9 +622,15 @@ def test_benchmark_item_fixes_and_document3_breaks(tmp_path: Path, synthetic_ban
     assert syms["sym-acc-014"].carrier.startswith("a''")
 
     # Obsolete static personal-style column must be absent from symbols.tsv and SymbolBenchItem
-    sym_tsv_text = (REPO_ROOT / "bench" / "symbols.tsv").read_text(encoding="utf-8")
-    assert "in_tinf_bank" not in sym_tsv_text
-    assert not hasattr(syms["sym-dig-001"], "in_tinf_bank")
+    sym_lines = [
+        ln
+        for ln in (REPO_ROOT / "bench" / "symbols.tsv").read_text(encoding="utf-8").splitlines()
+        if ln.strip() and not ln.startswith("#")
+    ]
+    header_cols = sym_lines[0].split("\t")
+    assert len(header_cols) == 11
+    assert not any(col.endswith("_bank") for col in header_cols)
+    assert not any(f.endswith("_bank") for f in syms["sym-dig-001"].__dataclass_fields__)
 
     # All 3 benchmark documents (including document 3 with breakable long formula) pass --strict
     rep_docs = run_benchmark(
