@@ -81,7 +81,29 @@ def test_cut_lines_ground_truth_and_reading_order():
     assert res.lines[1].num_strokes == 4
     assert res.lines[2].num_strokes == 4
     assert res.lines[3].num_strokes == 5
-    assert [ln.id for ln in res.lines] == ["p01-001", "p01-002", "p01-003", "p01-004"]
+    assert [ln.id for ln in res.lines] == ["syn:p01-001", "syn:p01-002", "syn:p01-003", "syn:p01-004"]
+
+
+def test_cut_lines_drawing_filter_in_offset_raw_units_and_tiny_pt_scale():
+    # Finding 4a: InkML / raw coordinates shifted to large y (y ~ 5000) so page.height = 5100.
+    # A 0.067 * page_height floor (341.7) would disable drawing separation for a 35-unit tall brace
+    # when letters are 4 units tall. Thresholds estimated from letter height & line spacing must catch it.
+    base_pg = _make_synthetic_page(scale=0.5)  # letter height = 4.0, tall brace height = 60.0
+    shifted_strokes = [
+        InkStroke(points=s.points + np.array([2000.0, 5000.0]), width=s.width)
+        for s in base_pg.strokes
+    ]
+    shifted_pg = InkPage(index=0, width=2300.0, height=5100.0, strokes=shifted_strokes, unit="unknown")
+    res = cut_page_lines(shifted_pg, source="offset.inkml", fmt="inkml")
+    assert len(res.drawings) == 1
+    assert len(res.lines) == 4
+
+    # Finding 4b: tiny scale (0.05 -> letter height 0.4 pt) even when unit="pt" must not use a hardcoded 1.5 pt word gap.
+    tiny_pt_pg = _make_synthetic_page(scale=0.05)
+    tiny_pt_pg.unit = "pt"
+    res_tiny = cut_page_lines(tiny_pt_pg, source="tiny.pdf", fmt="pdf")
+    assert len(res_tiny.drawings) == 1
+    assert len(res_tiny.lines) == 4
 
 
 @pytest.mark.parametrize("scale", [0.05, 1.0, 10.0, 50.0])

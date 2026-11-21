@@ -80,6 +80,8 @@ class Line:
     format: str = ""
     unit: str = "pt"
     annotations: dict[str, str] = field(default_factory=dict)
+    #: Optional transcription (filled from ``--transcriptions``; empty when unknown).
+    text: str = ""
 
     @property
     def num_strokes(self) -> int:
@@ -100,6 +102,8 @@ class Line:
             "bbox": [round(float(v), precision) for v in self.bbox],
             "strokes": [np.round(p, precision).tolist() for p in self.strokes],
         }
+        if self.text:
+            rec["text"] = self.text
         if self.annotations:
             rec["annotations"] = dict(self.annotations)
         return rec
@@ -116,6 +120,7 @@ class Line:
             format=str(rec.get("format", "")),
             unit=str(rec.get("unit", "pt")),
             annotations=dict(rec.get("annotations", {})),
+            text=str(rec.get("text", "")),
         )
 
 
@@ -151,12 +156,16 @@ def _stroke_points(strokes: Sequence[PenStroke | InkStroke | np.ndarray], min_wi
     return out
 
 
-def estimate_stroke_scale(pts_list: Sequence[np.ndarray], *, fallback: float = 7.0) -> float:
+def estimate_stroke_scale(pts_list: Sequence[np.ndarray], *, fallback: float | None = None) -> float:
     """Estimate typical character stroke height from a sequence of strokes.
 
     Filters out tiny dots/dashes (below 15% of the non-zero median height) so
-    punctuation does not skew the scale downward.
+    punctuation does not skew the scale downward. The result is in the units
+    of the input coordinates; ``fallback`` is only used when no stroke has any
+    extent at all (default ``1.0``, i.e. unit-less).
     """
+    if fallback is None:
+        fallback = 1.0
     if not pts_list:
         return fallback
     hs = np.array([float(np.ptp(p[:, 1])) for p in pts_list], dtype=np.float64)
@@ -186,13 +195,11 @@ def cut_page_lines(
         pno = page_number if page_number is not None else page.index + 1
         allpts = _stroke_points(page.strokes, min_width=opts.min_width)
         unit = page.unit
-        page_height = page.height
         page_ann = dict(page.annotations)
     else:
         pno = page_number if page_number is not None else 1
         allpts = _stroke_points(page, min_width=opts.min_width)
         unit = "pt"
-        page_height = 0.0
         page_ann = {}
 
     if not allpts:
@@ -201,7 +208,7 @@ def cut_page_lines(
     # Estimate scale from this page for drawing separation, and use document-wide
     # scale (when available) for line geometry so sparse or heading-heavy pages
     # keep consistent gaps and row buckets.
-    page_scale = estimate_stroke_scale(allpts, fallback=doc_scale or 7.0)
+    page_scale = estimate_stroke_scale(allpts, fallback=doc_scale)
     draw_scale = page_scale if (len(allpts) >= opts.min_strokes_for_drawing_filter or doc_scale is None) else doc_scale
     scale = doc_scale if doc_scale is not None else page_scale
 
@@ -212,10 +219,9 @@ def cut_page_lines(
         if opts.max_stroke_height is not None:
             tall_thresh = opts.max_stroke_height
         else:
+            # Estimated from the handwriting itself (median letter height), never from the
+            # page size, so it also works for raw / offset InkML coordinates.
             tall_thresh = opts.drawing_height_ratio * draw_scale
-            # On full-size pages, guard against a tiny stroke median dropping normal tall letters.
-            if page_height > 0:
-                tall_thresh = max(tall_thresh, 0.067 * page_height)
         draw_set = {i for i, h in enumerate(hs) if h > tall_thresh}
 
     drawings = [allpts[i] for i in range(len(allpts)) if i in draw_set]
@@ -223,7 +229,7 @@ def cut_page_lines(
     if not pts:
         return PageLines(page=pno, lines=[], drawings=drawings, scale=scale)
 
-    # Scale-adaptive word gap (no hardcoded 1.5 pt floor for arbitrary units).
+    # Scale-adaptive word gap (no absolute floor: the unit may be points, pixels or raw device units).
     if opts.word_gap is not None:
         wgap = opts.word_gap
     else:
@@ -231,8 +237,6 @@ def cut_page_lines(
         all_med_h = text_hs[len(text_hs) // 2]
         base_h = all_med_h if all_med_h > 1e-6 else scale
         wgap = max(1e-6, opts.word_gap_ratio * base_h)
-        if unit == "pt":
-            wgap = max(1.5, wgap)
 
     words = group_words(pts, gap=wgap)
     wboxes = [_bbox([pts[i] for i in w]) for w in words]
@@ -303,6 +307,8 @@ def cut_page_lines(
         key=lambda k: (round(seg_boxes[k][3] / row_bucket), wboxes[segs[k][0]][0]),
     )
 
+    # Line IDs embed the source file stem (``<stem>:pNN-NNN``) so they stay unique across files.
+    id_prefix = f"{Path(source).stem}:" if source else ""
     lines: list[Line] = []
     for si, k in enumerate(order, 1):
         seg = segs[k]
@@ -310,7 +316,7 @@ def cut_page_lines(
         b = seg_boxes[k]
         lines.append(
             Line(
-                id=f"p{pno:02d}-{si:03d}",
+                id=f"{id_prefix}p{pno:02d}-{si:03d}",
                 page=pno,
                 index=si,
                 bbox=b,
@@ -430,13 +436,75 @@ def read_lines_jsonl(path: str | Path) -> list[Line]:
     return lines
 
 
+def load_transcriptions(path: str | Path) -> dict[str, str]:
+    """Load a ``line id -> text`` mapping from JSON or JSONL.
+
+    Accepted shapes: ``{"lines": {"p01-001": "text", ...}, "skip": [...]}``, a flat
+    ``{"p01-001": "text"}`` dict, or ``.jsonl`` with ``{"id": ..., "text": ...}`` per row
+    (this is also the shape of ``lines.jsonl`` itself). A top-level ``"source"`` /
+    ``"document"`` string prefixes unprefixed keys with ``<stem of source>:``.
+    """
+    p = Path(path)
+    if p.suffix.lower() == ".jsonl":
+        out: dict[str, str] = {}
+        with p.open(encoding="utf-8") as fh:
+            for raw in fh:
+                raw = raw.strip()
+                if not raw:
+                    continue
+                obj = json.loads(raw)
+                if isinstance(obj, dict) and "id" in obj and obj.get("text"):
+                    out[str(obj["id"])] = str(obj["text"])
+        return out
+    data = json.loads(p.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError(f"unsupported transcription file format in {p}")
+    doc_src = data.get("source") or data.get("document")
+    prefix = f"{Path(str(doc_src)).stem}:" if isinstance(doc_src, str) and doc_src.strip() else ""
+    raw_map = data["lines"] if isinstance(data.get("lines"), dict) else data
+    result: dict[str, str] = {}
+    for k, v in raw_map.items():
+        if not isinstance(v, str) or k in ("source", "document"):
+            continue
+        ks = str(k)
+        result[f"{prefix}{ks}" if prefix and ":" not in ks else ks] = v
+    return result
+
+
+def apply_transcriptions(
+    lines: Sequence[Line],
+    mapping: dict[str, str],
+    *,
+    allow_unprefixed: bool = False,
+) -> int:
+    """Set ``Line.text`` from ``mapping`` (keyed by line id); return the number of lines matched.
+
+    A line ``<stem>:pNN-NNN`` is matched by its full id; with ``allow_unprefixed=True``
+    (use only when all lines come from one document) also by the bare ``pNN-NNN``.
+    Lines that already have text are left unchanged.
+    """
+    n = 0
+    for ln in lines:
+        if ln.text:
+            continue
+        text = mapping.get(ln.id)
+        if text is None and allow_unprefixed and ":" in ln.id:
+            text = mapping.get(ln.id.split(":", 1)[1])
+        if text is not None:
+            ln.text = text
+            n += 1
+    return n
+
+
 __all__ = [
     "Line",
     "LineOptions",
     "PageLines",
+    "apply_transcriptions",
     "cut_lines",
     "cut_page_lines",
     "estimate_stroke_scale",
+    "load_transcriptions",
     "parse_page_range",
     "read_lines_jsonl",
     "write_lines_jsonl",
