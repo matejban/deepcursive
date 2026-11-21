@@ -91,10 +91,10 @@ Two layout presets (`deepcursive.layout.LAYOUT_PRESETS`):
 
 `airy` is closer to real lecture notes; `compact` is the original dense,
 upright print and matches earlier versions byte-for-byte for the same seed
-(`--layout compact`), except for tables with multi-line cells and footnotes
-with tall content (such as fractions), where line spacing now keeps ink from
-overlapping. `--layout compact --slant 8.5` is the dense layout with leaning
-text.
+(`--layout compact`), except for tables with multi-line cells, footnotes
+with tall content (such as fractions), and tall tables split across pages
+with footnotes, where spacing now keeps ink from overlapping. `--layout
+compact --slant 8.5` is the dense layout with leaning text.
 
 The slant is part of the layout, not a post-processing step: every letter
 is sheared around its baseline before letters and words are spaced, so line

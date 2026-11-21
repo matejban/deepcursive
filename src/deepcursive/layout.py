@@ -133,8 +133,9 @@ class LayoutOptions:
 
 
 #: The look of the notes. ``compact`` is the original dense, upright print
-#: (matching earlier output except where multi-line table cells or tall
-#: footnotes previously overlapped); ``airy`` is closer to real lecture notes:
+#: (matching earlier output except for multi-line table cells, tall footnotes,
+#: and tall tables split across pages with footnotes, where spacing prevents
+#: ink overlap); ``airy`` is closer to real lecture notes:
 #: bigger letters, more space between lines and blocks, headings in mixed case,
 #: a blank row before every list item and text leaning right.
 LAYOUT_PRESETS: dict[str, LayoutOptions] = {
@@ -843,12 +844,15 @@ class PageBuilder:
         note_limit = (y_rule - self.CLEARANCE) if y_rule is not None else None
         row = self._choose_row(strokes, box.ascent, box.descent, extra, note_limit=note_limit)
         if row is None:
-            self.new_page()
-            combined_rows, y_rule, _ = self._note_layout(notes)
-            note_limit = (y_rule - self.CLEARANCE) if y_rule is not None else None
-            row = self._choose_row(strokes, box.ascent, box.descent, combined_rows, note_limit=note_limit)
+            if not self.at_page_top:
+                self.new_page()
+                combined_rows, y_rule, _ = self._note_layout(notes)
+                note_limit = (y_rule - self.CLEARANCE) if y_rule is not None else None
+                row = self._choose_row(strokes, box.ascent, box.descent, combined_rows, note_limit=note_limit)
             if row is None:  # taller than a page: put it at the top anyway
                 row = self.opt.first_row
+                while row * self.opt.pitch - box.ascent < (self.opt.first_row - 1.2) * self.opt.pitch:
+                    row += 1
         elif saved_bottom is not None and not strokes:
             self._bottom = saved_bottom
         y = row * self.opt.pitch

@@ -492,22 +492,36 @@ def layout_table(dl: DocumentLayout, table: Table) -> None:
     while start < len(rows_out):
         end = start + 1
         top = baselines[start] - rows_out[start][2] - 2 * clearance
-        n_note_lines = len(row_notes[start])
-        chunk_asc = (rows_out[start][2] + clearance) * scale
+        chunk_notes = list(row_notes[start])
+        chunk_top = min(baselines[start] - rows_out[start][2] - clearance,
+                        rule_y.get(start, baselines[start]))
+        chunk_asc = (baselines[start] - chunk_top + 1.5) * scale
         start_row = o.first_row
         while start_row * o.pitch - chunk_asc < (o.first_row - 1.2) * o.pitch:
             start_row += 1
         while end < len(rows_out):
-            cand_notes = n_note_lines + len(row_notes[end])
-            note_rows = cand_notes + 1 if cand_notes else 0
+            cand = chunk_notes + row_notes[end]
+            # The rows the footnotes really take: tall footnote lines (fractions)
+            # need more than one row each, so count them like the page does.
+            note_rows, y_rule, _ = dl.pages._note_layout(cand)
             r_bottom = baselines[end] + rows_out[end][3]
             if r_bottom - top > page_rows - note_rows * o.pitch / scale:
                 break
+            chunk_bot = max(
+                r_bottom + clearance,
+                rule_y.get(end + 1, r_bottom + clearance)
+                + (2.5 * max(0, table.hrules[end + 1] - 1) if end + 1 == len(rows_out) else 0.0),
+            )
+            limit_y = o.page_height - 0.5 * o.pitch
             if note_rows:
-                limit_y = min(o.page_height - 0.5 * o.pitch, (o.last_row - note_rows + 1.0) * o.pitch)
-                if start_row * o.pitch + (r_bottom - baselines[start] + clearance + 1.5) * scale > limit_y:
+                if start_row > o.last_row - note_rows:
                     break
-            n_note_lines = cand_notes
+                limit_y = min(limit_y, (o.last_row - note_rows + 1.0) * o.pitch)
+                if y_rule is not None:
+                    limit_y = min(limit_y, y_rule - dl.pages.CLEARANCE)
+            if start_row * o.pitch + (chunk_bot - baselines[start] + 1.5) * scale > limit_y:
+                break
+            chunk_notes = cand
             end += 1
         chunks.append((start, end))
         start = end

@@ -405,9 +405,10 @@ def test_table_rows_without_a_rule_keep_the_layout_clearance(synthetic_bank):
 
 # -- compact layout byte-identity with main (examples without overlap fixes) --
 # ``--layout compact`` matches ``main`` before ``feat/izgled`` byte-for-byte
-# except for multi-line table cells and footnotes with tall content (e.g.
-# fractions), where line spacing intentionally increased so ink no longer
-# overlaps. Those two paths are verified by ink-clearance tests below.
+# except for multi-line table cells, footnotes with tall content (e.g.
+# fractions), and tall tables split across pages with footnotes, where spacing
+# intentionally keeps ink from overlapping. Those paths are verified by
+# ink-clearance tests below and in ``tests/test_footnote_ink.py``.
 
 _COMPACT_SYN_SHA256 = {
     ("primjer.md", 0): "e8230f21b64dea80f1c12c162085f73d404c7f48713cf22365f0aeb493940dc8",
@@ -430,7 +431,7 @@ _COMPACT_DATA_SHA256 = {
 
 @pytest.mark.parametrize(("name", "seed"), sorted(_COMPACT_SYN_SHA256))
 def test_compact_layout_matches_main_bytes_synthetic(synthetic_bank, name, seed):
-    """Example documents (without multi-line table cells or tall footnotes) stay byte-identical."""
+    """Example documents (without multi-line table cells, tall footnotes, or split footnote tables) stay byte-identical."""
     path = ROOT / "examples" / name
     doc = parse(path.read_text(encoding="utf-8"), kind_of(path))
     pdf = render_document(doc, seed=seed, bank=synthetic_bank, options=layout_preset("compact")).pdf
@@ -440,7 +441,7 @@ def test_compact_layout_matches_main_bytes_synthetic(synthetic_bank, name, seed)
 @pytest.mark.data
 @pytest.mark.parametrize(("name", "seed"), sorted(_COMPACT_DATA_SHA256))
 def test_compact_layout_matches_main_bytes_with_data(name, seed):
-    """Example documents (without multi-line table cells or tall footnotes) stay byte-identical."""
+    """Example documents (without multi-line table cells, tall footnotes, or split footnote tables) stay byte-identical."""
     path = ROOT / "examples" / name
     doc = parse(path.read_text(encoding="utf-8"), kind_of(path))
     pdf = render_document(doc, seed=seed, options=layout_preset("compact")).pdf
