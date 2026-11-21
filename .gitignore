@@ -1,5 +1,6 @@
 # Data (never commit: personal notes, large datasets)
 data/
+!/tests/data/
 
 # Python
 .venv/

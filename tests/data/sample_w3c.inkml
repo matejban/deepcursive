@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ink xmlns="http://www.w3.org/2003/InkML">
+  <annotation type="writer">synthetic-w1</annotation>
+  <annotation type="truth">a + b</annotation>
+  <definitions>
+    <traceFormat xml:id="fmt_mm">
+      <channel name="T" type="decimal" units="ms"/>
+      <channel name="X" type="decimal" units="mm"/>
+      <channel name="Y" type="decimal" units="mm"/>
+      <channel name="F" type="decimal" min="0" max="1024"/>
+    </traceFormat>
+    <brush xml:id="pen_blue">
+      <brushProperty name="color" value="#0000FF"/>
+      <brushProperty name="width" value="0.5" units="mm"/>
+      <brushProperty name="transparency" value="0"/>
+    </brush>
+    <brush xml:id="hl_yellow">
+      <brushProperty name="color" value="#FFFF00"/>
+      <brushProperty name="width" value="5" units="mm"/>
+      <brushProperty name="transparency" value="0.7"/>
+    </brush>
+  </definitions>
+  <context traceFormatRef="#fmt_mm" brushRef="#pen_blue"/>
+  <trace xml:id="t0">0 10 20 512, '10 '2 '0 !768, * '2 '1 *</trace>
+  <trace xml:id="t1" brushRef="#hl_yellow">50 10 20 512, 60 30 20 512</trace>
+  <traceGroup xml:id="g_plus">
+    <annotation type="truth">+</annotation>
+    <trace xml:id="t2">100 25.4 20 512, 110 30.4 20 512</trace>
+    <trace xml:id="t3">120 27.9 17.5 512, 130 27.9 22.5 512</trace>
+  </traceGroup>
+  <traceGroup>
+    <traceGroup>
+      <annotation type="truth">a</annotation>
+      <traceView traceDataRef="#t0"/>
+    </traceGroup>
+  </traceGroup>
+</ink>
