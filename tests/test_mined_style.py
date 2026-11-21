@@ -125,11 +125,11 @@ def test_transcription_check_drops_contradicted_symbols():
     assert label_in_text(r"\rightarrow", "a \u2192 b") and label_in_text(r"\alpha", "$\\alpha$")
     assert label_in_text(r"\mu", "\u03bc = 0") and not label_in_text(r"\in", "$\\infty$")
     # Letters: only inside the formulas of a line that has any, not in command names.
-    assert not label_in_text("n", "dimenzije $x_m$") and label_in_text("y", "zbroj $xy$")
-    assert not label_in_text("n", "$\\infty$") and label_in_text("n", "neka dimenzija")
+    assert not label_in_text("n", "dimensions $x_m$") and label_in_text("y", "sum $xy$")
+    assert not label_in_text("n", "$\\infty$") and label_in_text("n", "some dimension")
     lines = [{"id": "L1", "page": 1, "bbox": [0, 0, 100, 10]}, {"id": "L2", "page": 1, "bbox": [0, 20, 100, 30]},
              {"id": "L3", "page": 1, "bbox": [0, 40, 100, 50]}, {"id": "L4", "page": 1, "bbox": [0, 60, 100, 70]}]
-    texts = {"L1": "$x_1 = 0$", "L2": "zbroj $x$"}
+    texts = {"L1": "$x_1 = 0$", "L2": "sum $x$"}
 
     def rec(label, y):
         return {"id": f"{label}{y}", "page": 1, "label": label, "strokes": [[[10, y], [12, y + 5]]]}
@@ -139,6 +139,44 @@ def test_transcription_check_drops_contradicted_symbols():
     assert [r["id"] for r in kept] == ["x2", "x42", "z90"]  # L3 not transcribed, z90 in no line
     assert kept[0]["transcribed"] == "L1"
     assert stats == {"confirmed": 1, "contradicted": 2, "not transcribed": 1, "line skipped": 1, "no line": 1}
+
+
+def test_label_in_text_synonyms_display_math_and_text_macros():
+    from deepcursive.mined_style import check_with_transcription, label_in_text
+
+    # LaTeX command synonyms in both directions and Unicode equivalents.
+    assert label_in_text(r"\ne", r"$a \neq 0$")
+    assert label_in_text(r"\neq", r"$a \ne 0$")
+    assert label_in_text(r"\le", r"$x \leq 1$")
+    assert label_in_text(r"\leq", r"$x \le 1$")
+    assert label_in_text(r"\ge", r"$x \geq 1$")
+    assert label_in_text(r"\rightarrow", r"$A \to B$")
+    assert label_in_text(r"\to", r"$A \rightarrow B$")
+    assert label_in_text(r"\epsilon", r"$\varepsilon > 0$")
+    assert label_in_text(r"\phi", r"$\varphi = 0$")
+    assert label_in_text(r"\le", "x \u2264 1")
+    assert label_in_text(r"\ne", "a \u2260 0")
+
+    # Display math $$...$$ must not yield empty spans.
+    assert label_in_text("x", "$$x+y$$")
+    assert label_in_text("y", "note: $$x+y$$")
+    assert not label_in_text("n", "note: $$x+y$$")
+
+    # Environment names and \text{...} / \mathrm{...} arguments do not count as math letters.
+    assert not label_in_text("c", r"$\begin{cases} 1, & x>0 \\ 0, & \text{otherwise} \end{cases}$")
+    assert not label_in_text("e", r"$\begin{cases} 1, & \mathrm{else} \end{cases}$")
+    assert label_in_text("x", r"$\begin{cases} x, & \text{otherwise} \end{cases}$")
+
+    # Non-math heading/prose lines in a $-delimited transcription drop hallucinated symbols.
+    lines = [{"id": "L1", "page": 1, "bbox": [0, 0, 100, 10]}, {"id": "L2", "page": 1, "bbox": [0, 20, 100, 30]}]
+    texts = {"L1": "$x = 1$", "L2": "EXAMPLE HEADING"}
+    recs = [
+        {"id": "x1", "page": 1, "label": "x", "strokes": [[[10, 2], [12, 7]]]},
+        {"id": "E2", "page": 1, "label": "E", "strokes": [[[10, 22], [12, 27]]]},
+    ]
+    kept, stats = check_with_transcription(recs, lines, texts)
+    assert [r["id"] for r in kept] == ["x1"]
+    assert stats["confirmed"] == 1 and stats.get("prose line", 0) + stats.get("contradicted", 0) == 1
 
 
 def test_review_sheets_and_prune(mined, data_dir, tmp_path, capsys):

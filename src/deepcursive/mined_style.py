@@ -119,41 +119,115 @@ def mine_alignments(formulas: Sequence[dict], out_dir: Path, *, reference=None, 
 
 # Unicode a transcriber may type instead of the LaTeX command.
 _UNICODE_OF = {
-    "\\rightarrow": "\u2192", "\\to": "\u2192", "\\leftarrow": "\u2190", "\\Rightarrow": "\u21d2",
-    "\\neq": "\u2260", "\\leq": "\u2264", "\\geq": "\u2265", "\\infty": "\u221e",
-    "\\cdot": "\u00b7", "\\times": "\u00d7", "\\in": "\u2208", "\\sum": "\u2211",
-    "\\int": "\u222b", "\\emptyset": "\u2205", "-": "\u2212\u2013",
+    "\\rightarrow": "\u2192", "\\to": "\u2192", "\\leftarrow": "\u2190", "\\gets": "\u2190",
+    "\\Rightarrow": "\u21d2", "\\Leftarrow": "\u21d0", "\\Leftrightarrow": "\u21d4", "\\iff": "\u21d4",
+    "\\ne": "\u2260", "\\neq": "\u2260", "\\le": "\u2264", "\\leq": "\u2264",
+    "\\ge": "\u2265", "\\geq": "\u2265", "\\infty": "\u221e",
+    "\\cdot": "\u00b7\u22c5", "\\times": "\u00d7", "\\in": "\u2208", "\\sum": "\u2211",
+    "\\int": "\u222b", "\\emptyset": "\u2205", "\\varnothing": "\u2205",
+    "\\epsilon": "\u03b5\u03f5", "\\varepsilon": "\u03b5\u03f5",
+    "\\phi": "\u03c6\u03d5", "\\varphi": "\u03c6\u03d5",
+    "-": "\u2212\u2013",
 }
 
+_SYNONYM_GROUPS: tuple[tuple[str, ...], ...] = (
+    ("\\le", "\\leq"),
+    ("\\ge", "\\geq"),
+    ("\\ne", "\\neq"),
+    ("\\rightarrow", "\\to"),
+    ("\\leftarrow", "\\gets"),
+    ("\\Leftrightarrow", "\\iff"),
+    ("\\epsilon", "\\varepsilon"),
+    ("\\phi", "\\varphi"),
+    ("\\rho", "\\varrho"),
+    ("\\theta", "\\vartheta"),
+    ("\\sigma", "\\varsigma"),
+    ("\\emptyset", "\\varnothing"),
+    ("\\wedge", "\\land"),
+    ("\\vee", "\\lor"),
+    ("\\neg", "\\lnot"),
+    ("\\backslash", "\\setminus"),
+    ("|", "\\vert"),
+    ("\\|", "\\Vert"),
+)
+_SYNONYMS: dict[str, tuple[str, ...]] = {
+    item: group for group in _SYNONYM_GROUPS for item in group
+}
 
-def label_in_text(label: str, text: str) -> bool:
-    """Whether a transcription ``text`` (plain text with ``$...$`` LaTeX) contains ``label``.
+_MATH_SPAN_RE = None
 
-    A Latin letter must occur inside ``$...$`` (outside command names) when the
-    line has formulas at all.
+
+def extract_math_spans(text: str) -> list[str]:
+    """Return LaTeX math spans (``$$...$$``, ``$...$``, ``\\(...\\)``, ``\\[...\\]``) in ``text``."""
+    global _MATH_SPAN_RE
+    if _MATH_SPAN_RE is None:
+        import re
+
+        _MATH_SPAN_RE = re.compile(r"\$\$(.+?)\$\$|\$([^$]+)\$|\\\((.+?)\\\)|\\\[(.+?)\\\]", re.DOTALL)
+    return [next(g for g in m.groups() if g is not None) for m in _MATH_SPAN_RE.finditer(text)]
+
+
+def _strip_math_prose(expr: str) -> str:
+    """Remove environment names, text-mode arguments and command names from a LaTeX math span."""
+    import re
+
+    out = re.sub(r"\\(?:begin|end)\s*\{[^}]*\}", " ", expr)
+    for _ in range(3):
+        nxt = re.sub(r"\\(?:text|textbf|textit|textrm|textsf|texttt|mathrm|mbox|hbox)\s*\{[^{}]*\}", " ", out)
+        if nxt == out:
+            break
+        out = nxt
+    out = re.sub(r"\\(?:left|right)\.", " ", out)
+    return re.sub(r"\\[a-zA-Z]+", " ", out)
+
+
+def label_in_text(label: str, text: str, *, math_only: bool = False) -> bool:
+    """Whether a transcription ``text`` (plain text with ``$...$`` / ``$$...$$`` LaTeX) contains ``label``.
+
+    Recognizes equivalent LaTeX commands (e.g. ``\\le``/``\\leq``, ``\\ne``/``\\neq``,
+    ``\\rightarrow``/``\\to``) and Unicode symbols. A Latin letter must occur inside
+    math spans (outside command names, environment names and ``\\text{...}``/``\\mathrm{...}``)
+    whenever the line has formulas. When ``math_only`` is true, lines with no math
+    delimiters always return ``False`` and all checks are restricted to math spans.
     """
     import re
 
-    if any(ch in text for ch in _UNICODE_OF.get(label, "")):
-        return True
-    if label.startswith("\\") and label[1:].isalpha():
-        if re.search(re.escape(label) + r"(?![a-zA-Z])", text):
-            return True
-        # Greek letters may be typed as Unicode.
-        name = label[1:]
-        try:
-            ch = unicodedata.lookup(("GREEK CAPITAL LETTER " if name[0].isupper() else "GREEK SMALL LETTER ")
-                                    + name.upper())
-        except KeyError:
+    spans = extract_math_spans(text)
+    if math_only:
+        if not spans:
             return False
-        return ch in text
+        scope = "\n".join(spans)
+    else:
+        scope = text
+
+    syns = _SYNONYMS.get(label, (label,))
+    for syn in syns:
+        if any(ch in scope for ch in _UNICODE_OF.get(syn, "")):
+            return True
+    for syn in syns:
+        if syn.startswith("\\") and syn[1:].isalpha():
+            if re.search(re.escape(syn) + r"(?![a-zA-Z])", scope):
+                return True
+            # Greek letters may be typed as Unicode.
+            name = syn[1:]
+            try:
+                ch = unicodedata.lookup(("GREEK CAPITAL LETTER " if name[0].isupper() else "GREEK SMALL LETTER ")
+                                        + name.upper())
+            except KeyError:
+                continue
+            if ch in scope:
+                return True
+    if label.startswith("\\") and label[1:].isalpha():
+        return False
     if label in ("\\{", "\\}"):
-        return label in text or label[1] in text
-    if label.isascii() and label.isalpha() and "$" in text:
-        # A letter occurs in almost any line of prose: only the formulas count.
-        math = re.findall(r"\$([^$]*)\$", text)
-        return any(label in re.sub(r"\\[a-zA-Z]+", " ", m) for m in math)
-    return label in text
+        return label in scope or label[1] in scope
+    if label.isascii() and label.isalpha():
+        if spans:
+            return any(label in _strip_math_prose(m) for m in spans)
+        return label in scope
+    if spans and math_only:
+        return any(any(syn in _strip_math_prose(m) for syn in syns) for m in spans)
+    return any(syn in scope for syn in syns)
 
 
 def _overlap(a: Sequence[float], b: Sequence[float]) -> float:
@@ -167,7 +241,8 @@ def _overlap(a: Sequence[float], b: Sequence[float]) -> float:
 
 
 def check_with_transcription(records: Sequence[dict], lines: Sequence[dict], texts: dict[str, str],
-                             skipped: Sequence[str] = (), *, min_overlap: float = 0.5) -> tuple[list[dict], dict]:
+                             skipped: Sequence[str] = (), *, min_overlap: float = 0.5,
+                             require_math: bool | None = None) -> tuple[list[dict], dict]:
     """Drop mined symbols that a human transcription of their line contradicts.
 
     ``lines`` are written lines (``id``, ``page``, ``bbox`` in page points),
@@ -175,12 +250,15 @@ def check_with_transcription(records: Sequence[dict], lines: Sequence[dict], tex
     transcriber left out (crossed out, diagram). A symbol is dropped when the
     line it lies in was skipped, or when its label does not occur in the
     line's transcription; symbols in lines that were not transcribed are
-    kept. Returns the kept records and counts.
+    kept. When ``require_math`` is true (or by default when the transcription
+    uses math delimiters like ``$...$``), lines without any math delimiter are
+    treated as prose/headings and dropped. Returns the kept records and counts.
     """
     by_page: dict[int, list[dict]] = defaultdict(list)
     for ln in lines:
         by_page[int(ln["page"])].append(ln)
     skipped = set(skipped)
+    math_only = any(extract_math_spans(t) for t in texts.values()) if require_math is None else bool(require_math)
     kept, stats = [], Counter()
     for r in records:
         pts = np.concatenate([np.asarray(st, dtype=float) for st in r["strokes"]])
@@ -195,7 +273,9 @@ def check_with_transcription(records: Sequence[dict], lines: Sequence[dict], tex
         elif best[1] not in texts:
             stats["not transcribed"] += 1
             kept.append(r)
-        elif label_in_text(r["label"], texts[best[1]]):
+        elif math_only and not extract_math_spans(texts[best[1]]):
+            stats["prose line"] += 1
+        elif label_in_text(r["label"], texts[best[1]], math_only=math_only):
             stats["confirmed"] += 1
             kept.append({**r, "transcribed": best[1]})
         else:
