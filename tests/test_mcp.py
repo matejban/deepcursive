@@ -254,6 +254,57 @@ def test_napisi_accepts_unicode_nfd_path_under_nfc_root(tmp_path, fake_default_b
     assert Path(res["putanja"]).read_bytes().startswith(b"%PDF")
 
 
+def test_create_mcp_server_output_dir_matches_napisi(tmp_path, monkeypatch, fake_default_bank):
+    class _DummyServer:
+        def __init__(self, name: str) -> None:
+            self.name = name
+            self.tools: dict[str, object] = {}
+            self.ran_transport: str | None = None
+
+        def tool(self, *, name: str):
+            def _decorator(fn):
+                self.tools[name] = fn
+                return fn
+
+            return _decorator
+
+        def run(self, *, transport: str) -> None:
+            self.ran_transport = transport
+
+    monkeypatch.setattr(mcp_tools, "require_mcp", lambda: _DummyServer)
+
+    # output_dir outside default roots works just like napisi(output_dir=...)
+    custom_out = tmp_path / "custom_out"
+    server = mcp_tools.create_mcp_server(output_dir=custom_out)
+    res = server.tools["napisi"](dokument=SAMPLE_MD)
+    assert Path(res["putanja"]) == (custom_out / "dokument.pdf").resolve()
+    assert Path(res["putanja"]).is_file()
+
+    # Explicit allowed_dirs sandboxes both output_dir and input reads, like napisi()
+    allowed = tmp_path / "allowed"
+    allowed.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    secret = outside / "secret.md"
+    secret.write_text("# Tajna", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="outside allowed directories"):
+        mcp_tools.create_mcp_server(output_dir=outside, allowed_dirs=[allowed])
+
+    sandboxed = mcp_tools.create_mcp_server(output_dir=allowed / "out", allowed_dirs=[allowed])
+    with pytest.raises(ValueError, match="outside allowed directories"):
+        sandboxed.tools["napisi"](putanja=str(secret))
+
+    # Protected directory check still applies
+    with pytest.raises(ValueError, match="package source directory"):
+        mcp_tools.create_mcp_server(output_dir=mcp_tools.REPO_ROOT / "SRC")
+
+    # CLI --allow-dir is additive and does not break default output_dir
+    monkeypatch.chdir(allowed)
+    code = cli.main(["mcp", "--allow-dir", str(outside)])
+    assert code == 0
+
+
 def test_popis_stilova_and_dodaj_stil_stub(tmp_path, monkeypatch, synthetic_bank):
     monkeypatch.setenv("DEEPCURSIVE_DATA", str(tmp_path))
     style_dir = tmp_path / "styles" / "moj_stil"

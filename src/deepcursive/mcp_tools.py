@@ -188,6 +188,22 @@ def _resolve_output_dir(
     return base
 
 
+def _resolve_sandbox(
+    output_dir: str | Path | None,
+    allowed_dirs: Sequence[str | Path] | None,
+) -> tuple[tuple[Path, ...], Path]:
+    if allowed_dirs is None:
+        extra_roots: list[str | Path] = []
+        if output_dir is not None:
+            _resolve_dir_entry(output_dir, "output directory")
+            extra_roots.append(output_dir)
+        roots = _default_allowed_roots(extra_roots)
+    else:
+        roots = _explicit_allowed_roots(allowed_dirs)
+    base_out = _resolve_output_dir(output_dir, roots)
+    return roots, base_out
+
+
 def _resolve_output_path(
     izlaz: str | Path | None,
     *,
@@ -410,17 +426,8 @@ def napisi(
     if dokument is not None and putanja is not None:
         raise ValueError("pass either 'dokument' or 'putanja', not both")
 
-    if allowed_dirs is None:
-        extra_roots: list[str | Path] = []
-        if output_dir is not None:
-            _resolve_dir_entry(output_dir, "output directory")
-            extra_roots.append(output_dir)
-        roots = _default_allowed_roots(extra_roots)
-    else:
-        roots = _explicit_allowed_roots(allowed_dirs)
-
+    roots, base_out_dir = _resolve_sandbox(output_dir, allowed_dirs)
     options, seed, grid, fmt, engine, chosen_izlaz, explicit_kind = _parse_settings(postavke, izlaz)
-    base_out_dir = _resolve_output_dir(output_dir, roots)
 
     input_file: Path | None = None
     if putanja is not None:
@@ -572,8 +579,7 @@ def create_mcp_server(
 ) -> Any:
     """Create and configure the local DeepCursive MCP server instance."""
     server_cls = require_mcp()
-    roots = _default_allowed_roots(allowed_dirs)
-    base_out = _resolve_output_dir(output_dir, roots)
+    roots, base_out = _resolve_sandbox(output_dir, allowed_dirs)
 
     mcp = server_cls("deepcursive")
 
@@ -634,9 +640,19 @@ def add_cli_command(sub: Any) -> None:
 def run_cli_mcp(args: argparse.Namespace) -> int:
     """Entry point for ``deepcursive mcp``."""
     try:
+        output_dir = getattr(args, "output_dir", None)
+        cli_allowed = getattr(args, "allowed_dirs", None)
+        if cli_allowed:
+            extra_roots: list[str | Path] = list(cli_allowed)
+            if output_dir is not None:
+                _resolve_dir_entry(output_dir, "output directory")
+                extra_roots.append(output_dir)
+            effective_allowed: Sequence[str | Path] | None = _default_allowed_roots(extra_roots)
+        else:
+            effective_allowed = None
         server = create_mcp_server(
-            output_dir=getattr(args, "output_dir", None),
-            allowed_dirs=getattr(args, "allowed_dirs", None),
+            output_dir=output_dir,
+            allowed_dirs=effective_allowed,
         )
     except (McpUnavailable, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
