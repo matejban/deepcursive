@@ -89,7 +89,7 @@ def render_document(
         # that a refused formula is not tried twice.
         fallback = formula_engine
     rng = np.random.default_rng([int(seed), 0xD0C])
-    options = options or layout_preset()
+    options = options or layout_preset(slant=getattr(writer, "default_slant", None))
     # Prefer symbol variants that lean with the text, without mutating a caller's writer.
     prev_slant = writer.min_slant
     writer.prefer_slant(options.shear or None)

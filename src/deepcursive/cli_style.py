@@ -38,7 +38,9 @@ def add_commands(sub) -> None:
     p.add_argument("--keep-suspicious", action="store_true",
                    help="keep cells with far too many strokes (left out by default)")
 
-    sub.add_parser("styles", help="list installed style packs")
+    p = sub.add_parser("styles", help="list installed style packs")
+    p.add_argument("--preview", type=Path, metavar="DIR",
+                   help="render a PNG preview (same sentence and formula) for every style into DIR")
 
     p = sub.add_parser("style-prune", help="drop variants listed as symbol:number from a style pack")
     p.add_argument("name", help="style pack name")
@@ -211,27 +213,44 @@ def _build_text_style(args: argparse.Namespace, rep) -> int:
 
 
 def _run_styles(args: argparse.Namespace) -> int:
-    from .styles import list_styles
-    from .symbols import find_symbols_dir
+    from .styles import GENERIC_DESCRIPTION, StyleError, build_generic_styles, list_styles, preview_styles
+    from .symbols import SymbolBankUnavailable, build_generic_bank, find_symbols_dir
     from .textmodel import list_text_styles
 
+    if find_symbols_dir() is not None:
+        try:
+            build_generic_bank()
+            build_generic_styles()
+        except SymbolBankUnavailable:
+            pass
+    preview_dir = getattr(args, "preview", None)
+    written = []
+    if preview_dir is not None:
+        try:
+            written = preview_styles(preview_dir)
+        except (StyleError, SymbolBankUnavailable) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
     styles = list_styles()
     text_styles = list_text_styles()
     names = {s.name for s in styles}
     for s in styles:
+        desc = f"  {s.description:<32}" if s.description else ""
         if s.symbols > 0 and s.lines > 0:
-            print(f"{s.name:<20} {s.kind:<9} {s.symbols:>4} symbols {s.variants:>6} variants {s.lines:>6} lines  {s.path}")
+            print(f"{s.name:<20} {s.kind:<9} {s.symbols:>4} symbols {s.variants:>6} variants {s.lines:>6} lines{desc}  {s.path}")
         elif s.lines > 0 and s.symbols == 0:
-            print(f"{s.name:<20} {s.kind:<9} {s.lines:>4} lines  {s.path}")
+            print(f"{s.name:<20} {s.kind:<9} {s.lines:>4} lines{desc}  {s.path}")
         else:
-            print(f"{s.name:<20} {s.kind:<9} {s.symbols:>4} symbols {s.variants:>6} variants  {s.path}")
+            print(f"{s.name:<20} {s.kind:<9} {s.symbols:>4} symbols {s.variants:>6} variants{desc}  {s.path}")
     for ts in text_styles:
         ckpt_tag = " (fine-tuned)" if (ts.checkpoint and ts.checkpoint.is_file()) else ""
         print(f"{ts.name:<20} {'text':<9} {len(ts.ref_lines):>4} refs{ckpt_tag:<16}  {ts.path}")
     if "generic" not in names and find_symbols_dir() is not None:
-        print(f"{'generic':<20} {'generic':<9} (built from MathWriting on first use)")
+        print(f"{'generic':<20} {'generic':<9} ({GENERIC_DESCRIPTION}; built from MathWriting on first use)")
     if not styles and not text_styles and find_symbols_dir() is None:
         print("no styles installed (and no MathWriting data for the generic style)", file=sys.stderr)
+    if written:
+        print(f"wrote {len(written)} preview image(s) to {preview_dir}", file=sys.stderr)
     return 0
 
 

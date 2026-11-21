@@ -712,3 +712,139 @@ def test_assign_strokes_border_cases(case_name):
     cells, strokes, want_per_cell, want_stray = _border_case(case_name)
     per_cell, stray = assign_strokes(strokes, cells)
     assert per_cell == want_per_cell and stray == want_stray
+
+
+# --------------------------------------------------------------------------
+# multiple generic styles (generic-1 .. generic-5)
+# --------------------------------------------------------------------------
+
+
+def _diverse_synthetic_bank() -> SymbolBank:
+    """Synthetic bank with 20 distinct shape variants per symbol (5 clusters x 4 variants)."""
+    inks: dict[str, list[Ink]] = {}
+    base_clusters = [
+        (-0.22, 0.72, 0.1, 1, 42.0),
+        (-0.02, 1.28, 0.1, 1, 72.0),
+        (0.00, 1.12, 1.0, 1, 62.0),
+        (0.06, 0.54, 0.2, 1, 82.0),
+        (0.26, 0.98, 0.1, 2, 56.0),
+    ]
+    profiles = []
+    for slant, aspect, roundness, n_strokes, scale in base_clusters:
+        for k in range(4):
+            d = (k - 1.5) * 0.01
+            profiles.append((slant + d, aspect + d, roundness, n_strokes, scale + k))
+    for label in ("a", "b", "x", "0", "+"):
+        variants: list[Ink] = []
+        for slant, aspect, roundness, n_strokes, scale in profiles:
+            if roundness > 0.5:
+                t = np.linspace(0.0, 1.8 * np.pi, 24, dtype=np.float32)
+                x = 0.5 * aspect * (1.0 + np.cos(t))
+                y = 0.5 * (1.0 + np.sin(t))
+            else:
+                x = np.array([0.0, aspect, aspect, 0.0, 0.0], dtype=np.float32)
+                y = np.array([0.0, 0.0, 1.0, 1.0, 0.0], dtype=np.float32)
+            x = (x + slant * (1.0 - y)) * scale
+            y = y * scale
+            pts = np.stack([x, y], axis=1)
+            strokes = [pts]
+            if n_strokes > 1:
+                strokes.append(np.array([[0.1 * scale, 0.5 * scale], [0.8 * aspect * scale, 0.5 * scale]], dtype=np.float32))
+            variants.append(Ink(strokes=strokes))
+        inks[label] = variants
+    # Also one symbol with only 2 variants to exercise nearest-style top-up.
+    inks["q"] = inks["a"][:2]
+    return SymbolBank.from_inks(inks, name="diverse")
+
+
+def test_shape_features_and_generic_clustering(data_tmp, monkeypatch):
+    bank = _diverse_synthetic_bank()
+    monkeypatch.setattr(styles, "default_bank", lambda: bank)
+    feats = styles.symbol_features(bank.variants("a"))
+    assert feats.shape == (20, 5)
+    # Rounded variants (cluster 2, index 8) have higher roundness than angular rectangle variants (cluster 1, index 4).
+    assert feats[8, 2] > feats[4, 2]
+    zfeats = styles.standardized_features(bank.variants("a"))
+    assert zfeats.shape == (20, 5)
+
+    packs = styles.build_generic_styles(min_variants=4)
+    assert tuple(packs) == styles.GENERIC_STYLES
+    gen_stats = styles.style_consistency(bank)
+    for name, sbank in packs.items():
+        assert set(sbank.labels()) == set(bank.labels())
+        for label in bank.labels():
+            want_min = min(4, len(bank.variants(label)))
+            assert len(sbank.variants(label)) >= want_min
+        st = styles.style_consistency(sbank)
+        assert st["slant_std"] < gen_stats["slant_std"]
+        assert st["log_aspect_std"] < gen_stats["log_aspect_std"]
+        assert (data_tmp / "styles" / name / "bank.npz").is_file()
+        meta = json.loads((data_tmp / "styles" / name / "meta.json").read_text(encoding="utf-8"))
+        assert meta["kind"] == "generic" and meta["description"]
+        assert "CC BY-NC-SA" in meta["license"]
+
+    info = {s.name: s for s in list_styles()}
+    assert set(styles.GENERIC_STYLES) <= set(info)
+    assert all(info[n].description for n in styles.GENERIC_STYLES)
+
+
+def test_generic_remains_byte_identical_and_generic_styles_differ(data_tmp, synthetic_bank, monkeypatch):
+    monkeypatch.setattr(render_mod, "default_bank", lambda: synthetic_bank)
+    monkeypatch.setattr(styles, "default_bank", lambda: _diverse_synthetic_bank())
+    doc = parse("a b x $a + b = x$", "markdown")
+    for seed in (0, 3):
+        pdf_default = render_document(doc, seed=seed).pdf
+        pdf_generic = render_document(doc, seed=seed, writer=load_style("generic", seed=seed)).pdf
+        assert pdf_default == pdf_generic
+    pdfs = {}
+    for name in styles.GENERIC_STYLES:
+        w = load_style(name, seed=0)
+        assert w is not None
+        pdf = render_document(doc, seed=0, writer=w).pdf
+        # Same seed and style is byte-identical across runs.
+        assert pdf == render_document(doc, seed=0, writer=load_style(name, seed=0)).pdf
+        pdfs[name] = pdf
+    assert len(set(pdfs.values())) == len(styles.GENERIC_STYLES)
+
+
+@pytest.mark.data
+def test_mathwriting_generic_styles_consistency_and_byte_identity(tmp_path):
+    from deepcursive.symbols import default_bank
+
+    base = default_bank()
+    packs = styles.build_generic_styles(base, min_variants=4)
+    assert len(packs) == 5
+    gen_stats = styles.style_consistency(base)
+    descriptions = []
+    for name, sbank in packs.items():
+        assert len(sbank.labels()) == len(base.labels())
+        for label in base.labels():
+            assert len(sbank.variants(label)) >= min(4, len(base.variants(label)))
+        st = styles.style_consistency(sbank)
+        assert st["slant_std"] < 0.65 * gen_stats["slant_std"], (name, st, gen_stats)
+        assert st["aspect_std"] < 0.25 * gen_stats["aspect_std"], (name, st, gen_stats)
+        assert st["log_aspect_std"] < 0.60 * gen_stats["log_aspect_std"], (name, st, gen_stats)
+        meta = styles._style_meta(name)
+        descriptions.append(meta.get("description", ""))
+    assert any("uspravan" in d and "okrugao" in d for d in descriptions), descriptions
+
+    # Existing generic stays byte-identical for the same seed.
+    doc = parse("Entropija $H(X) = -\\sum p_i \\log_2 p_i$ i čćšžđ.", "markdown")
+    assert render_document(doc, seed=0).pdf == render_document(doc, seed=0, writer=load_style("generic")).pdf
+    style_pdfs = {
+        name: render_document(
+            doc,
+            seed=0,
+            writer=StyleWriter(
+                sbank,
+                {lab: name for lab in sbank.labels()},
+                name,
+                personal_pool=2,
+                ordered=True,
+                default_slant=styles._style_meta(name).get("default_slant"),
+            ),
+        ).pdf
+        for name, sbank in packs.items()
+    }
+    assert len(set(style_pdfs.values())) == 5
+    assert render_document(doc, seed=0).pdf not in style_pdfs.values()

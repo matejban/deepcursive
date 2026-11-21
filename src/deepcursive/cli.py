@@ -89,7 +89,11 @@ def _run_render(args: argparse.Namespace) -> int:
     try:
         if rmdoc is not None:
             require_rmscene()
-        options = layout_preset(getattr(args, "layout", DEFAULT_LAYOUT), slant=getattr(args, "slant", None))
+        layout_name = getattr(args, "layout", DEFAULT_LAYOUT)
+        slant = getattr(args, "slant", None)
+        if slant is None and writer is not None and layout_name == DEFAULT_LAYOUT:
+            slant = getattr(writer, "default_slant", None)
+        options = layout_preset(layout_name, slant=slant)
         result = render_file(args.input, output, engine=args.engine, seed=args.seed, grid=args.grid,
                              writer=writer, options=options)
         extra_rmdoc = write_cli_rmdoc(result, output, rmdoc, grid=args.grid)

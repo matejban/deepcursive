@@ -202,3 +202,29 @@ def test_cli_template_missing_from_and_build_style_merge(small, data_tmp, tmp_pa
     res = prune_style("mine", rej)
     assert res["removed"] == 1
     assert len(styles.load_pack("mine").variants(tpl_labels[0])) == tpl.geometry.cells_per_row - 1
+
+
+def test_cli_generic_styles_and_preview(data_tmp, tmp_path, synthetic_bank, monkeypatch, capsys):
+    from deepcursive import render as render_mod
+
+    monkeypatch.setattr(styles, "default_bank", lambda: synthetic_bank)
+    monkeypatch.setattr(render_mod, "default_bank", lambda: synthetic_bank)
+    preview_dir = tmp_path / "previews"
+    assert cli.main(["styles", "--preview", str(preview_dir)]) == 0
+    captured = capsys.readouterr()
+    for name in styles.GENERIC_STYLES:
+        assert name in captured.out
+        png = preview_dir / f"{name}.png"
+        assert png.is_file() and png.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+    assert (preview_dir / "generic.png").is_file()
+    assert "wrote 6 preview image(s)" in captured.err
+
+    md = tmp_path / "note.md"
+    md.write_text("Tekst i formula $x + y = z$.\n", encoding="utf-8")
+    pdf_gen = tmp_path / "gen.pdf"
+    pdf_g1 = tmp_path / "g1.pdf"
+    assert cli.main(["render", str(md), "-o", str(pdf_gen), "--style", "generic", "--seed", "2"]) == 0
+    assert cli.main(["render", str(md), "-o", str(pdf_g1), "--style", "generic-1", "--seed", "2"]) == 0
+    assert pdf_gen.read_bytes().startswith(b"%PDF")
+    assert pdf_g1.read_bytes().startswith(b"%PDF")
+    assert pdf_gen.read_bytes() != pdf_g1.read_bytes()

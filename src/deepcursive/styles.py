@@ -39,6 +39,7 @@ from .symbols import (
     SymbolBankUnavailable,
     default_bank,
     normalize_ink,
+    resample,
     shape_descriptor,
     style_dir,
 )
@@ -53,7 +54,11 @@ from .template import (
 )
 
 GENERIC = "generic"
-RESERVED = frozenset({"generic", "generic-excerpt"})
+NUM_GENERIC_STYLES = 5
+GENERIC_STYLES: tuple[str, ...] = tuple(f"generic-{i}" for i in range(1, NUM_GENERIC_STYLES + 1))
+MIN_GENERIC_VARIANTS = 4
+MAX_GENERIC_VARIANTS = 6
+RESERVED = frozenset({"generic", "generic-excerpt", *GENERIC_STYLES})
 _NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 
 # A cell's ink is "touching the border" closer than this to an edge (pt).
@@ -794,8 +799,407 @@ def build_style(
 
 
 # ==========================================================================
+# Clustered generic styles (generic-1 .. generic-N)
+# ==========================================================================
+
+_FEATURE_WEIGHTS = np.array([1.5, 1.3, 1.1, 0.7, 0.7], dtype=np.float64)
+_CLOSED_LOOP_LABELS = frozenset({"o", "O", "0"})
+_MIN_ASPECT: dict[str, float] = {"l": 0.25}
+
+
+def symbol_roundness(symbol: Symbol) -> float:
+    """Mean smooth turning angle per unit arc length along resampled strokes."""
+    turn = 0.0
+    length = 0.0
+    for stroke in symbol.strokes:
+        pts = resample(stroke, 0.04)
+        if len(pts) < 3:
+            continue
+        seg = np.diff(pts, axis=0)
+        seglen = np.hypot(seg[:, 0], seg[:, 1])
+        keep = seglen > 1e-6
+        if int(np.sum(keep)) < 2:
+            continue
+        seg = seg[keep]
+        seglen = seglen[keep]
+        u = seg[:-1] / seglen[:-1, None]
+        v = seg[1:] / seglen[1:, None]
+        angles = np.arccos(np.clip(np.sum(u * v, axis=1), -1.0, 1.0))
+        turn += float(np.sum(np.minimum(angles, 1.2)))
+        length += float(np.sum(seglen))
+    return turn / length if length > 1e-6 else 0.0
+
+
+def symbol_features(variants: Sequence[Symbol]) -> np.ndarray:
+    """Raw 5D shape features ``(slant, aspect, roundness, strokes, size)``."""
+    if not variants:
+        return np.zeros((0, 5), dtype=np.float64)
+    rows = [
+        (
+            float(v.slant),
+            float(v.aspect),
+            symbol_roundness(v),
+            float(len(v.strokes)),
+            float(v.source_size) if v.source_size > 0.0 else float(v.num_points),
+        )
+        for v in variants
+    ]
+    return np.asarray(rows, dtype=np.float64)
+
+
+def _robust_z(x: np.ndarray) -> np.ndarray:
+    if len(x) <= 1 or float(np.ptp(x)) <= 1e-9:
+        return np.zeros_like(x, dtype=np.float64)
+    med = float(np.median(x))
+    mad = float(np.median(np.abs(x - med))) * 1.4826
+    std = float(np.std(x))
+    scale = mad if mad > 0.15 * std and mad > 1e-3 else max(mad, 0.5 * std, 1e-3)
+    return (x - med) / scale
+
+
+def standardized_features(variants: Sequence[Symbol]) -> np.ndarray:
+    """Per-symbol standardized 5D shape features for cross-symbol clustering."""
+    raw = symbol_features(variants)
+    if len(raw) == 0:
+        return raw
+    slants = raw[:, 0]
+    log_aspects = np.log(np.maximum(raw[:, 1], 1e-3))
+    rounds = raw[:, 2]
+    strokes = raw[:, 3]
+    log_sizes = np.log(np.maximum(raw[:, 4], 1.0))
+
+    z_slant = 0.5 * ((slants - 0.05) / 0.14) + 0.5 * _robust_z(slants)
+    z_aspect = _robust_z(log_aspects)
+    z_round = _robust_z(rounds)
+    z_stroke = _robust_z(strokes)
+    z_size = _robust_z(log_sizes)
+    return np.stack([z_slant, z_aspect, z_round, z_stroke, z_size], axis=1)
+
+
+def _loop_gap(symbol: Symbol) -> float:
+    if symbol.label not in _CLOSED_LOOP_LABELS or not symbol.strokes:
+        return 0.0
+    s = symbol.strokes[0]
+    if len(s) < 4:
+        return 1.0
+    head = s[: max(2, len(s) // 4)]
+    return float(np.min(np.hypot(head[:, 0] - s[-1, 0], head[:, 1] - s[-1, 1])))
+
+
+def describe_generic_center(center: Sequence[float]) -> str:
+    """Human-readable Croatian description of a 5D generic style center."""
+    z_slant, z_aspect, z_round, z_stroke, z_size = (float(v) for v in center)
+    if z_slant <= -0.55:
+        slant_desc = "ulijevo nagnut"
+    elif z_slant <= 0.10:
+        slant_desc = "uspravan"
+    elif z_slant < 0.65:
+        slant_desc = "blago nagnut"
+    else:
+        slant_desc = "udesno nagnut"
+
+    parts = [slant_desc]
+    if z_round >= 0.55:
+        if z_aspect <= -0.45:
+            parts.append("uzak")
+        parts.append("okrugao")
+    else:
+        if z_aspect <= -0.35:
+            parts.append("uzak")
+        elif z_aspect >= 0.25:
+            parts.append("širok")
+        else:
+            parts.append("srednje širine")
+        if z_round <= -0.35:
+            parts.append("uglat")
+        elif z_round >= 0.35:
+            parts.append("okrugao")
+
+    if abs(z_stroke) >= 0.45:
+        parts.append("više poteza" if z_stroke > 0 else "jedan potez")
+    elif abs(z_size) >= 0.45 and len(parts) < 3:
+        parts.append("krupniji" if z_size > 0 else "sitniji")
+    return ", ".join(parts)
+
+
+def _default_slant_for_center(center: Sequence[float]) -> float:
+    """Default layout slant (degrees) matching a generic style center."""
+    z_slant = float(center[0])
+    if z_slant <= -0.55:
+        return -5.0
+    if z_slant <= 0.10:
+        return 0.0
+    if z_slant < 0.65:
+        return 3.5
+    return 10.5
+
+
+_ARCHETYPE_SEEDS = np.array(
+    [
+        [-1.15, -0.50, -0.10, 0.00, 0.10],  # ulijevo nagnut, uzak
+        [-0.25, +0.60, -0.60, +0.05, -0.05],  # uspravan, širok, uglat
+        [-0.15, +0.45, +1.00, -0.05, -0.20],  # uspravan, okrugao
+        [+0.20, -0.95, +0.05, +0.00, +0.15],  # blago nagnut, uzak
+        [+1.20, +0.35, -0.05, +0.00, -0.05],  # udesno nagnut, širok
+    ],
+    dtype=np.float64,
+)
+
+
+def _fit_style_centers(
+    per_label_feats: dict[str, np.ndarray], num_styles: int
+) -> np.ndarray:
+    """Deterministic k-means centers in weighted 5D shape space."""
+    rows = []
+    for F in per_label_feats.values():
+        if len(F) == 0:
+            continue
+        inlier = np.max(np.abs(F), axis=1) <= 2.2
+        sub = F[inlier] if np.any(inlier) else F
+        rows.append(np.clip(sub, -2.2, 2.2) * _FEATURE_WEIGHTS)
+    if not rows:
+        return np.zeros((num_styles, 5), dtype=np.float64)
+    X = np.concatenate(rows, axis=0)
+    if num_styles == len(_ARCHETYPE_SEEDS):
+        C = _ARCHETYPE_SEEDS * _FEATURE_WEIGHTS
+    else:
+        centers = [X[int(np.argmin(np.linalg.norm(X, axis=1)))].copy()]
+        for _ in range(1, num_styles):
+            d2 = np.min([np.sum((X - c) ** 2, axis=1) for c in centers], axis=0)
+            centers.append(X[int(np.argmax(d2))].copy())
+        C = np.stack(centers, axis=0)
+    for _ in range(50):
+        dists = np.linalg.norm(X[:, None, :] - C[None, :, :], axis=2)
+        assign = np.argmin(dists, axis=1)
+        new_C = C.copy()
+        for j in range(num_styles):
+            members = X[assign == j]
+            if len(members) > 0:
+                new_C[j] = members.mean(axis=0)
+        if np.allclose(C, new_C, atol=1e-6):
+            break
+        C = new_C
+    order = np.lexsort((C[:, 1], C[:, 0]))
+    return C[order]
+
+
+_GENERIC_STYLE_CACHE: dict[tuple[str, int, int, int], dict[str, SymbolBank]] = {}
+_GENERIC_STYLE_META: dict[str, dict] = {}
+
+
+def build_generic_styles(
+    bank: SymbolBank | None = None,
+    *,
+    num_styles: int = NUM_GENERIC_STYLES,
+    min_variants: int = MIN_GENERIC_VARIANTS,
+    max_variants: int = MAX_GENERIC_VARIANTS,
+    force: bool = False,
+) -> dict[str, SymbolBank]:
+    """Build or load ``generic-1 .. generic-N`` clustered by symbol shape.
+
+    Each variant is described by 5 shape features (slant, aspect ratio,
+    roundness/curvature, stroke count, relative size) standardized per symbol.
+    For every symbol, variants are assigned to the style whose center is
+    nearest, with at least ``min_variants`` variants per symbol (topped up
+    from the nearest style when a cluster has fewer).
+    """
+    use_disk = bank is None
+    base = bank if bank is not None else default_bank()
+    names = tuple(f"generic-{i}" for i in range(1, num_styles + 1))
+    cache_key = (str(data_dir()) if use_disk else f"mem:{id(base)}", len(base), num_styles, min_variants)
+    if not force and cache_key in _GENERIC_STYLE_CACHE:
+        cached = _GENERIC_STYLE_CACHE[cache_key]
+        if not use_disk or all((style_dir(n) / "bank.npz").is_file() for n in names):
+            return cached
+
+    if use_disk and not force:
+        loaded: dict[str, SymbolBank] = {}
+        ok = True
+        for name in names:
+            bpath = style_dir(name) / "bank.npz"
+            mpath = style_dir(name) / "meta.json"
+            if not (bpath.is_file() and mpath.is_file()):
+                ok = False
+                break
+            try:
+                meta = json.loads(mpath.read_text(encoding="utf-8"))
+                if (
+                    meta.get("version") != BANK_VERSION
+                    or meta.get("source_variants") != len(base)
+                    or meta.get("min_variants") != min_variants
+                ):
+                    ok = False
+                    break
+                loaded[name] = SymbolBank.load(bpath, name=name)
+                _GENERIC_STYLE_META[name] = meta
+            except (OSError, ValueError, KeyError):
+                ok = False
+                break
+        if ok and len(loaded) == num_styles:
+            _GENERIC_STYLE_CACHE[cache_key] = loaded
+            return loaded
+
+    per_label_feats = {label: standardized_features(base.variants(label)) for label in base.labels()}
+    C = _fit_style_centers(per_label_feats, num_styles)
+    unweighted_centers = C / _FEATURE_WEIGHTS
+
+    descriptions = [describe_generic_center(c) for c in unweighted_centers]
+    # Disambiguate if a small synthetic bank yields duplicate descriptions.
+    seen_desc: Counter = Counter()
+    for i, d in enumerate(descriptions):
+        seen_desc[d] += 1
+        if seen_desc[d] > 1:
+            descriptions[i] = f"{d} ({seen_desc[d]})"
+
+    style_symbols: list[dict[str, list[Symbol]]] = [{} for _ in range(num_styles)]
+    for label in base.labels():
+        vs = base.variants(label)
+        n = len(vs)
+        if n == 0:
+            continue
+        raw_F = per_label_feats[label]
+        F = np.clip(raw_F, -2.2, 2.2) * _FEATURE_WEIGHTS
+        outlier_pen = (
+            np.maximum(0.0, np.abs(raw_F[:, 1]) - 1.75) * 6.0
+            + np.maximum(0.0, np.max(np.abs(raw_F), axis=1) - 2.2) * 8.0
+        )
+        if n > 2:
+            desc = np.stack([shape_descriptor(v) for v in vs])
+            sdist = np.sqrt(np.maximum(2.0 - 2.0 * desc @ desc.T, 0.0))
+            np.fill_diagonal(sdist, np.inf)
+            kk = min(6, max(1, n // max(num_styles, 1)), n - 1)
+            dens = np.sort(sdist, axis=1)[:, :kk].mean(axis=1)
+            dens = dens / max(float(np.median(dens)), 1e-6)
+            dens_pen = 1.4 * dens + 8.0 * np.maximum(0.0, dens - 1.15)
+        else:
+            sdist = np.zeros((n, n), dtype=np.float64)
+            dens_pen = np.zeros(n, dtype=np.float64)
+
+        min_aspect = _MIN_ASPECT.get(label, 0.0)
+        if not any(v.aspect >= min_aspect for v in vs):
+            min_aspect = 0.0
+        mode = base.stroke_count_mode(label)
+        has_hooked_l = label == "l" and any(v.aspect >= min_aspect and symbol_roundness(v) >= 1.2 for v in vs)
+        qual_pen = np.array(
+            [
+                5.0 * (v.aspect < min_aspect)
+                + (3.0 * (symbol_roundness(v) < 1.2) if has_hooked_l else 0.0)
+                + 0.8 * (0.0 < v.source_size < 24.0)
+                + 4.0 * (_loop_gap(v) > 0.30)
+                + 3.5 * (len(v.strokes) < mode)
+                + 0.6 * (len(v.strokes) > mode)
+                for v in vs
+            ],
+            dtype=np.float64,
+        )
+        pen = outlier_pen + dens_pen + qual_pen
+        cdists = np.linalg.norm(F[:, None, :] - C[None, :, :], axis=2)
+        dists = cdists + pen[:, None]
+        nearest = np.argmin(dists, axis=1)
+        buckets: list[list[int]] = []
+        for s in range(num_styles):
+            idx = [i for i in range(n) if int(nearest[i]) == s and pen[i] < 5.5]
+            idx.sort(key=lambda i: float(dists[i, s]))
+            buckets.append(idx)
+        target = min(min_variants, n)
+        for s in range(num_styles):
+            chosen = list(buckets[s])
+            if len(chosen) < target:
+                other_styles = sorted(
+                    [j for j in range(num_styles) if j != s],
+                    key=lambda j: float(np.linalg.norm(C[j] - C[s])),
+                )
+                for j in other_styles:
+                    extra = sorted([i for i in buckets[j] if i not in chosen], key=lambda i: float(dists[i, s]))
+                    for i in extra:
+                        chosen.append(i)
+                        if len(chosen) >= target:
+                            break
+                    if len(chosen) >= target:
+                        break
+            if len(chosen) < target:
+                for i in np.argsort(dists[:, s], kind="stable"):
+                    ii = int(i)
+                    if ii not in chosen:
+                        chosen.append(ii)
+                        if len(chosen) >= target:
+                            break
+            anchor = chosen[0]
+            rest = sorted(
+                chosen[1:],
+                key=lambda i: float(0.6 * dists[i, s] + 1.5 * (sdist[anchor, i] if n > 2 else 0.0)),
+            )
+            final_idx = ([anchor] + rest)[: max(target, max_variants)]
+            style_symbols[s][label] = [vs[i] for i in final_idx]
+
+    out_banks: dict[str, SymbolBank] = {}
+    for s, name in enumerate(names):
+        sbank = SymbolBank(style_symbols[s], name=name)
+        out_banks[name] = sbank
+        center_list = [round(float(v), 4) for v in unweighted_centers[s]]
+        slant_deg = _default_slant_for_center(unweighted_centers[s])
+        meta = {
+            "version": BANK_VERSION,
+            "kind": "generic",
+            "name": name,
+            "description": descriptions[s],
+            "default_slant": slant_deg,
+            "center": center_list,
+            "symbols": len(sbank.labels()),
+            "variants": len(sbank),
+            "min_variants": min_variants,
+            "source_variants": len(base),
+            "license": "CC BY-NC-SA 4.0 (derived from Google MathWriting); non-commercial use only",
+        }
+        _GENERIC_STYLE_META[name] = meta
+        if use_disk:
+            out = style_dir(name)
+            try:
+                out.mkdir(parents=True, exist_ok=True)
+                sbank.save(out / "bank.npz")
+                (out / "meta.json").write_text(
+                    json.dumps(meta, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+                )
+            except OSError:
+                pass
+    _GENERIC_STYLE_CACHE[cache_key] = out_banks
+    return out_banks
+
+
+def style_consistency(bank: SymbolBank) -> dict[str, float]:
+    """Within-symbol dispersion of slant, aspect ratio and roundness across a bank."""
+    from .glyphs import is_letter_label
+
+    slant_stds, aspect_stds, log_aspect_stds, round_stds = [], [], [], []
+    letter_slants, letter_aspects = [], []
+    for label in bank.labels():
+        vs = bank.variants(label)
+        if len(vs) > 1:
+            slants = np.array([v.slant for v in vs], dtype=np.float64)
+            aspects = np.array([v.aspect for v in vs], dtype=np.float64)
+            rounds = np.array([symbol_roundness(v) for v in vs], dtype=np.float64)
+            slant_stds.append(float(np.std(slants)))
+            aspect_stds.append(float(np.std(aspects)))
+            log_aspect_stds.append(float(np.std(np.log(np.maximum(aspects, 1e-3)))))
+            round_stds.append(float(np.std(rounds)))
+        if vs and is_letter_label(label):
+            letter_slants.append(float(np.mean([v.slant for v in vs])))
+            letter_aspects.append(float(np.mean([v.aspect for v in vs])))
+    return {
+        "slant_std": float(np.mean(slant_stds)) if slant_stds else 0.0,
+        "aspect_std": float(np.mean(aspect_stds)) if aspect_stds else 0.0,
+        "log_aspect_std": float(np.mean(log_aspect_stds)) if log_aspect_stds else 0.0,
+        "roundness_std": float(np.mean(round_stds)) if round_stds else 0.0,
+        "letter_slant_mean": float(np.mean(letter_slants)) if letter_slants else 0.0,
+        "letter_aspect_mean": float(np.mean(letter_aspects)) if letter_aspects else 0.0,
+    }
+
+
+# ==========================================================================
 # Using a pack
 # ==========================================================================
+
+GENERIC_DESCRIPTION = "mješoviti rukopis (MathWriting)"
 
 
 @dataclass
@@ -806,6 +1210,7 @@ class StyleInfo:
     variants: int
     path: Path
     lines: int = 0
+    description: str = ""
 
 
 def _count_jsonl_lines(path: Path) -> int:
@@ -814,6 +1219,14 @@ def _count_jsonl_lines(path: Path) -> int:
             return sum(1 for row in f if row.strip())
     except OSError:
         return 0
+
+
+def _default_description(name: str, kind: str) -> str:
+    if name in ("generic", "generic-excerpt"):
+        return GENERIC_DESCRIPTION
+    if name in _GENERIC_STYLE_META:
+        return str(_GENERIC_STYLE_META[name].get("description", ""))
+    return "osobni rukopis" if kind == "personal" else ""
 
 
 def list_styles() -> list[StyleInfo]:
@@ -847,7 +1260,10 @@ def list_styles() -> list[StyleInfo]:
             n_lines = meta.get("lines") if has_lines else 0
             if has_lines and n_lines is None:
                 n_lines = _count_jsonl_lines(lines_file)
-            out.append(StyleInfo(d.name, kind, int(symbols or 0), int(variants or 0), d, int(n_lines or 0)))
+            desc = str(meta.get("description") or _default_description(d.name, kind))
+            out.append(
+                StyleInfo(d.name, kind, int(symbols or 0), int(variants or 0), d, int(n_lines or 0), desc)
+            )
     return out
 
 
@@ -1047,8 +1463,17 @@ def add_style_lines(
 
 
 def load_pack(name: str) -> SymbolBank:
-    check_style_name(name)
+    if not _NAME_RE.match(name or "") or name in ("generic", "generic-excerpt"):
+        check_style_name(name)
     path = style_dir(name) / "bank.npz"
+    if not path.is_file() and name in GENERIC_STYLES:
+        try:
+            banks = build_generic_styles()
+        except SymbolBankUnavailable:
+            pass
+        else:
+            if name in banks:
+                return banks[name]
     if not path.is_file():
         have = ", ".join(s.name for s in list_styles()) or "none"
         raise StyleError(f"style '{name}' not found in {style_dir(name).parent} (installed: {have})")
@@ -1073,23 +1498,40 @@ def merge_banks(personal: SymbolBank, generic: SymbolBank | None) -> tuple[Symbo
 
 
 class StyleWriter(GlyphWriter):
-    """A :class:`GlyphWriter` that knows which symbols are the user's own.
+    """A :class:`GlyphWriter` that knows which symbols are the style's own.
 
-    For the user's symbols the pool is every variant except clear outliers
-    (up to ``personal_pool``), most typical first: they are all one hand, so
-    there is no need to pick a consistent subset as for the generic bank.
-    Habit variants (an optional row of the template, e.g. a slashed zero)
+    For the user's personal symbols the pool is every variant except clear
+    outliers (up to ``personal_pool``), most typical first: they are all one
+    hand, so there is no need to pick a consistent subset as for the generic
+    bank. Habit variants (an optional row of the template, e.g. a slashed zero)
     are another way of writing the same symbol, not outliers: each habit is
     filtered on its own and gets places in the pool in proportion to how
     often it was written (at least one).
+
+    For clustered generic styles (``ordered=True``), the variants in the pack
+    are already ordered by closeness to the style's cluster center, so the
+    pool keeps the top variants in cluster-center order (with ``style_seed``
+    selecting among the top cluster variants).
     """
 
-    def __init__(self, bank: SymbolBank, origin: dict[str, str], personal: str, *,
-                 style_seed: int = 0, jitter: Jitter | None = None, personal_pool: int = 6):
+    def __init__(
+        self,
+        bank: SymbolBank,
+        origin: dict[str, str],
+        personal: str,
+        *,
+        style_seed: int = 0,
+        jitter: Jitter | None = None,
+        personal_pool: int = 6,
+        ordered: bool = False,
+        default_slant: float | None = None,
+    ):
         super().__init__(bank, style_seed=style_seed, jitter=jitter)
         self.origin = origin
         self.personal = personal
         self.personal_pool = personal_pool
+        self.ordered = ordered
+        self.default_slant = default_slant
 
     def pool(self, label: str) -> list[Symbol]:
         if self.origin.get(label) != self.personal:
@@ -1098,6 +1540,22 @@ class StyleWriter(GlyphWriter):
         if cached is not None:
             return cached
         variants = self.bank.variants(label)
+        if self.ordered:
+            n = len(variants)
+            if n <= self.personal_pool:
+                pool = list(variants)
+            elif self.style_seed == 0:
+                pool = list(variants[: self.personal_pool])
+            else:
+                import zlib
+
+                rng = np.random.default_rng([self.style_seed, zlib.crc32(label.encode("utf-8"))])
+                # Bias toward the variants closest to the style center (index 0).
+                scores = 0.45 * np.arange(n, dtype=np.float64) + rng.uniform(0.0, 0.55, size=n)
+                order = np.argsort(scores, kind="stable")
+                pool = [variants[int(i)] for i in order[: self.personal_pool]]
+            self._pools[label] = pool
+            return pool
         groups: dict[str, list[Symbol]] = {}
         for v in variants:
             habit = v.source.split(":", 1)[1] if ":" in v.source else ""
@@ -1109,7 +1567,7 @@ class StyleWriter(GlyphWriter):
         while sum(places.values()) > size:
             h = max(places, key=lambda k: (places[k], k == ""))
             places[h] -= 1
-        pool: list[Symbol] = []
+        pool = []
         for h in sorted(groups, key=lambda k: (k != "", k)):
             pool += typical[h][: places[h]]
         self._pools[label] = pool
@@ -1132,8 +1590,27 @@ def _typical(variants: Sequence[Symbol]) -> list[Symbol]:
     return [variants[int(i)] for i in order if typical[int(i)] <= limit] or [variants[int(order[0])]]
 
 
-def load_style(name: str, *, seed: int = 0, jitter: Jitter | None = None,
-               warn=None) -> StyleWriter | None:
+def _style_meta(name: str) -> dict:
+    if name in _GENERIC_STYLE_META:
+        return _GENERIC_STYLE_META[name]
+    mpath = style_dir(name) / "meta.json"
+    if mpath.is_file():
+        try:
+            meta = json.loads(mpath.read_text(encoding="utf-8"))
+            _GENERIC_STYLE_META[name] = meta
+            return meta
+        except (OSError, ValueError):
+            pass
+    return {}
+
+
+def load_style(
+    name: str,
+    *,
+    seed: int = 0,
+    jitter: Jitter | None = None,
+    warn=None,
+) -> StyleWriter | None:
     """Writer for style ``name`` (``None`` for the generic style).
 
     Symbols missing from the pack come from the generic bank when the
@@ -1144,15 +1621,125 @@ def load_style(name: str, *, seed: int = 0, jitter: Jitter | None = None,
     if name in (None, "", GENERIC):
         return None
     personal = load_pack(name)
+    if name in GENERIC_STYLES:
+        meta = _style_meta(name)
+        default_slant = meta.get("default_slant")
+        if default_slant is not None:
+            default_slant = float(default_slant)
+        origin = {label: personal.name for label in personal.labels()}
+        return StyleWriter(
+            personal,
+            origin,
+            personal.name,
+            style_seed=seed,
+            jitter=jitter,
+            personal_pool=2,
+            ordered=True,
+            default_slant=default_slant,
+        )
     try:
         generic = default_bank()
     except SymbolBankUnavailable:
         generic = None
         if warn is not None:
-            warn("generic bank unavailable (no MathWriting data); symbols missing from "
-                 f"style '{name}' are composed, drawn procedurally or traced from the font")
+            warn(
+                "generic bank unavailable (no MathWriting data); symbols missing from "
+                f"style '{name}' are composed, drawn procedurally or traced from the font"
+            )
     bank, origin = merge_banks(personal, generic)
     return StyleWriter(bank, origin, personal.name, style_seed=seed, jitter=jitter)
+
+
+PREVIEW_SENTENCE = "Entropija diskretnog izvora i očekivana duljina koda:"
+PREVIEW_FORMULA = r"H(X) = -\sum_{i=1}^{n} p(x_i) \log_2 p(x_i) \leq \log_2 n"
+
+
+def preview_styles(
+    out_dir: str | Path,
+    *,
+    seed: int = 0,
+    sentence: str = PREVIEW_SENTENCE,
+    formula: str = PREVIEW_FORMULA,
+) -> list[Path]:
+    """Render a PNG preview (same sentence and formula) for every available style."""
+    import matplotlib.pyplot as plt
+    from matplotlib.collections import LineCollection
+
+    from .layout import layout_preset
+    from .render import parse, render_document
+
+    try:
+        build_generic_styles()
+    except SymbolBankUnavailable:
+        pass
+
+    installed = list_styles()
+    by_name = {s.name: s for s in installed}
+    try:
+        gen_bank = default_bank()
+    except SymbolBankUnavailable:
+        gen_bank = None
+
+    preview_items: list[tuple[str, str, StyleWriter | None]] = []
+    if "generic" in by_name or gen_bank is not None:
+        preview_items.append(("generic", GENERIC_DESCRIPTION, None))
+    for gname in GENERIC_STYLES:
+        if gname in by_name or gen_bank is not None:
+            try:
+                w = load_style(gname, seed=seed)
+            except StyleError:
+                continue
+            desc = by_name[gname].description if gname in by_name else _default_description(gname, "generic")
+            preview_items.append((gname, desc, w))
+    for s in installed:
+        if s.name not in ("generic", "generic-excerpt", *GENERIC_STYLES):
+            w = load_style(s.name, seed=seed, warn=lambda _: None)
+            preview_items.append((s.name, s.description, w))
+
+    if not preview_items:
+        raise StyleError("no styles available to preview")
+
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    doc = parse(f"{sentence}\n\n$${formula}$$\n", "markdown")
+    written: list[Path] = []
+    for name, desc, writer in preview_items:
+        slant = getattr(writer, "default_slant", None) if writer is not None else None
+        options = layout_preset("airy", slant=slant)
+        res = render_document(doc, seed=seed, writer=writer, options=options, bank=gen_bank)
+        strokes = res.pages[0].strokes if res.pages else []
+        lines = []
+        for s in strokes:
+            if len(s) == 0:
+                continue
+            span = float(np.hypot(*(s[-1] - s[0]))) if len(s) > 1 else 0.0
+            if len(s) == 1 or span < 0.25:
+                c = s.mean(axis=0)
+                lines.append(np.array([c - [0.15, 0.0], c + [0.15, 0.0]], dtype=np.float64))
+            else:
+                lines.append(np.asarray(s, dtype=np.float64))
+        fig, ax = plt.subplots(figsize=(7.5, 2.7), dpi=150)
+        fig.patch.set_facecolor("white")
+        ax.set_facecolor("white")
+        if lines:
+            pts = np.concatenate(lines, axis=0)
+            y_top = float(pts[:, 1].min()) - 10.0
+            lc = LineCollection(lines, colors="#1a1a1a", linewidths=1.4, capstyle="round", joinstyle="round")
+            ax.add_collection(lc)
+        else:
+            y_top = 20.0
+        ax.set_xlim(20.0, 425.0)
+        ax.set_ylim(y_top + 135.0, y_top)
+        ax.set_aspect("equal")
+        title = f"{name} — {desc}" if desc else name
+        ax.set_title(title, loc="left", fontsize=10, fontweight="bold", color="#222222")
+        ax.axis("off")
+        fig.tight_layout()
+        png_path = out / f"{name}.png"
+        fig.savefig(png_path, dpi=150, facecolor="white")
+        plt.close(fig)
+        written.append(png_path)
+    return written
 
 
 def origin_report(writer: GlyphWriter, coverage) -> str:
@@ -1183,7 +1770,30 @@ def origin_report(writer: GlyphWriter, coverage) -> str:
 
 
 __all__ = [
-    "BuildReport", "StyleError", "StyleInfo", "StyleLinesSummary", "StyleWriter",
-    "add_style_lines", "build_style", "list_styles", "load_pack",
-    "load_style", "merge_banks", "origin_report", "register_page", "assign_strokes",
+    "BuildReport",
+    "GENERIC_DESCRIPTION",
+    "GENERIC_STYLES",
+    "MAX_GENERIC_VARIANTS",
+    "MIN_GENERIC_VARIANTS",
+    "NUM_GENERIC_STYLES",
+    "StyleError",
+    "StyleInfo",
+    "StyleLinesSummary",
+    "StyleWriter",
+    "add_style_lines",
+    "assign_strokes",
+    "build_generic_styles",
+    "build_style",
+    "describe_generic_center",
+    "list_styles",
+    "load_pack",
+    "load_style",
+    "merge_banks",
+    "origin_report",
+    "preview_styles",
+    "register_page",
+    "standardized_features",
+    "style_consistency",
+    "symbol_features",
+    "symbol_roundness",
 ]
