@@ -26,16 +26,18 @@ hard:
   layout.out_of_margin:
     max: 0
     tolerance_pt: 0.0
-  layout.block_overlaps:
+  layout.ink_overlaps:
     max: 0
-    min_overlap_pt: 1.0
+    min_distance_pt: 0.5
 
   # Group 6: Reproducibility
   reproducibility.byte_identical:
     equals: true
 
 soft:
-  # Group 4: Grid alignment of line baselines
+  # Group 4: Informative bbox overlaps and grid alignment of line-start baselines
+  layout.block_overlaps:
+    min_overlap_pt: 1.0
   layout.baseline_within_limit_share:
     min: 0.99
     max_deviation_ratio: 0.15

@@ -7,7 +7,7 @@ import math
 from pathlib import Path
 from typing import Any
 
-from .metrics import APPEARANCE_KEYS, OverlapEvent
+from .metrics import APPEARANCE_KEYS, InkOverlapPair, OverlapEvent
 from .runner import DocumentReport, EvalSuiteReport, MetricCheck, SeedReport
 
 
@@ -15,6 +15,17 @@ def _clean_float(value: float, digits: int = 4) -> float | None:
     if math.isnan(value) or math.isinf(value):
         return None
     return round(float(value), digits)
+
+
+def _ink_pair_to_dict(pair: InkOverlapPair) -> dict[str, Any]:
+    return {
+        "page": pair.page,
+        "kind_a": pair.kind_a,
+        "kind_b": pair.kind_b,
+        "distance_pt": round(pair.distance_pt, 4),
+        "bbox_a": [round(v, 2) for v in pair.bbox_a],
+        "bbox_b": [round(v, 2) for v in pair.bbox_b],
+    }
 
 
 def _overlap_to_dict(ev: OverlapEvent) -> dict[str, Any]:
@@ -48,6 +59,7 @@ def _check_to_dict(check: MetricCheck) -> dict[str, Any]:
 def _seed_to_dict(sr: SeedReport) -> dict[str, Any]:
     c = sr.content
     m = sr.layout.margins
+    ink_ov = sr.layout.ink_overlaps
     ov = sr.layout.overlaps
     bl = sr.layout.baselines
     rs = sr.repro_speed
@@ -106,6 +118,13 @@ def _seed_to_dict(sr: SeedReport) -> dict[str, Any]:
                     "max_bottom_overshoot_pt": round(m.max_bottom_overshoot_pt, 3),
                     "tolerance_pt": m.tolerance_pt,
                 },
+                "ink_overlaps": {
+                    "count": ink_ov.count,
+                    "min_distance_pt": _clean_float(ink_ov.min_distance_pt, 4),
+                    "threshold_pt": ink_ov.threshold_pt,
+                    "worst_pairs": [_ink_pair_to_dict(p) for p in ink_ov.worst_pairs],
+                    "violations": [_ink_pair_to_dict(p) for p in ink_ov.violations[:50]],
+                },
                 "overlaps": {
                     "count": ov.count,
                     "max_overlap_pt": round(ov.max_overlap_pt, 3),
@@ -120,6 +139,11 @@ def _seed_to_dict(sr: SeedReport) -> dict[str, Any]:
                     "p99_deviation_ratio": round(bl.p99_deviation_ratio, 6),
                     "max_deviation_ratio": round(bl.max_deviation_ratio, 6),
                     "max_deviation_limit": bl.max_deviation_limit,
+                    "median_abs_slope_deg": round(bl.median_abs_slope_deg, 4),
+                    "p95_abs_slope_deg": round(bl.p95_abs_slope_deg, 4),
+                    "max_abs_slope_deg": round(bl.max_abs_slope_deg, 4),
+                    "std_slope_deg": round(bl.std_slope_deg, 4),
+                    "max_abs_slope_rad": round(bl.max_abs_slope_rad, 6),
                 },
             },
             "5_appearance": {
@@ -207,6 +231,8 @@ def _fmt_value(check: MetricCheck) -> str:
     if isinstance(val, float):
         if check.key == "layout.baseline_within_limit_share":
             return f"{val * 100:.2f} %"
+        if check.key == "layout.line_slope_deg":
+            return f"{val:.2f}°"
         if check.key == "speed.seconds_per_page":
             return f"{val:.3f} s/str"
         if check.key == "appearance.slant_deg":
@@ -240,6 +266,14 @@ def _render_seed_md(sr: SeedReport) -> list[str]:
         )
     lines.append("")
 
+    if sr.layout.ink_overlaps.worst_pairs:
+        worst_parts = [
+            f"str. {p.page} ({p.kind_a}/{p.kind_b}, {p.distance_pt:.2f} pt)"
+            for p in sr.layout.ink_overlaps.worst_pairs
+        ]
+        lines.append(f"**Najbliži parovi blokova (tinta, top {len(worst_parts)}):** {', '.join(worst_parts)}")
+        lines.append("")
+
     # Concise diagnostic notes for hard failures
     failed_hard = [c for c in sr.checks if c.kind == "hard" and not c.passed]
     if failed_hard:
@@ -247,14 +281,18 @@ def _render_seed_md(sr: SeedReport) -> list[str]:
         for c in failed_hard:
             extra = f" ({c.detail})" if c.detail else ""
             lines.append(f"- `{c.key}`: vrijednost `{_fmt_value(c)}`, prag `{c.threshold}`{extra}")
-        if sr.layout.overlaps.events:
-            shown = sr.layout.overlaps.events[:10]
+        if sr.layout.ink_overlaps.violations:
+            shown = sr.layout.ink_overlaps.violations[:10]
             parts = [
-                f"str. {ev.page} ({ev.kind_a}/{ev.kind_b}, {ev.overlap_x:.1f}×{ev.overlap_y:.1f} pt)"
-                for ev in shown
+                f"str. {p.page} ({p.kind_a}/{p.kind_b}, {p.distance_pt:.2f} pt)"
+                for p in shown
             ]
-            more = f" (+ još {len(sr.layout.overlaps.events) - len(shown)})" if len(sr.layout.overlaps.events) > len(shown) else ""
-            lines.append(f"- Preklapanja: {', '.join(parts)}{more}")
+            more = (
+                f" (+ još {len(sr.layout.ink_overlaps.violations) - len(shown)})"
+                if len(sr.layout.ink_overlaps.violations) > len(shown)
+                else ""
+            )
+            lines.append(f"- Preklapanja tinte: {', '.join(parts)}{more}")
         if sr.content.issue_samples:
             lines.append(f"- Problemi sadržaja: {'; '.join(sr.content.issue_samples[:10])}")
         lines.append("")

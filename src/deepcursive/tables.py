@@ -559,6 +559,7 @@ def layout_table(dl: DocumentLayout, table: Table) -> None:
                     if box.strokes:
                         line_ys.append(by)
                 cell_ranges.append((cell, s0, len(strokes), baselines[r] - origin, line_ys))
+        rules_start = len(strokes)
         # Horizontal rules.
         top_y = None
         bot_y = None
@@ -628,24 +629,36 @@ def layout_table(dl: DocumentLayout, table: Table) -> None:
         note_lines = [line for r in range(start, end) for line in row_notes[r]] or None
         px, py = dl.pages.place(box, x0, wobble=False, block=True, notes=note_lines, record=False)
         page_idx = len(dl.pages.pages) - 1
+        placed_table_strokes = dl.pages.pages[page_idx].strokes[-len(strokes):]
+        table_group = dl.pages.next_group_id("table")
         for cell, s0, s1, row_y, line_ys in cell_ranges:
-            cstrokes = strokes[s0:s1]
+            cstrokes = placed_table_strokes[s0:s1]
             if cstrokes or not cell.inlines:
                 dl.pages.table_cells_rendered += 1
             if cstrokes:
-                cpts = np.concatenate(cstrokes, axis=0)
-                cbbox = (
-                    float(cpts[:, 0].min()) + px,
-                    float(cpts[:, 1].min()) + py,
-                    float(cpts[:, 0].max()) + px,
-                    float(cpts[:, 1].max()) + py,
-                )
                 row_base = float(py + row_y * scale)
-                dl.pages.record_bbox(page_idx, "cell", cbbox, baseline=row_base,
-                                     nominal_baseline=row_base, record_baseline=False)
+                dl.pages.record_block(
+                    page_idx,
+                    "cell",
+                    cstrokes,
+                    baseline=row_base,
+                    nominal_baseline=row_base,
+                    group=table_group,
+                    record_baseline=False,
+                )
                 for by in line_ys:
                     ly = float(py + by * scale)
                     dl.pages.record_baseline(page_idx, "cell", ly, ly)
+        rule_strokes = placed_table_strokes[rules_start:]
+        if rule_strokes:
+            dl.pages.record_block(
+                page_idx,
+                "rule",
+                rule_strokes,
+                role="table_rule",
+                group=table_group,
+                record_baseline=False,
+            )
     if table.caption and not table.caption_above:
         dl.caption(table.caption)
 

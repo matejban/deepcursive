@@ -211,10 +211,12 @@ class EvalTargets:
     max_raw: int = 0
     max_scaled: int = 0
     max_table_cells_diff: int = 0
-    # Group 4 (hard + soft)
+    # Group 4 (hard + soft/informative)
     max_out_of_margin: int = 0
     margin_tolerance_pt: float = 0.0
-    max_block_overlaps: int = 0
+    max_ink_overlaps: int = 0
+    min_ink_distance_pt: float = 0.5
+    max_block_overlaps: int | None = None
     min_overlap_pt: float = 1.0
     min_baseline_within_limit_share: float = 0.99
     max_baseline_deviation_ratio: float = 0.15
@@ -252,6 +254,9 @@ def load_targets(path: str | Path | None = None) -> EvalTargets:
         return _section(soft, name)
 
     unmeasured = _section(data, "unmeasured_groups")
+    block_ov_cfg = s("layout.block_overlaps") or h("layout.block_overlaps")
+    raw_max_block_ov = block_ov_cfg.get("max", None)
+    max_block_ov = None if raw_max_block_ov is None else int(raw_max_block_ov)
     return EvalTargets(
         seeds=seeds,
         max_lost=int(h("content.lost").get("max", 0)),
@@ -261,8 +266,10 @@ def load_targets(path: str | Path | None = None) -> EvalTargets:
         max_table_cells_diff=int(h("content.table_cells_diff").get("max", 0)),
         max_out_of_margin=int(h("layout.out_of_margin").get("max", 0)),
         margin_tolerance_pt=float(h("layout.out_of_margin").get("tolerance_pt", 0.0)),
-        max_block_overlaps=int(h("layout.block_overlaps").get("max", 0)),
-        min_overlap_pt=float(h("layout.block_overlaps").get("min_overlap_pt", 1.0)),
+        max_ink_overlaps=int(h("layout.ink_overlaps").get("max", 0)),
+        min_ink_distance_pt=float(h("layout.ink_overlaps").get("min_distance_pt", 0.5)),
+        max_block_overlaps=max_block_ov,
+        min_overlap_pt=float(block_ov_cfg.get("min_overlap_pt", 1.0)),
         min_baseline_within_limit_share=float(s("layout.baseline_within_limit_share").get("min", 0.99)),
         max_baseline_deviation_ratio=float(
             s("layout.baseline_within_limit_share").get("max_deviation_ratio", 0.15)

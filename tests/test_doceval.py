@@ -23,8 +23,10 @@ from deepcursive.doceval.metrics import (
     compare_with_reference,
     compute_reference_stats,
     document_appearance_stats,
+    is_intentional_overlap,
     measure_baselines,
     measure_content,
+    measure_ink_overlaps,
     measure_margins,
     measure_overlaps,
     measure_reproducibility_and_speed,
@@ -94,7 +96,9 @@ documents:
     assert targets.max_scaled == 0
     assert targets.max_table_cells_diff == 0
     assert targets.max_out_of_margin == 0
-    assert targets.max_block_overlaps == 0
+    assert targets.max_ink_overlaps == 0
+    assert targets.min_ink_distance_pt == pytest.approx(0.5)
+    assert targets.max_block_overlaps is None
     assert targets.min_overlap_pt == pytest.approx(1.0)
     assert targets.min_baseline_within_limit_share == pytest.approx(0.99)
     assert targets.max_baseline_deviation_ratio == pytest.approx(0.15)
@@ -139,6 +143,9 @@ def test_layout_instrumentation_keeps_pdf_byte_identical(synthetic_bank):
         assert res.layout.table_cells_rendered == 4
         kinds = {b.kind for b in res.layout.blocks}
         assert {"line", "formula", "cell", "footnote", "figure", "code", "marker", "rule"} <= kinds
+        roles = {b.role for b in res.layout.blocks}
+        assert {"table_rule", "footnote_rule"} <= roles
+        assert all(len(b.strokes) > 0 for b in res.layout.blocks)
         assert len(res.layout.baselines) >= 10
 
 
@@ -238,6 +245,20 @@ def test_group4_margin_violations_known_answers():
     assert tol.out_of_margin == 2  # right_bad (4.0) and bot_bad (5.0)
 
 
+def _mk_block(
+    page: int,
+    kind: str,
+    strokes: list[list[tuple[float, float]]],
+    *,
+    role: str = "",
+    group: str | None = None,
+) -> PlacedBlock:
+    arrs = tuple(np.asarray(s, dtype=np.float32) for s in strokes)
+    pts = np.concatenate(arrs, axis=0)
+    bbox = (float(pts[:, 0].min()), float(pts[:, 1].min()), float(pts[:, 0].max()), float(pts[:, 1].max()))
+    return PlacedBlock(page, kind, bbox, strokes=arrs, role=role, group=group)
+
+
 def test_group4_block_overlaps_known_answers():
     blocks = [
         PlacedBlock(0, "line", (40.0, 50.0, 200.0, 62.0)),
@@ -256,23 +277,152 @@ def test_group4_block_overlaps_known_answers():
     assert ev.overlap_y == pytest.approx(4.0)
 
 
-def test_group4_baseline_grid_deviation_known_answers():
+def test_group4_ink_overlaps_touching_and_crossing():
+    blocks = [
+        # Pair 1: crossing segments (endpoints far apart, true intersection distance = 0.0 pt)
+        _mk_block(0, "line", [[(10.0, 50.0), (50.0, 50.0)]]),
+        _mk_block(0, "formula", [[(30.0, 40.0), (30.0, 60.0)]]),
+        # Pair 2: parallel strokes 0.3 pt apart (< 0.5 pt -> violation)
+        _mk_block(0, "cell", [[(100.0, 100.0), (140.0, 100.0)]]),
+        _mk_block(0, "cell", [[(100.0, 100.3), (140.0, 100.3)]]),
+        # Pair 3: strokes 0.8 pt apart (>= 0.5 pt -> OK)
+        _mk_block(0, "footnote", [[(200.0, 200.0), (240.0, 200.0)]]),
+        _mk_block(0, "figure", [[(200.0, 200.8), (240.0, 200.8)]]),
+        # Different page -> never paired with page 0
+        _mk_block(1, "line", [[(10.0, 50.0), (50.0, 50.0)]]),
+    ]
+    ink = measure_ink_overlaps(blocks, min_distance_pt=0.5, worst_k=5)
+    assert ink.count == 2
+    assert ink.min_distance_pt == pytest.approx(0.0, abs=1e-6)
+    assert len(ink.violations) == 2
+    assert (ink.violations[0].page, ink.violations[0].kind_a, ink.violations[0].kind_b) == (1, "line", "formula")
+    assert ink.violations[0].distance_pt == pytest.approx(0.0, abs=1e-6)
+    assert (ink.violations[1].kind_a, ink.violations[1].kind_b) == ("cell", "cell")
+    assert ink.violations[1].distance_pt == pytest.approx(0.3, abs=1e-4)
+    # Worst 5 is sorted ascending and includes the non-violating 0.8 pt pair third.
+    assert len(ink.worst_pairs) == 5
+    assert [p.distance_pt for p in ink.worst_pairs[:3]] == pytest.approx([0.0, 0.3, 0.8], abs=1e-4)
+    assert all(ink.worst_pairs[i].distance_pt <= ink.worst_pairs[i + 1].distance_pt + 1e-9 for i in range(4))
+
+
+def test_group4_bbox_overlap_without_ink_contact():
+    """Lines packed by ink profile: bboxes overlap heavily, but strokes stay well apart."""
+    # Line 1: body at y=50..56 with a left descender down to y=66 at x=20.
+    line1 = _mk_block(0, "line", [[(20.0, 50.0), (20.0, 66.0)], [(20.0, 54.0), (200.0, 54.0)]])
+    # Line 2: body at y=70 with a right ascender up to y=60 at x=180.
+    # Bboxes overlap on x in [20, 200] (180 pt) and y in [60, 66] (6 pt),
+    # while true minimum ink distance is between (20, 66) and (20, 70) = 4.0 pt!
+    line2 = _mk_block(0, "line", [[(20.0, 70.0), (200.0, 70.0)], [(180.0, 60.0), (180.0, 74.0)]])
+
+    bbox_ov = measure_overlaps([line1, line2], min_overlap_pt=1.0)
+    assert bbox_ov.count == 1
+    assert bbox_ov.max_overlap_pt == pytest.approx(6.0)
+
+    ink_ov = measure_ink_overlaps([line1, line2], min_distance_pt=0.5)
+    assert ink_ov.count == 0
+    assert ink_ov.min_distance_pt == pytest.approx(4.0, abs=1e-4)
+
+    # Hard threshold checks ink overlaps, so bbox-only overlap still passes hard & soft!
+    opt = LayoutOptions()
+    p, _ = _synthetic_handwriting_page()
+    from deepcursive.doceval.metrics import LayoutMetrics
+
+    sr = evaluate_seed_metrics(
+        seed=0,
+        pages=1,
+        content=measure_content([], 0, 0),
+        layout=LayoutMetrics(
+            margins=measure_margins([Page()], opt),
+            ink_overlaps=ink_ov,
+            overlaps=bbox_ov,
+            baselines=measure_baselines([3 * opt.pitch], opt.pitch),
+        ),
+        appearance=document_appearance_stats([p], options=opt),
+        repro_speed=measure_reproducibility_and_speed(b"a", b"a", 0.1, 1),
+        targets=EvalTargets(),
+    )
+    assert sr.hard_passed is True
+    assert sr.soft_passed is True
+
+
+def test_group4_ink_overlaps_intentional_exceptions():
+    """Intentional pairs are exempted; unrelated collisions are still caught."""
+    # 1. Table rule crossing a cell of the same table -> exempted.
+    tbl_rule = _mk_block(0, "rule", [[(10.0, 20.0), (90.0, 20.0)]], role="table_rule", group="table:1")
+    tbl_cell = _mk_block(0, "cell", [[(20.0, 15.0), (20.0, 25.0)]], group="table:1")
+    # 2. Heading underline touching its heading line -> exempted.
+    hdr_line = _mk_block(0, "line", [[(10.0, 50.0), (90.0, 50.0)]], group="heading:1")
+    hdr_under = _mk_block(0, "rule", [[(10.0, 50.2), (90.0, 50.2)]], role="heading_underline", group="heading:1")
+    # 3. \boxed frame touching its formula -> exempted.
+    box_frame = _mk_block(0, "rule", [[(10.0, 80.0), (60.0, 80.0)]], role="boxed_frame", group="box:1")
+    box_math = _mk_block(0, "formula", [[(30.0, 79.8), (30.0, 85.0)]], group="box:1")
+    # 4. Footnote rule touching its footnote -> exempted.
+    fn_rule = _mk_block(0, "rule", [[(10.0, 120.0), (80.0, 120.0)]], role="footnote_rule", group="fn:1")
+    fn_text = _mk_block(0, "footnote", [[(15.0, 120.1), (40.0, 120.1)]], group="fn:1")
+
+    assert is_intentional_overlap(tbl_rule, tbl_cell) is True
+    assert is_intentional_overlap(hdr_line, hdr_under) is True
+    assert is_intentional_overlap(box_frame, box_math) is True
+    assert is_intentional_overlap(fn_rule, fn_text) is True
+
+    exempt_only = measure_ink_overlaps(
+        [tbl_rule, tbl_cell, hdr_line, hdr_under, box_frame, box_math, fn_rule, fn_text],
+        min_distance_pt=0.5,
+    )
+    assert exempt_only.count == 0
+    assert exempt_only.min_distance_pt > 20.0
+
+    # Non-exempt collisions placed at separate x-ranges so each hits only its target rule:
+    bad_line_tbl = _mk_block(0, "line", [[(40.0, 20.1), (55.0, 20.1)]])
+    bad_line_fn = _mk_block(0, "line", [[(60.0, 119.9), (75.0, 119.9)]])
+    assert is_intentional_overlap(tbl_rule, bad_line_tbl) is False
+    assert is_intentional_overlap(fn_rule, bad_line_fn) is False
+    # Different tables must NOT be exempted from each other.
+    other_cell = _mk_block(0, "cell", [[(75.0, 18.0), (75.0, 22.0)]], group="table:2")
+    assert is_intentional_overlap(tbl_rule, other_cell) is False
+
+    flagged = measure_ink_overlaps(
+        [tbl_rule, tbl_cell, bad_line_tbl, fn_rule, fn_text, bad_line_fn, other_cell],
+        min_distance_pt=0.5,
+    )
+    assert flagged.count == 3
+
+
+def test_group4_baseline_grid_deviation_known_answers(synthetic_bank):
     p = GRID_PITCH
-    on_grid = [LineBaseline(0, "line", r * p, r * p) for r in range(3, 13)]
+    on_grid = [LineBaseline(0, "line", r * p, r * p, slope=0.01) for r in range(3, 13)]
     m_ok = measure_baselines(on_grid, p, max_deviation_ratio=0.15)
     assert m_ok.line_count == 10
     assert m_ok.within_limit_share == pytest.approx(1.0)
     assert m_ok.max_deviation_ratio == pytest.approx(0.0)
+    assert m_ok.median_abs_slope_deg == pytest.approx(np.degrees(np.arctan(0.01)), abs=1e-4)
+    assert m_ok.max_abs_slope_deg == pytest.approx(np.degrees(np.arctan(0.01)), abs=1e-4)
 
-    shifted = [LineBaseline(0, "line", 3.0 * p, 3.0 * p),
-               LineBaseline(0, "line", 4.0 * p, 4.0 * p),
-               LineBaseline(0, "line", 5.0 * p, 5.0 * p),
-               LineBaseline(0, "line", 6.25 * p, 6.0 * p)]
+    shifted = [
+        LineBaseline(0, "line", 3.0 * p, 3.0 * p, slope=0.0),
+        LineBaseline(0, "line", 4.0 * p, 4.0 * p, slope=-0.005),
+        LineBaseline(0, "line", 5.0 * p, 5.0 * p, slope=0.01),
+        LineBaseline(0, "line", 6.25 * p, 6.0 * p, slope=0.02),
+    ]
     m_bad = measure_baselines(shifted, p, max_deviation_ratio=0.15)
     assert m_bad.line_count == 4
     assert m_bad.within_limit_count == 3
     assert m_bad.within_limit_share == pytest.approx(0.75)
     assert m_bad.max_deviation_ratio == pytest.approx(0.25)
+    assert m_bad.max_abs_slope_deg == pytest.approx(np.degrees(np.arctan(0.02)), abs=1e-4)
+
+    # Slanted lines with zero baseline wobble must stay at 0 deviation at line start,
+    # while line slope is reported separately.
+    from deepcursive.document import Document, Paragraph, Text
+
+    doc = Document([Paragraph([Text("Dugi redak teksta za provjeru nagiba i osnovne crte na početku retka. " * 4)])])
+    opt = LayoutOptions(line_slant=0.02, baseline_wobble=0.0, margin_jitter=0.0)
+    res = render_document(doc, seed=0, bank=synthetic_bank, options=opt)
+    assert res.layout is not None
+    bl = measure_baselines(res.layout.baselines, opt.pitch, max_deviation_ratio=0.15)
+    assert bl.line_count >= 2
+    assert bl.max_deviation_ratio == pytest.approx(0.0, abs=1e-9)
+    assert bl.max_abs_slope_deg > 0.05
 
 
 def _synthetic_handwriting_page(
@@ -401,6 +551,7 @@ def render_dummy_layout(opt: LayoutOptions):
 
     return LayoutMetrics(
         margins=measure_margins([Page()], opt),
+        ink_overlaps=measure_ink_overlaps([]),
         overlaps=measure_overlaps([]),
         baselines=measure_baselines([3 * opt.pitch], opt.pitch),
     )
@@ -440,8 +591,10 @@ def test_invariance_to_filename_and_paragraph_order(tmp_path, synthetic_bank):
         assert sa.content.table_cells_diff == sb.content.table_cells_diff == 0
         # Group 4
         assert sa.layout.margins.out_of_margin == sb.layout.margins.out_of_margin == 0
+        assert sa.layout.ink_overlaps.count == sb.layout.ink_overlaps.count == 0
         assert sa.layout.overlaps.count == sb.layout.overlaps.count == 0
         assert sa.layout.baselines.within_limit_share == pytest.approx(sb.layout.baselines.within_limit_share)
+        assert sa.layout.baselines.max_abs_slope_deg == pytest.approx(sb.layout.baselines.max_abs_slope_deg)
         # Group 6
         assert sa.repro_speed.byte_identical == sb.repro_speed.byte_identical is True
         assert sa.hard_passed == sb.hard_passed is True

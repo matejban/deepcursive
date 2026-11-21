@@ -5,8 +5,9 @@ Metric groups (from ``odluke/2026-11-20-eval-dokumenta.md``):
 * Group 1 (Content): ``--strict`` issue counts and table cell preservation.
 * Group 2 (Formula readability): placeholder in Phase 1 (not measured).
 * Group 3 (Text readability): placeholder in Phase 1 (not measured).
-* Group 4 (Layout): ink outside margins, inter-block bbox overlaps (> 1 pt),
-  and line baseline deviation from the squared-paper grid.
+* Group 4 (Layout): ink outside margins, true inter-block ink overlaps
+  (min stroke distance < 0.5 pt with intentional exceptions), informative
+  bbox overlaps (> 1 pt), and line-start baseline deviation + line slope.
 * Group 5 (Appearance): stroke-only statistics that work identically on
   rendered :class:`~deepcursive.pdf.Page` objects and reMarkable
   :class:`~deepcursive.remarkable.PdfPage` exports.
@@ -132,6 +133,25 @@ class MarginMetrics:
 
 
 @dataclass(frozen=True)
+class InkOverlapPair:
+    page: int  # 1-based for human readability
+    kind_a: str
+    kind_b: str
+    distance_pt: float
+    bbox_a: tuple[float, float, float, float]
+    bbox_b: tuple[float, float, float, float]
+
+
+@dataclass(frozen=True)
+class InkOverlapMetrics:
+    count: int
+    min_distance_pt: float  # math.inf if fewer than two non-exempt ink blocks on any page
+    threshold_pt: float = 0.5
+    worst_pairs: tuple[InkOverlapPair, ...] = ()
+    violations: tuple[InkOverlapPair, ...] = ()
+
+
+@dataclass(frozen=True)
 class OverlapEvent:
     page: int  # 1-based for human readability
     kind_a: str
@@ -159,11 +179,17 @@ class BaselineMetrics:
     p99_deviation_ratio: float
     max_deviation_ratio: float
     max_deviation_limit: float = 0.15
+    median_abs_slope_deg: float = 0.0
+    p95_abs_slope_deg: float = 0.0
+    max_abs_slope_deg: float = 0.0
+    std_slope_deg: float = 0.0
+    max_abs_slope_rad: float = 0.0
 
 
 @dataclass(frozen=True)
 class LayoutMetrics:
     margins: MarginMetrics
+    ink_overlaps: InkOverlapMetrics
     overlaps: OverlapMetrics
     baselines: BaselineMetrics
 
@@ -247,12 +273,283 @@ def measure_margins(
     )
 
 
+def _block_tag(blk: PlacedBlock) -> str:
+    return blk.role or blk.kind
+
+
+def is_intentional_overlap(a: PlacedBlock, b: PlacedBlock) -> bool:
+    """Return True for pairs whose strokes are intentionally allowed to meet or overlap.
+
+    Covers:
+    * table rules and table cells (and crossing table rules of the same table)
+    * heading underline and its heading/line
+    * ``\\boxed`` frame and its content
+    * footnote separator rule and footnotes
+    """
+    if a.group != b.group:
+        return False
+    pair = {_block_tag(a), _block_tag(b)}
+    if "table_rule" in pair and pair <= {"table_rule", "cell"}:
+        return True
+    if "heading_underline" in pair and (pair - {"heading_underline"}) <= {"line", "heading"}:
+        return True
+    if "boxed_frame" in pair and (pair - {"boxed_frame"}) <= {"formula", "line", "cell", "footnote", "code"}:
+        return True
+    if "footnote_rule" in pair and (pair - {"footnote_rule"}) <= {"footnote"}:
+        return True
+    return False
+
+
+def _bbox_distance(a: tuple[float, float, float, float], b: tuple[float, float, float, float]) -> float:
+    dx = max(0.0, a[0] - b[2], b[0] - a[2])
+    dy = max(0.0, a[1] - b[3], b[1] - a[3])
+    return math.hypot(dx, dy)
+
+
+def _strokes_to_segments(strokes: Sequence[np.ndarray]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Convert polylines into segment endpoints ``(p0, p1, seg_bboxes)``.
+
+    Single-point strokes become degenerate zero-length segments ``(p, p)``.
+    """
+    p0_list: list[np.ndarray] = []
+    p1_list: list[np.ndarray] = []
+    for s in strokes:
+        pts = np.asarray(s, dtype=np.float64)
+        if pts.ndim != 2 or len(pts) == 0:
+            continue
+        if len(pts) == 1:
+            p0_list.append(pts)
+            p1_list.append(pts)
+        else:
+            p0_list.append(pts[:-1])
+            p1_list.append(pts[1:])
+    if not p0_list:
+        empty_pts = np.zeros((0, 2), dtype=np.float64)
+        empty_box = np.zeros((0, 4), dtype=np.float64)
+        return empty_pts, empty_pts, empty_box
+    p0 = np.concatenate(p0_list, axis=0)
+    p1 = np.concatenate(p1_list, axis=0)
+    seg_bboxes = np.column_stack([
+        np.minimum(p0[:, 0], p1[:, 0]),
+        np.minimum(p0[:, 1], p1[:, 1]),
+        np.maximum(p0[:, 0], p1[:, 0]),
+        np.maximum(p0[:, 1], p1[:, 1]),
+    ])
+    return p0, p1, seg_bboxes
+
+
+def _pt_seg_dist_sq(
+    px: np.ndarray,
+    py: np.ndarray,
+    ax: np.ndarray,
+    ay: np.ndarray,
+    bx: np.ndarray,
+    by: np.ndarray,
+) -> np.ndarray:
+    dx = bx - ax
+    dy = by - ay
+    l2 = dx * dx + dy * dy
+    safe_l2 = np.where(l2 > 1e-30, l2, 1.0)
+    t = np.where(l2 > 1e-30, ((px - ax) * dx + (py - ay) * dy) / safe_l2, 0.0)
+    t = np.clip(t, 0.0, 1.0)
+    cx = ax + t * dx - px
+    cy = ay + t * dy - py
+    return cx * cx + cy * cy
+
+
+def _segments_distance_sq(a0: np.ndarray, a1: np.ndarray, b0: np.ndarray, b1: np.ndarray) -> np.ndarray:
+    """Exact squared Euclidean distance between paired 2D segments ``(a0->a1, b0->b1)``."""
+    ax, ay = a0[:, 0], a0[:, 1]
+    bx, by = a1[:, 0], a1[:, 1]
+    cx, cy = b0[:, 0], b0[:, 1]
+    dx, dy = b1[:, 0], b1[:, 1]
+
+    ux, uy = bx - ax, by - ay
+    vx, vy = dx - cx, dy - cy
+    c1 = (cx - ax) * uy - (cy - ay) * ux
+    c2 = (dx - ax) * uy - (dy - ay) * ux
+    c3 = (ax - cx) * vy - (ay - cy) * vx
+    c4 = (bx - cx) * vy - (by - cy) * vx
+    intersects = ((c1 * c2) < 0.0) & ((c3 * c4) < 0.0)
+
+    d2 = _pt_seg_dist_sq(ax, ay, cx, cy, dx, dy)
+    d2 = np.minimum(d2, _pt_seg_dist_sq(bx, by, cx, cy, dx, dy))
+    d2 = np.minimum(d2, _pt_seg_dist_sq(cx, cy, ax, ay, bx, by))
+    d2 = np.minimum(d2, _pt_seg_dist_sq(dx, dy, ax, ay, bx, by))
+    return np.where(intersects, 0.0, d2)
+
+
+def _min_block_ink_distance(
+    segs_a: tuple[np.ndarray, np.ndarray, np.ndarray],
+    bbox_a: tuple[float, float, float, float],
+    segs_b: tuple[np.ndarray, np.ndarray, np.ndarray],
+    bbox_b: tuple[float, float, float, float],
+    cutoff: float = math.inf,
+) -> float:
+    """Exact minimum Euclidean distance between two blocks' strokes, pruned by ``cutoff``."""
+    a0, a1, ba = segs_a
+    b0, b1, bb = segs_b
+    if len(a0) == 0 or len(b0) == 0:
+        return math.inf
+
+    # Filter segments to those whose bbox is within cutoff of the partner block's bbox.
+    if math.isfinite(cutoff):
+        ax0, ay0, ax1, ay1 = bbox_a
+        bx0, by0, bx1, by1 = bbox_b
+        mask_a = (
+            (ba[:, 2] >= bx0 - cutoff) & (ba[:, 0] <= bx1 + cutoff)
+            & (ba[:, 3] >= by0 - cutoff) & (ba[:, 1] <= by1 + cutoff)
+        )
+        mask_b = (
+            (bb[:, 2] >= ax0 - cutoff) & (bb[:, 0] <= ax1 + cutoff)
+            & (bb[:, 3] >= ay0 - cutoff) & (bb[:, 1] <= ay1 + cutoff)
+        )
+        if not mask_a.any() or not mask_b.any():
+            return cutoff
+        a0, a1, ba = a0[mask_a], a1[mask_a], ba[mask_a]
+        b0, b1, bb = b0[mask_b], b1[mask_b], bb[mask_b]
+
+    best_sq = cutoff * cutoff if math.isfinite(cutoff) else math.inf
+    chunk = 256
+    na = len(a0)
+    for start in range(0, na, chunk):
+        end = min(na, start + chunk)
+        ba_c = ba[start:end]
+        dx = np.maximum(0.0, np.maximum(ba_c[:, 0:1] - bb[None, :, 2], bb[None, :, 0] - ba_c[:, 2:3]))
+        dy = np.maximum(0.0, np.maximum(ba_c[:, 1:2] - bb[None, :, 3], bb[None, :, 1] - ba_c[:, 3:4]))
+        lb2 = dx * dx + dy * dy
+
+        if not math.isfinite(best_sq):
+            flat_idx = int(np.argmin(lb2))
+            i0, j0 = divmod(flat_idx, lb2.shape[1])
+            d0 = float(_segments_distance_sq(
+                a0[start + i0 : start + i0 + 1],
+                a1[start + i0 : start + i0 + 1],
+                b0[j0 : j0 + 1],
+                b1[j0 : j0 + 1],
+            )[0])
+            best_sq = d0
+            if best_sq <= 0.0:
+                return 0.0
+
+        ii, jj = np.nonzero(lb2 < best_sq)
+        if len(ii) == 0:
+            continue
+        d2 = _segments_distance_sq(a0[start + ii], a1[start + ii], b0[jj], b1[jj])
+        cur = float(d2.min())
+        if cur < best_sq:
+            best_sq = cur
+            if best_sq <= 0.0:
+                return 0.0
+
+    return math.sqrt(best_sq) if math.isfinite(best_sq) else math.inf
+
+
+def measure_ink_overlaps(
+    blocks: Sequence[PlacedBlock],
+    *,
+    min_distance_pt: float = 0.5,
+    worst_k: int = 5,
+) -> InkOverlapMetrics:
+    """Measure true ink-to-ink overlaps between distinct non-exempt blocks on each page.
+
+    Computes the exact minimum Euclidean distance between strokes (segments) of
+    every non-exempt pair of blocks on the same page, counts pairs strictly below
+    ``min_distance_pt``, and reports the global minimum distance plus the
+    ``worst_k`` closest pairs.
+    """
+    by_page: dict[int, list[PlacedBlock]] = {}
+    for blk in blocks:
+        if blk.strokes:
+            by_page.setdefault(blk.page, []).append(blk)
+
+    # Collect all non-exempt same-page pairs with their exact bbox lower bound.
+    candidates: list[tuple[float, int, PlacedBlock, PlacedBlock]] = []
+    for page_idx in sorted(by_page):
+        page_blocks = by_page[page_idx]
+        n = len(page_blocks)
+        for i in range(n):
+            a = page_blocks[i]
+            for j in range(i + 1, n):
+                b = page_blocks[j]
+                if is_intentional_overlap(a, b):
+                    continue
+                lb = _bbox_distance(a.bbox, b.bbox)
+                candidates.append((lb, page_idx, a, b))
+
+    if not candidates:
+        return InkOverlapMetrics(
+            count=0,
+            min_distance_pt=math.inf,
+            threshold_pt=float(min_distance_pt),
+            worst_pairs=(),
+            violations=(),
+        )
+
+    candidates.sort(key=lambda item: item[0])
+    seg_cache: dict[int, tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
+
+    def get_segs(blk: PlacedBlock) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        key = id(blk)
+        cached = seg_cache.get(key)
+        if cached is None:
+            cached = _strokes_to_segments(blk.strokes)
+            seg_cache[key] = cached
+        return cached
+
+    evaluated: list[InkOverlapPair] = []
+    k_keep = max(int(worst_k), 1)
+    thresh = float(min_distance_pt)
+    kth_dist = math.inf
+
+    for lb, page_idx, a, b in candidates:
+        cutoff = max(thresh, kth_dist)
+        if len(evaluated) >= k_keep and lb >= cutoff + 1e-12:
+            break
+        segs_a = get_segs(a)
+        segs_b = get_segs(b)
+        if len(segs_a[0]) == 0 or len(segs_b[0]) == 0:
+            continue
+        dist = _min_block_ink_distance(
+            segs_a, a.bbox, segs_b, b.bbox,
+            cutoff=cutoff + 1e-9 if math.isfinite(cutoff) else math.inf,
+        )
+        if not math.isfinite(dist):
+            continue
+        # Only keep pairs that either violate the threshold or improve the top-k worst list.
+        if dist < thresh or len(evaluated) < k_keep or dist < kth_dist:
+            evaluated.append(
+                InkOverlapPair(
+                    page=page_idx + 1,
+                    kind_a=_block_tag(a),
+                    kind_b=_block_tag(b),
+                    distance_pt=float(dist),
+                    bbox_a=a.bbox,
+                    bbox_b=b.bbox,
+                )
+            )
+            evaluated.sort(key=lambda p: (p.distance_pt, p.page, p.kind_a, p.kind_b))
+            if len(evaluated) >= k_keep:
+                kth_dist = evaluated[k_keep - 1].distance_pt
+
+    violations = tuple(p for p in evaluated if p.distance_pt < thresh - 1e-12)
+    worst = tuple(evaluated[:k_keep])
+    min_dist = worst[0].distance_pt if worst else math.inf
+    return InkOverlapMetrics(
+        count=len(violations),
+        min_distance_pt=float(min_dist),
+        threshold_pt=thresh,
+        worst_pairs=worst,
+        violations=violations,
+    )
+
+
 def measure_overlaps(
     blocks: Sequence[PlacedBlock],
     *,
     min_overlap_pt: float = 1.0,
 ) -> OverlapMetrics:
-    """Find pairs of distinct blocks on the same page overlapping by > ``min_overlap_pt``."""
+    """Find pairs of distinct non-exempt blocks on the same page with bbox overlap > ``min_overlap_pt``."""
     by_page: dict[int, list[PlacedBlock]] = {}
     for blk in blocks:
         by_page.setdefault(blk.page, []).append(blk)
@@ -267,6 +564,8 @@ def measure_overlaps(
             ax0, ay0, ax1, ay1 = a.bbox
             for j in range(i + 1, n):
                 b = page_blocks[j]
+                if is_intentional_overlap(a, b):
+                    continue
                 bx0, by0, bx1, by1 = b.bbox
                 ox = min(ax1, bx1) - max(ax0, bx0)
                 oy = min(ay1, by1) - max(ay0, by0)
@@ -276,8 +575,8 @@ def measure_overlaps(
                     events.append(
                         OverlapEvent(
                             page=page_idx + 1,
-                            kind_a=a.kind,
-                            kind_b=b.kind,
+                            kind_a=_block_tag(a),
+                            kind_b=_block_tag(b),
                             overlap_x=float(ox),
                             overlap_y=float(oy),
                             bbox_a=a.bbox,
@@ -298,7 +597,7 @@ def measure_baselines(
     *,
     max_deviation_ratio: float = 0.15,
 ) -> BaselineMetrics:
-    """Measure line baseline deviations relative to the squared-paper grid."""
+    """Measure line-start baseline grid deviations and line slopes separately."""
     if pitch <= 0.0:
         raise ValueError(f"grid pitch must be positive, got {pitch}")
     ys = [float(b.y) if isinstance(b, LineBaseline) else float(b) for b in baselines]
@@ -316,6 +615,13 @@ def measure_baselines(
     nearest = np.round(arr / pitch) * pitch
     devs = np.abs(arr - nearest) / pitch
     within = int(np.count_nonzero(devs <= max_deviation_ratio + 1e-12))
+
+    slopes_rad = np.asarray(
+        [float(b.slope) if isinstance(b, LineBaseline) else 0.0 for b in baselines],
+        dtype=np.float64,
+    )
+    slopes_deg = np.degrees(np.arctan(slopes_rad))
+    abs_deg = np.abs(slopes_deg)
     return BaselineMetrics(
         line_count=len(ys),
         within_limit_count=within,
@@ -324,6 +630,11 @@ def measure_baselines(
         p99_deviation_ratio=float(np.percentile(devs, 99)),
         max_deviation_ratio=float(np.max(devs)),
         max_deviation_limit=float(max_deviation_ratio),
+        median_abs_slope_deg=float(np.median(abs_deg)),
+        p95_abs_slope_deg=float(np.percentile(abs_deg, 95)),
+        max_abs_slope_deg=float(np.max(abs_deg)),
+        std_slope_deg=float(np.std(slopes_deg)),
+        max_abs_slope_rad=float(np.max(np.abs(slopes_rad))),
     )
 
 
@@ -332,12 +643,14 @@ def measure_layout(
     layout_info: LayoutInfo,
     *,
     margin_tolerance_pt: float = 0.0,
+    min_ink_distance_pt: float = 0.5,
     min_overlap_pt: float = 1.0,
     max_baseline_deviation_ratio: float = 0.15,
 ) -> LayoutMetrics:
     """Compute all Group 4 layout geometry metrics."""
     return LayoutMetrics(
         margins=measure_margins(pages, layout_info.options, tolerance_pt=margin_tolerance_pt),
+        ink_overlaps=measure_ink_overlaps(layout_info.blocks, min_distance_pt=min_ink_distance_pt),
         overlaps=measure_overlaps(layout_info.blocks, min_overlap_pt=min_overlap_pt),
         baselines=measure_baselines(
             layout_info.baselines,

@@ -611,13 +611,16 @@ def break_lines(words: list[_Word], first_width: float, width: float, space: flo
 
 @dataclass(frozen=True)
 class PlacedBlock:
-    """Ink bounding box of one placed visual unit on a page (in points)."""
+    """Ink bounding box and strokes of one placed visual unit on a page (in points)."""
 
     page: int  # 0-based page index
     kind: str  # "line" | "formula" | "cell" | "code" | "footnote" | "figure" | "rule" | "marker"
     bbox: tuple[float, float, float, float]  # (x0, y0, x1, y1)
-    baseline: float | None = None  # effective baseline y (includes wobble/slant)
+    baseline: float | None = None  # effective baseline y at line start (includes wobble)
     nominal_baseline: float | None = None  # grid baseline y before wobble/slant
+    strokes: tuple[Stroke, ...] = ()  # page-space strokes of this block
+    role: str = ""  # optional sub-role: "table_rule" | "footnote_rule" | "heading_underline" | "boxed_frame"
+    group: str | None = None  # optional grouping id for intentional exceptions
 
 
 @dataclass(frozen=True)
@@ -626,8 +629,9 @@ class LineBaseline:
 
     page: int  # 0-based page index
     kind: str  # "line" | "formula" | "cell" | "code" | "footnote"
-    y: float  # effective baseline y in page pt
+    y: float  # effective baseline y at line start in page pt
     nominal_y: float  # grid baseline y before wobble/slant
+    slope: float = 0.0  # line slope dy/dx (radians approx.; + slopes downward)
 
 
 @dataclass
@@ -712,6 +716,11 @@ class PageBuilder:
         self.baselines: list[LineBaseline] = []
         self.table_cells_source: int = 0
         self.table_cells_rendered: int = 0
+        self._group_seq: int = 0
+
+    def next_group_id(self, prefix: str = "group") -> str:
+        self._group_seq += 1
+        return f"{prefix}:{self._group_seq}"
 
     def record_bbox(
         self,
@@ -721,12 +730,18 @@ class PageBuilder:
         *,
         baseline: float | None = None,
         nominal_baseline: float | None = None,
+        slope: float = 0.0,
+        strokes: tuple[Stroke, ...] = (),
+        role: str = "",
+        group: str | None = None,
         record_baseline: bool = False,
     ) -> None:
-        self.blocks.append(PlacedBlock(page, kind, bbox, baseline, nominal_baseline))
+        self.blocks.append(
+            PlacedBlock(page, kind, bbox, baseline, nominal_baseline, strokes, role, group)
+        )
         if record_baseline and baseline is not None:
             nom = baseline if nominal_baseline is None else nominal_baseline
-            self.baselines.append(LineBaseline(page, kind, baseline, nom))
+            self.baselines.append(LineBaseline(page, kind, baseline, nom, slope))
 
     def record_block(
         self,
@@ -736,18 +751,39 @@ class PageBuilder:
         *,
         baseline: float | None = None,
         nominal_baseline: float | None = None,
+        slope: float = 0.0,
+        role: str = "",
+        group: str | None = None,
         record_baseline: bool = False,
     ) -> None:
         bbox = _strokes_bbox(strokes)
         if bbox is not None:
-            self.record_bbox(page, kind, bbox, baseline=baseline, nominal_baseline=nominal_baseline,
-                             record_baseline=record_baseline)
+            self.record_bbox(
+                page,
+                kind,
+                bbox,
+                baseline=baseline,
+                nominal_baseline=nominal_baseline,
+                slope=slope,
+                strokes=tuple(strokes),
+                role=role,
+                group=group,
+                record_baseline=record_baseline,
+            )
 
-    def record_baseline(self, page: int, kind: str, y: float, nominal_y: float) -> None:
-        self.baselines.append(LineBaseline(page, kind, y, nominal_y))
+    def record_baseline(
+        self,
+        page: int,
+        kind: str,
+        y: float,
+        nominal_y: float,
+        *,
+        slope: float = 0.0,
+    ) -> None:
+        self.baselines.append(LineBaseline(page, kind, y, nominal_y, slope))
 
     def extend_last_block(self, strokes: list[Stroke]) -> None:
-        """Merge decoration strokes (e.g. heading underline) into the last block's bbox."""
+        """Merge decoration strokes (e.g. heading underline) into the last block."""
         bbox = _strokes_bbox(strokes)
         if bbox is None or not self.blocks:
             return
@@ -756,7 +792,16 @@ class PageBuilder:
             return
         a = last.bbox
         merged = (min(a[0], bbox[0]), min(a[1], bbox[1]), max(a[2], bbox[2]), max(a[3], bbox[3]))
-        self.blocks[-1] = PlacedBlock(last.page, last.kind, merged, last.baseline, last.nominal_baseline)
+        self.blocks[-1] = PlacedBlock(
+            last.page,
+            last.kind,
+            merged,
+            last.baseline,
+            last.nominal_baseline,
+            last.strokes + tuple(strokes),
+            last.role,
+            last.group,
+        )
 
     @property
     def at_page_top(self) -> bool:
@@ -852,14 +897,15 @@ class PageBuilder:
                                      self.rng, wobble=0.004, max_wobble=0.8)
         page = self.pages[-1]
         page_idx = len(self.pages) - 1
+        fn_group = self.next_group_id("footnotes")
         page.strokes.append(rule)
-        self.record_block(page_idx, "rule", [rule])
+        self.record_block(page_idx, "rule", [rule], role="footnote_rule", group=fn_group)
         for box, y in zip(self._notes, ys):
             shifted = box.shifted(x0 + getattr(box, "indent", 0.0), y)
             page.strokes.extend(shifted)
             if shifted:
                 self.record_block(page_idx, "footnote", shifted, baseline=float(y),
-                                  nominal_baseline=float(y), record_baseline=True)
+                                  nominal_baseline=float(y), group=fn_group, record_baseline=True)
         self._notes = []
 
     def _columns(self, strokes: list[Stroke]) -> tuple[np.ndarray, np.ndarray]:
@@ -933,7 +979,10 @@ class PageBuilder:
         ink over the whole width of the page.
         """
         unwobbled = box.shifted(x, 0.0)
-        strokes = self._imperfect(unwobbled, x) if wobble else unwobbled
+        if wobble:
+            strokes, dy_start, slope = self._imperfect_with_meta(unwobbled, x)
+        else:
+            strokes, dy_start, slope = unwobbled, 0.0, 0.0
         saved_bottom = None
         if block and self._airy and not self.at_page_top:
             finite = self._bottom[np.isfinite(self._bottom)]
@@ -979,17 +1028,20 @@ class PageBuilder:
             nom_y: float | None = None
             if has_baseline:
                 nom_y = float(y)
-                if wobble and unwobbled:
-                    dy = np.concatenate(strokes, axis=0)[:, 1] - np.concatenate(unwobbled, axis=0)[:, 1]
-                    eff_y = float(y + float(np.median(dy)))
-                else:
-                    eff_y = nom_y
-            self.record_block(len(self.pages) - 1, kind, placed, baseline=eff_y,
-                              nominal_baseline=nom_y, record_baseline=has_baseline)
+                eff_y = float(y + dy_start) if wobble else nom_y
+            self.record_block(
+                len(self.pages) - 1,
+                kind,
+                placed,
+                baseline=eff_y,
+                nominal_baseline=nom_y,
+                slope=slope if wobble else 0.0,
+                record_baseline=has_baseline,
+            )
         return x, y
 
-    def _imperfect(self, strokes: list[Stroke], x0: float) -> list[Stroke]:
-        """Slant the line slightly and let its baseline wave."""
+    def _imperfect_with_meta(self, strokes: list[Stroke], x0: float) -> tuple[list[Stroke], float, float]:
+        """Slant the line slightly and let its baseline wave; also return ``(dy_at_x0, slope)``."""
         o = self.opt
         rng = self.rng
         slope = float(rng.normal(0.0, o.line_slant)) if o.line_slant else 0.0
@@ -1001,7 +1053,12 @@ class PageBuilder:
             dx = s[:, 0] - x0
             dy = slope * dx + amp * np.sin(2.0 * np.pi * dx / period + phase)
             out.append(np.stack([s[:, 0], s[:, 1] + dy.astype(np.float32)], axis=1))
-        return out
+        dy_start = float(amp * math.sin(phase))
+        return out, dy_start, slope
+
+    def _imperfect(self, strokes: list[Stroke], x0: float) -> list[Stroke]:
+        """Slant the line slightly and let its baseline wave."""
+        return self._imperfect_with_meta(strokes, x0)[0]
 
     @property
     def page(self) -> Page:

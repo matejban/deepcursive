@@ -211,7 +211,7 @@ def evaluate_seed_metrics(
             )
         )
 
-    # Group 4: Layout (margins + overlaps hard; baseline alignment soft)
+    # Group 4: Layout (margins + true ink overlaps hard; bbox overlaps & line slope info; baseline start soft)
     m = layout.margins
     margin_detail = (
         f"L={m.left_violations}, D={m.right_violations}, G={m.top_violations}, "
@@ -227,17 +227,39 @@ def evaluate_seed_metrics(
             detail=margin_detail,
         )
     )
-    ov = layout.overlaps
-    ov_detail = f"maks. {ov.max_overlap_pt:.2f} pt" if ov.count > 0 else ""
+    ink_ov = layout.ink_overlaps
+    ink_min_s = f"{ink_ov.min_distance_pt:.2f} pt" if ink_ov.min_distance_pt < float("inf") else "nema parova"
+    ink_detail = f"min. udaljenost {ink_min_s}"
     checks.append(
         MetricCheck(
-            4, "layout.block_overlaps",
-            f"Preklapanja okvira blokova (> {ov.min_overlap_pt:g} pt)",
-            ov.count, f"≤ {targets.max_block_overlaps}", "hard",
-            ov.count <= targets.max_block_overlaps,
-            detail=ov_detail,
+            4, "layout.ink_overlaps",
+            f"Preklapanja tinte blokova (< {ink_ov.threshold_pt:g} pt)",
+            ink_ov.count, f"≤ {targets.max_ink_overlaps}", "hard",
+            ink_ov.count <= targets.max_ink_overlaps,
+            detail=ink_detail,
         )
     )
+    ov = layout.overlaps
+    ov_detail = f"maks. {ov.max_overlap_pt:.2f} pt" if ov.count > 0 else ""
+    if targets.max_block_overlaps is None:
+        checks.append(
+            MetricCheck(
+                4, "layout.block_overlaps",
+                f"Preklapanja okvira blokova (> {ov.min_overlap_pt:g} pt)",
+                ov.count, "informativno", "info", None,
+                detail=ov_detail,
+            )
+        )
+    else:
+        checks.append(
+            MetricCheck(
+                4, "layout.block_overlaps",
+                f"Preklapanja okvira blokova (> {ov.min_overlap_pt:g} pt)",
+                ov.count, f"≤ {targets.max_block_overlaps}", "soft",
+                ov.count <= targets.max_block_overlaps,
+                detail=ov_detail,
+            )
+        )
     bl = layout.baselines
     bl_detail = (
         f"{bl.within_limit_count}/{bl.line_count} redaka, p99={bl.p99_deviation_ratio * 100:.1f} %"
@@ -247,12 +269,28 @@ def evaluate_seed_metrics(
     checks.append(
         MetricCheck(
             4, "layout.baseline_within_limit_share",
-            f"Osnovne crte unutar {bl.max_deviation_limit * 100:g} % rešetke",
+            f"Osnovna crta na početku retka (≤ {bl.max_deviation_limit * 100:g} % rešetke)",
             bl.within_limit_share,
             f"≥ {targets.min_baseline_within_limit_share * 100:g} %",
             "soft",
             bl.within_limit_share >= targets.min_baseline_within_limit_share - 1e-12,
             detail=bl_detail,
+        )
+    )
+    slope_detail = (
+        f"std={bl.std_slope_deg:.2f}°, p95={bl.p95_abs_slope_deg:.2f}°, maks.={bl.max_abs_slope_deg:.2f}°"
+        if bl.line_count > 0
+        else "nema redaka"
+    )
+    checks.append(
+        MetricCheck(
+            4, "layout.line_slope_deg",
+            "Nagib retka (medijan, °)",
+            bl.median_abs_slope_deg,
+            "informativno",
+            "info",
+            None,
+            detail=slope_detail,
         )
     )
 
@@ -382,6 +420,7 @@ def evaluate_document(
             res1.pages,
             res1.layout,
             margin_tolerance_pt=targets.margin_tolerance_pt,
+            min_ink_distance_pt=targets.min_ink_distance_pt,
             min_overlap_pt=targets.min_overlap_pt,
             max_baseline_deviation_ratio=targets.max_baseline_deviation_ratio,
         )
