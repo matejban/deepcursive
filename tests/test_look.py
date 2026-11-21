@@ -403,7 +403,11 @@ def test_table_rows_without_a_rule_keep_the_layout_clearance(synthetic_bank):
     assert spans[1] > spans[0]
 
 
-# -- compact layout byte-identity with main -----------------------------------
+# -- compact layout byte-identity with main (examples without overlap fixes) --
+# ``--layout compact`` matches ``main`` before ``feat/izgled`` byte-for-byte
+# except for multi-line table cells and footnotes with tall content (e.g.
+# fractions), where line spacing intentionally increased so ink no longer
+# overlaps. Those two paths are verified by ink-clearance tests below.
 
 _COMPACT_SYN_SHA256 = {
     ("primjer.md", 0): "e8230f21b64dea80f1c12c162085f73d404c7f48713cf22365f0aeb493940dc8",
@@ -426,6 +430,7 @@ _COMPACT_DATA_SHA256 = {
 
 @pytest.mark.parametrize(("name", "seed"), sorted(_COMPACT_SYN_SHA256))
 def test_compact_layout_matches_main_bytes_synthetic(synthetic_bank, name, seed):
+    """Example documents (without multi-line table cells or tall footnotes) stay byte-identical."""
     path = ROOT / "examples" / name
     doc = parse(path.read_text(encoding="utf-8"), kind_of(path))
     pdf = render_document(doc, seed=seed, bank=synthetic_bank, options=layout_preset("compact")).pdf
@@ -435,10 +440,123 @@ def test_compact_layout_matches_main_bytes_synthetic(synthetic_bank, name, seed)
 @pytest.mark.data
 @pytest.mark.parametrize(("name", "seed"), sorted(_COMPACT_DATA_SHA256))
 def test_compact_layout_matches_main_bytes_with_data(name, seed):
+    """Example documents (without multi-line table cells or tall footnotes) stay byte-identical."""
     path = ROOT / "examples" / name
     doc = parse(path.read_text(encoding="utf-8"), kind_of(path))
     pdf = render_document(doc, seed=seed, options=layout_preset("compact")).pdf
     assert hashlib.sha256(pdf).hexdigest() == _COMPACT_DATA_SHA256[(name, seed)]
+
+
+@pytest.mark.parametrize("layout_name", ["compact", "airy"])
+def test_multiline_table_cell_with_fraction_has_no_ink_touch(synthetic_bank, layout_name):
+    """Synthetic document: multi-line table cells with fractions keep lines and rules clear in both layouts."""
+    src = (
+        "\\begin{document}\n"
+        "\\begin{tabular}{|l|p{5.5cm}|}\n"
+        "\\hline\n"
+        r"$L$ & Faradayev zakon: $U_L = L\frac{di}{dt} \implies [L] = [U]\mathsf{T}/[i]$ "
+        "i nastavak teksta u istom polju tablice \\\\\n"
+        "\\hline\n"
+        r"$C$ & Kondenzator: $i = C\frac{dU_C}{dt} \implies [C] = [i]\mathsf{T}/[U]$ "
+        "i drugi redak teksta u polju tablice \\\\\n"
+        "\\hline\n"
+        "\\end{tabular}\n"
+        "\\end{document}\n"
+    )
+    doc = parse(src, "latex")
+    opt = layout_preset(layout_name)
+    writer = GlyphWriter(synthetic_bank, style_seed=0)
+    writer.prefer_slant(opt.shear or None)
+    eng = MathtextEngine(synthetic_bank, writer=writer)
+    rng = np.random.default_rng([0, 0xD0C])
+    setter = InkSetter(writer, eng, eng, opt, rng, warn=lambda m: None)
+    dl = DocumentLayout(setter, opt, rng)
+    line_counts: list[int] = []
+    orig_line_box = dl._line_box
+
+    def spy_line_box(*a, **kw):
+        box = orig_line_box(*a, **kw)
+        line_counts.append(len(box.strokes))
+        return box
+
+    dl._line_box = spy_line_box  # type: ignore[method-assign]
+    pages = dl.run(doc)
+    assert len(pages) == 1
+    # 2x2 table with wrapped second-column cells must produce strictly more than 4 cell lines.
+    assert len(line_counts) >= 6
+    strokes = pages[0].strokes
+    cell_lines: list[list[np.ndarray]] = []
+    off = 0
+    for count in line_counts:
+        cell_lines.append(strokes[off : off + count])
+        off += count
+    rules = strokes[off:]
+    assert rules
+    for i in range(len(cell_lines)):
+        for j in range(i + 1, len(cell_lines)):
+            assert _min_stroke_distance(cell_lines[i], cell_lines[j]) > STROKE_WIDTH, (layout_name, i, j)
+        assert _min_stroke_distance(cell_lines[i], rules) > STROKE_WIDTH, (layout_name, i)
+
+
+@pytest.mark.parametrize("layout_name", ["compact", "airy"])
+def test_two_fraction_footnotes_after_30_lines_have_no_ink_touch(synthetic_bank, layout_name):
+    """Synthetic document: ~30 lines followed by a line with two fraction footnotes stays clear in both layouts."""
+    body_lines = "\n".join(f"Redak teksta broj {i} za provjeru prijeloma.\\\\" for i in range(1, 31))
+    src = (
+        "\\begin{document}\n"
+        + body_lines
+        + "\n"
+        + r"Završni redak s prvom\footnote{Prva fusnota s razlomkom $\frac{a+b}{c+d}$ i opisom.}"
+        + r" i drugom\footnote{Druga fusnota s razlomkom $\frac{x^2+1}{y^2+1}$ i nastavkom.} fusnotom."
+        + "\n\\end{document}\n"
+    )
+    doc = parse(src, "latex")
+    opt = layout_preset(layout_name)
+    writer = GlyphWriter(synthetic_bank, style_seed=0)
+    writer.prefer_slant(opt.shear or None)
+    eng = MathtextEngine(synthetic_bank, writer=writer)
+    rng = np.random.default_rng([0, 0xD0C])
+    setter = InkSetter(writer, eng, eng, opt, rng, warn=lambda m: None)
+    dl = DocumentLayout(setter, opt, rng)
+    recorded: list[tuple[int, int, list[int]]] = []
+    orig_write_notes = dl.pages._write_notes
+
+    def spy_write_notes():
+        if dl.pages._notes:
+            recorded.append((
+                len(dl.pages.pages) - 1,
+                len(dl.pages.pages[-1].strokes),
+                [len(b.strokes) for b in dl.pages._notes],
+            ))
+        orig_write_notes()
+
+    dl.pages._write_notes = spy_write_notes  # type: ignore[method-assign]
+    pages = dl.run(doc)
+    assert any(len(nc) >= 2 for _, _, nc in recorded)
+    for page_idx, body_end, note_counts in recorded:
+        strokes = pages[page_idx].strokes
+        body = strokes[:body_end]
+        rule = [strokes[body_end]]
+        assert body
+        fn_lines: list[list[np.ndarray]] = []
+        off = body_end + 1
+        for count in note_counts:
+            fn_lines.append(strokes[off : off + count])
+            off += count
+        assert off == len(strokes)
+        body_bot = max(float(s[:, 1].max()) for s in body)
+        rule_top = float(rule[0][:, 1].min())
+        rule_bot = float(rule[0][:, 1].max())
+        assert rule_top - body_bot > STROKE_WIDTH, (layout_name, page_idx, body_bot, rule_top)
+        assert _min_stroke_distance(body, rule) > STROKE_WIDTH, (layout_name, page_idx)
+        fn0_top = min(float(s[:, 1].min()) for s in fn_lines[0])
+        assert fn0_top - rule_bot > STROKE_WIDTH, (layout_name, page_idx, rule_bot, fn0_top)
+        assert _min_stroke_distance(rule, fn_lines[0]) > STROKE_WIDTH, (layout_name, page_idx)
+        for k in range(len(fn_lines) - 1):
+            prev_bot = max(float(s[:, 1].max()) for s in fn_lines[k])
+            next_top = min(float(s[:, 1].min()) for s in fn_lines[k + 1])
+            assert next_top - prev_bot > STROKE_WIDTH, (layout_name, page_idx, k, prev_bot, next_top)
+            assert _min_stroke_distance(fn_lines[k], fn_lines[k + 1]) > STROKE_WIDTH, (layout_name, page_idx, k)
 
 
 # -- review regressions -------------------------------------------------------

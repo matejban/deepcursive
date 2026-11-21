@@ -132,10 +132,11 @@ class LayoutOptions:
         return int(math.floor(self.page_height / self.pitch - self.bottom_margin))
 
 
-#: The look of the notes. ``compact`` is the original dense, upright print;
-#: ``airy`` is closer to real lecture notes: bigger letters, more space
-#: between lines and blocks, headings in mixed case, a blank row before
-#: every list item and text leaning right.
+#: The look of the notes. ``compact`` is the original dense, upright print
+#: (matching earlier output except where multi-line table cells or tall
+#: footnotes previously overlapped); ``airy`` is closer to real lecture notes:
+#: bigger letters, more space between lines and blocks, headings in mixed case,
+#: a blank row before every list item and text leaning right.
 LAYOUT_PRESETS: dict[str, LayoutOptions] = {
     "airy": LayoutOptions(
         font_size=16.0,
