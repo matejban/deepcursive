@@ -31,6 +31,16 @@ def _slant(value: str) -> float:
     return slant
 
 
+def _samples(value: str) -> int:
+    try:
+        n = int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"samples must be an integer, got {value!r}") from None
+    if n < 1:
+        raise argparse.ArgumentTypeError(f"samples must be 1 or greater, got {n}")
+    return n
+
+
 def _add_render_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("input", type=Path, help="input notes (.md or .tex)")
     parser.add_argument("-o", "--output", type=Path,
@@ -39,6 +49,10 @@ def _add_render_args(parser: argparse.ArgumentParser) -> None:
                         help="also write an editable reMarkable .rmdoc archive")
     parser.add_argument("--engine", choices=ENGINE_NAMES, default="mathtext",
                         help="formula engine (default: mathtext; 'model' falls back to mathtext)")
+    parser.add_argument("--samples", type=_samples, default=4, metavar="N",
+                        help="candidate samples per formula for '--engine model' (default: 4)")
+    parser.add_argument("--verify", choices=("on", "off"), default="on",
+                        help="verify '--engine model' formulas with a recognizer (default: on)")
     parser.add_argument("--seed", type=_seed, default=0,
                         help="seed of the hand and of all imperfections (same seed = same PDF)")
     parser.add_argument("--grid", action="store_true", help="draw the squared-paper grid faintly")
@@ -95,7 +109,9 @@ def _run_render(args: argparse.Namespace) -> int:
             slant = getattr(writer, "default_slant", None)
         options = layout_preset(layout_name, slant=slant)
         result = render_file(args.input, output, engine=args.engine, seed=args.seed, grid=args.grid,
-                             writer=writer, options=options)
+                             writer=writer, options=options,
+                             samples=getattr(args, "samples", 4),
+                             verify=getattr(args, "verify", "on"))
         extra_rmdoc = write_cli_rmdoc(result, output, rmdoc, grid=args.grid)
     except (SymbolBankUnavailable, RmSceneUnavailable) as exc:
         print(f"error: {exc}", file=sys.stderr)

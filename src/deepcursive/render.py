@@ -9,6 +9,7 @@ from pathlib import Path
 import numpy as np
 
 from .document import Document, Issue
+from .engines.base import FormulaEngine
 from .engines.mathtext import MathtextEngine
 from .engines.registry import get_engine
 from .glyphs import Coverage, GlyphWriter, Jitter
@@ -49,6 +50,8 @@ class RenderResult:
     issues: list[Issue] = field(default_factory=list)
     #: Read-only layout geometry and accounting (blocks, baselines, table cells).
     layout: LayoutInfo | None = None
+    #: Optional per-engine formula accounting (e.g. model vs mathtext fallback reasons).
+    engine_stats: dict[str, object] | None = None
 
     @property
     def strict_failures(self) -> list[Issue]:
@@ -59,7 +62,7 @@ class RenderResult:
 def render_document(
     doc: Document,
     *,
-    engine: str = "mathtext",
+    engine: str | FormulaEngine = "mathtext",
     seed: int = 0,
     grid: bool = False,
     bank: SymbolBank | None = None,
@@ -67,6 +70,12 @@ def render_document(
     jitter: Jitter | None = None,
     warn=None,
     writer: GlyphWriter | None = None,
+    samples: int = 4,
+    verify: str = "on",
+    checkpoint: str | Path | None = None,
+    device: str = "auto",
+    cer_threshold: float = 0.0,
+    use_cache: bool = True,
 ) -> RenderResult:
     """Lay out a parsed document and serialize it to PDF bytes.
 
@@ -83,7 +92,22 @@ def render_document(
         writer = GlyphWriter(bank, style_seed=seed, jitter=jitter)
     bank = writer.bank
     fallback = MathtextEngine(bank, writer=writer)
-    formula_engine = fallback if engine == "mathtext" else get_engine(engine, bank=bank, writer=writer)
+    owns_engine = isinstance(engine, str)
+    if not isinstance(engine, str):
+        formula_engine = engine
+    elif engine == "mathtext":
+        formula_engine = fallback
+    else:
+        model_options = {
+            "samples": samples,
+            "verify": verify,
+            "checkpoint": checkpoint,
+            "device": device,
+            "cer_threshold": cer_threshold,
+            "use_cache": use_cache,
+            "warn": warn,
+        }
+        formula_engine = get_engine(engine, model_options=model_options, bank=bank, writer=writer)
     if isinstance(formula_engine, MathtextEngine):
         # Mathtext already (also when 'model' was unavailable): the same object, so
         # that a refused formula is not tried twice.
@@ -93,16 +117,22 @@ def render_document(
     # Prefer symbol variants that lean with the text, without mutating a caller's writer.
     prev_slant = writer.min_slant
     writer.prefer_slant(options.shear or None)
+    engine_stats = None
     try:
         setter = InkSetter(writer, formula_engine, fallback, options, rng, warn=warn)
         pages = layout_document(doc, setter)
+        if hasattr(formula_engine, "stats_summary"):
+            engine_stats = formula_engine.stats_summary()  # type: ignore[attr-defined]
     finally:
         writer.prefer_slant(prev_slant)
+        if owns_engine and hasattr(formula_engine, "close"):
+            formula_engine.close()  # type: ignore[attr-defined]
     pdf = render_pdf(pages, width=options.page_width, height=options.page_height,
                      grid=GRID_PITCH if grid else None)
+    engine_label = getattr(formula_engine, "name", engine if isinstance(engine, str) else "unknown")
     return RenderResult(pages, pdf, writer.coverage, setter.unsupported, setter.engine_fallbacks,
-                        getattr(formula_engine, "name", engine), list(getattr(setter, "layout_issues", [])),
-                        getattr(setter, "layout_info", None))
+                        engine_label, list(getattr(setter, "layout_issues", [])),
+                        getattr(setter, "layout_info", None), engine_stats)
 
 
 def render_file(
@@ -141,6 +171,18 @@ def report(result: RenderResult, file=None) -> None:
     file = file if file is not None else sys.stderr
     print(f"pages: {len(result.pages)}, formula engine: {result.engine_name}", file=file)
     print(result.coverage.summary(), file=file)
+    if result.engine_stats is not None:
+        stats = result.engine_stats
+        model_n = int(stats.get("model", 0))
+        mathtext_n = int(stats.get("mathtext", 0))
+        cache_n = int(stats.get("cache_hits", 0))
+        cache_note = f" ({cache_n} cached)" if cache_n else ""
+        print(f"formulas: model={model_n}{cache_note}, mathtext={mathtext_n}", file=file)
+        reasons = stats.get("reasons")
+        if isinstance(reasons, dict) and reasons:
+            parts = ", ".join(f"{k}={v}" for k, v in sorted(reasons.items()) if v)
+            if parts:
+                print(f"  mathtext fallback reasons: {parts}", file=file)
     if result.engine_fallbacks:
         print(f"formulas done by mathtext instead of the engine: {len(result.engine_fallbacks)}", file=file)
         for latex in result.engine_fallbacks:
