@@ -295,3 +295,113 @@ def test_symbol_from_strokes():
     sym = symbol_from_strokes([np.array([[0, 0], [10, 0]]), np.array([[0, 4], [10, 4]])], "=")
     assert sym.label == "=" and len(sym.strokes) == 2
     assert symbol_from_strokes([], "x") is None
+
+
+def test_mine_from_transcriptions_recovers_and_deduplicates(synthetic_bank):
+    from deepcursive.mined_style import mine_from_transcriptions
+    from deepcursive.notes import FORMULA
+
+    rng = np.random.default_rng(11)
+    # 1. Single formula chunk that the judge missed, transcription has $\alpha+\beta=\sigma$.
+    sim1 = write_formula(r"\alpha+\beta=\sigma", synthetic_bank, rng, size=22.0, origin=(40.0, 60.0))
+    pts1 = np.concatenate(sim1.strokes)
+    box1 = [float(pts1[:, 0].min()), float(pts1[:, 1].min()), float(pts1[:, 0].max()), float(pts1[:, 1].max())]
+
+    # 2. A formula split across two chunks on one line: "x" and "+y" with a wide gap.
+    sim2 = write_formula(r"x+y=1", synthetic_bank, rng, size=22.0, origin=(40.0, 140.0))
+    pts2 = np.concatenate(sim2.strokes)
+    box2 = [float(pts2[:, 0].min()), float(pts2[:, 1].min()), float(pts2[:, 0].max()), float(pts2[:, 1].max())]
+    n1 = len(sim1.strokes)
+    n2 = len(sim2.strokes)
+    mid = n2 // 2
+
+    # 3. Matrix cell expression: chunk writes "1-\alpha" while transcription has a pmatrix.
+    sim3 = write_formula(r"1-\alpha", synthetic_bank, rng, size=22.0, origin=(40.0, 220.0))
+    pts3 = np.concatenate(sim3.strokes)
+    box3 = [float(pts3[:, 0].min()), float(pts3[:, 1].min()), float(pts3[:, 0].max()), float(pts3[:, 1].max())]
+    n3_start = n1 + n2
+
+    page_strokes = {0: list(sim1.strokes) + list(sim2.strokes) + list(sim3.strokes)}
+    segments = [
+        {"page": 1, "chunk": 0, "kind": FORMULA, "strokes": list(range(n1)), "bbox": box1, "unit": 12.0},
+        {"page": 1, "chunk": 1, "kind": FORMULA, "strokes": list(range(n1, n1 + mid)),
+         "bbox": [box2[0], box2[1], 0.5 * (box2[0] + box2[2]), box2[3]], "unit": 12.0},
+        {"page": 1, "chunk": 2, "kind": FORMULA, "strokes": list(range(n1 + mid, n1 + n2)),
+         "bbox": [0.5 * (box2[0] + box2[2]), box2[1], box2[2], box2[3]], "unit": 12.0},
+        {"page": 1, "chunk": 3, "kind": FORMULA, "strokes": list(range(n3_start, n3_start + len(sim3.strokes))),
+         "bbox": box3, "unit": 12.0},
+    ]
+    lines = [
+        {"id": "p01-001", "page": 1, "bbox": box1},
+        {"id": "p01-002", "page": 1, "bbox": box2},
+        {"id": "p01-003", "page": 1, "bbox": box3},
+    ]
+    texts = {
+        "p01-001": r"Note: $\alpha+\beta=\sigma$",
+        "p01-002": r"$x+y=1$",
+        "p01-003": r"$\begin{pmatrix} 1-\alpha & \alpha \\ 0 & 1 \end{pmatrix}$",
+    }
+    # Pretend the judge already mined the first symbol of sim1 (should not be duplicated).
+    first_strokes = [sim1.strokes[k] for k in range(len(sim1.strokes)) if sim1.symbol_of[k] == 0]
+    existing = [{"id": "p01-c000-s00", "page": 1, "label": sim1.labels[0],
+                 "strokes": [np.round(s, 2).tolist() for s in first_strokes]}]
+    added, stats = mine_from_transcriptions(
+        page_strokes, segments, lines, texts,
+        existing=existing, reference=synthetic_bank, shape_reference=ShapeReference(synthetic_bank),
+    )
+    labels = [r["label"] for r in added]
+    assert r"\beta" in labels and r"\sigma" in labels
+    assert "x" in labels and "y" in labels
+    assert r"\alpha" in labels  # from line 3 (and/or line 1 if not first)
+    assert all(r["judge"] == "transcription" and r.get("transcribed") for r in added)
+    # The already-mined first symbol of sim1 must not be duplicated.
+    assert not any(r["page"] == 1 and r["transcribed"] == "p01-001" and r["label"] == sim1.labels[0] for r in added)
+    assert stats["symbols"] == len(added)
+
+
+def test_mine_notes_script_is_generic(synthetic_bank, data_dir, tmp_path, capsys):
+    import importlib.util
+    from pathlib import Path
+    from test_remarkable import make_pdf
+
+    script_path = Path(__file__).resolve().parents[1] / "scripts" / "mine_notes.py"
+    spec = importlib.util.spec_from_file_location("mine_notes_mod", script_path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    # Create a tiny PDF with one formula written as vector strokes (no hardcoded device page size).
+    rng = np.random.default_rng(7)
+    sim = write_formula("a+b=1", synthetic_bank, rng, size=22.0, origin=(40.0, 100.0))
+    ops = ["1.27 w 0 0 0 RG"]
+    page_h = 500.0
+    for st in sim.strokes:
+        pts = [(float(x), page_h - float(y)) for x, y in st]
+        ops.append(f"{pts[0][0]:.2f} {pts[0][1]:.2f} m " + " ".join(f"{x:.2f} {y:.2f} l" for x, y in pts[1:]) + " S")
+    pdf = tmp_path / "someone.pdf"
+    pdf.write_bytes(make_pdf([{"contents": [("\n".join(ops).encode("ascii"), False)],
+                               "attrs": f"/MediaBox [0 0 400 {int(page_h)}]"}]))
+
+    # Self-contained transcriptions JSON (no retci.json / transkripcija.json needed).
+    all_pts = np.concatenate(sim.strokes)
+    bbox = [float(all_pts[:, 0].min()) - 2, float(all_pts[:, 1].min()) - 2,
+            float(all_pts[:, 0].max()) + 2, float(all_pts[:, 1].max()) + 2]
+    tr = tmp_path / "tr.json"
+    tr.write_text(json.dumps([{"id": "L1", "page": 1, "bbox": bbox, "text": "$a+b=1$"}]), encoding="utf-8")
+
+    # Works with ONLY --pdf, --name, --transcriptions, --no-judge (no --out, no --lines).
+    assert mod.main(["--pdf", str(pdf), "--name", "alice", "--transcriptions", str(tr), "--no-judge"]) == 0
+    bank = load_pack("alice")
+    assert {"a", "+", "b", "=", "1"} <= set(bank.labels())
+    # Default --out landed under DEEPCURSIVE_DATA/alice.
+    assert (data_dir / "alice" / "mined.jsonl").is_file()
+
+    # Staleness warning when judge.jsonl is newer than mined.jsonl during --stages pack.
+    import os
+    judge_p = data_dir / "alice" / "judge.jsonl"
+    judge_p.write_text("", encoding="utf-8")
+    mined_p = data_dir / "alice" / "mined.jsonl"
+    t = mined_p.stat().st_mtime
+    os.utime(judge_p, (t + 60, t + 60))
+    capsys.readouterr()
+    assert mod.main(["--pdf", str(pdf), "--name", "alice", "--stages", "pack", "--no-judge"]) == 0
+    assert "newer than" in capsys.readouterr().err.lower()

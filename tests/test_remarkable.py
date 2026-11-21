@@ -368,7 +368,7 @@ def test_xref_rows_of_20_and_19_bytes(eol, monkeypatch):
 
 
 def test_layout_of_a_real_export_page():
-    """The structure of a real reMarkable export (tinf.pdf, checked by hand).
+    """The structure of a real reMarkable export (checked against a tablet PDF).
 
     The grid is drawn in device pixels (``0.317 0 0 -0.317 0 594 cm``) as
     0.5 px gray lines set with ``SCN`` in a named RGB colour space; the ink is

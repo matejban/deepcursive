@@ -283,6 +283,226 @@ def check_with_transcription(records: Sequence[dict], lines: Sequence[dict], tex
     return kept, dict(stats)
 
 
+def _stroke_signature(page: int, strokes: Sequence) -> str:
+    """Stable content hash of a symbol's strokes on ``page`` for deduplication."""
+    import hashlib
+
+    parts = []
+    for s in strokes:
+        arr = np.round(np.asarray(s, dtype=np.float64), 2) + 0.0
+        parts.append(arr.tobytes())
+    parts.sort()
+    h = hashlib.sha1(f"{int(page)}:".encode("ascii"))
+    for p in parts:
+        h.update(p)
+        h.update(b"|")
+    return h.hexdigest()[:20]
+
+
+def _transcription_candidates(text: str) -> list[str]:
+    """Candidate LaTeX expressions from a line's transcription (spans + matrix/cases cells)."""
+    import re
+
+    cands: list[str] = []
+    for span in extract_math_spans(text):
+        expr = span.strip()
+        if not expr:
+            continue
+        cands.append(expr)
+        for m in re.finditer(r"\\begin\{[^}]+\}(.+?)\\end\{[^}]+\}", expr, re.DOTALL):
+            body = m.group(1)
+            for row in re.split(r"\\\\", body):
+                for cell in row.split("&"):
+                    cleaned = re.sub(
+                        r"\\(?:text|textbf|textit|textrm|mbox|hbox)\s*\{[^{}]*\}", "", cell
+                    ).strip(" ,;.")
+                    if cleaned:
+                        cands.append(cleaned)
+    return list(dict.fromkeys(cands))
+
+
+def load_transcriptions(
+    path: Path | str,
+    lines_path: Path | str | None = None,
+    segments: Sequence[dict] | None = None,
+) -> tuple[list[dict], dict[str, str], list[str]]:
+    """Load human transcriptions from a generic JSON file.
+
+    Accepts either:
+    * a JSON list of self-contained line dicts ``[{"id", "page", "bbox", "text", ...}]``
+      (optional ``"skip": true``), or
+    * a JSON object ``{"lines": {id: text_or_dict}, "skip": [id, ...]}``, paired with
+      ``lines_path`` (a JSON list of ``{"id", "page", "bbox"}``), inline ``page``/``bbox``
+      in each line dict, or line boxes derived from ``segments``.
+    """
+    raw = json.loads(Path(path).read_text(encoding="utf-8"))
+    if isinstance(raw, list):
+        lines, texts, skipped = [], {}, []
+        for entry in raw:
+            lid = str(entry["id"])
+            lines.append({"id": lid, "page": int(entry["page"]), "bbox": list(entry["bbox"])})
+            if entry.get("skip"):
+                skipped.append(lid)
+            elif "text" in entry and entry["text"] is not None:
+                texts[lid] = str(entry["text"])
+        return lines, texts, skipped
+
+    skipped = [str(x) for x in raw.get("skip", [])]
+    raw_lines = raw.get("lines", {})
+    texts = {}
+    inline_boxes = []
+    for lid, val in raw_lines.items():
+        if isinstance(val, dict):
+            if "text" in val and val["text"] is not None:
+                texts[str(lid)] = str(val["text"])
+            if "page" in val and "bbox" in val:
+                inline_boxes.append({"id": str(lid), "page": int(val["page"]), "bbox": list(val["bbox"])})
+        elif val is not None:
+            texts[str(lid)] = str(val)
+
+    if lines_path is not None:
+        lines = json.loads(Path(lines_path).read_text(encoding="utf-8"))
+    elif inline_boxes:
+        lines = inline_boxes
+    elif segments is not None:
+        from .notes import Chunk, group_lines
+
+        by_page: dict[int, list[dict]] = defaultdict(list)
+        for r in segments:
+            by_page[int(r["page"])].append(r)
+        lines = []
+        for page in sorted(by_page):
+            recs = by_page[page]
+            unit = float(recs[0]["unit"]) if recs else 8.0
+            chunks = [Chunk(page, list(r["strokes"]), tuple(r["bbox"]), r["kind"], r.get("features", {}))
+                      for r in recs]
+            for li, ln in enumerate(group_lines(chunks, unit), start=1):
+                lines.append({"id": f"p{page:02d}-l{li:02d}", "page": page, "bbox": list(ln.bbox)})
+    else:
+        lines = []
+    return lines, texts, skipped
+
+
+def mine_from_transcriptions(
+    page_strokes: dict[int, Sequence],
+    segments: Sequence[dict],
+    lines: Sequence[dict],
+    texts: dict[str, str],
+    skipped: Sequence[str] = (),
+    *,
+    existing: Sequence[dict] = (),
+    reference=None,
+    shape_reference: ShapeReference | None = None,
+    min_overlap: float = 0.5,
+) -> tuple[list[dict], dict]:
+    """Align formula chunks directly with LaTeX spans from human transcriptions.
+
+    Recovers symbols that an automated formula recognizer missed or misread
+    (including formulas split across multiple chunks on a line and expressions
+    inside matrices/cases), skipping any stroke set already present in ``existing``.
+    """
+    from .latexnorm import canonicalize
+    from .notes import DIAGRAM, DOT, FORMULA
+
+    if reference is None:
+        reference = _reference()
+    if shape_reference is None and reference is not None:
+        shape_reference = ShapeReference(reference)
+
+    seen_sigs = {_stroke_signature(int(r["page"]), r["strokes"]) for r in existing}
+    skip_set = set(skipped)
+    chunks_by_page: dict[int, list[dict]] = defaultdict(list)
+    for seg in segments:
+        if seg.get("kind") not in (DIAGRAM, DOT):
+            chunks_by_page[int(seg["page"])].append(seg)
+
+    added: list[dict] = []
+    stats = Counter()
+    for ln in lines:
+        lid = str(ln["id"])
+        if lid in skip_set or lid not in texts:
+            continue
+        text = texts[lid]
+        cands = _transcription_candidates(text)
+        if not cands:
+            continue
+        page = int(ln["page"])
+        if (page - 1) not in page_strokes:
+            continue
+        p_strokes = page_strokes[page - 1]
+        line_chunks = [c for c in chunks_by_page.get(page, []) if _overlap(c["bbox"], ln["bbox"]) >= min_overlap]
+        line_chunks.sort(key=lambda c: c["bbox"][0])
+        formula_chunks = [c for c in line_chunks if c.get("kind") == FORMULA]
+        if not formula_chunks:
+            continue
+        spans = extract_math_spans(text)
+
+        # Targets: individual formula chunks, plus merged formula chunks on a single-formula line
+        # (and adjacent pairs when a formula was split across a wide operator space).
+        targets: list[tuple[str, list[int], float]] = []
+        for c in formula_chunks:
+            targets.append((f"p{page:02d}-c{c['chunk']:03d}", list(c["strokes"]), float(c["unit"])))
+        if len(formula_chunks) >= 2 and len(spans) == 1:
+            merged_idx = sorted(i for c in formula_chunks for i in c["strokes"])
+            targets.append((f"{lid}-merged", merged_idx, float(formula_chunks[0]["unit"])))
+        elif len(formula_chunks) >= 2:
+            for k in range(len(formula_chunks) - 1):
+                merged_idx = sorted(formula_chunks[k]["strokes"] + formula_chunks[k + 1]["strokes"])
+                targets.append((f"{lid}-pair{k}", merged_idx, float(formula_chunks[k]["unit"])))
+
+        allow_single = len(line_chunks) == 1 and len(spans) == 1
+        for tid, s_idx, unit in targets:
+            strokes = [np.asarray(p_strokes[i], dtype=np.float64) for i in s_idx]
+            best = None  # (score_tuple, latex, Alignment)
+            for cand in cands:
+                try:
+                    canon = canonicalize(cand)
+                except Exception:  # noqa: BLE001 - malformed transcription LaTeX
+                    canon = ""
+                for expr in dict.fromkeys(x for x in (cand, canon) if x):
+                    al = align_formula(strokes, expr, reference=reference, unit=unit)
+                    if al.status == "rejected" or not al.accepted:
+                        continue
+                    if len(al.items) < 2 and not allow_single:
+                        continue
+                    mean_cost = sum(m.cost for m in al.accepted) / len(al.accepted)
+                    key = (1 if al.status == "full" else 0, len(al.accepted), -mean_cost)
+                    if best is None or key > best[0]:
+                        best = (key, expr, al)
+                    if al.status == "full":
+                        break
+            if best is None:
+                continue
+            _, expr, al = best
+            stats["aligned"] += 1
+            for m in al.accepted:
+                if not label_in_text(m.label, text, math_only=True):
+                    continue
+                m_strokes = [strokes[k] for k in m.strokes]
+                sig = _stroke_signature(page, m_strokes)
+                if sig in seen_sigs:
+                    stats["duplicate"] += 1
+                    continue
+                seen_sigs.add(sig)
+                rec = {
+                    "id": f"tr-{tid}-s{m.item:02d}",
+                    "formula": tid, "page": page, "label": m.label, "latex": expr,
+                    "status": al.status, "cost": round(m.cost, 3), "loo": round(m.loo, 3),
+                    "margin": round(m.margin, 3), "size_ratio": round(m.size_ratio, 3),
+                    "em_pt": round(al.em, 3), "baseline_y": round(m.baseline_y, 2),
+                    "strokes": [np.round(s, 2).tolist() for s in m_strokes],
+                    "judge": "transcription", "transcribed": lid,
+                }
+                if shape_reference is not None:
+                    sym = symbol_from_strokes(m_strokes, m.label)
+                    if sym is not None:
+                        rank, top = shape_reference.rank(sym, m.label)
+                        rec["shape_rank"], rec["shape_top"] = rank, top
+                added.append(rec)
+                stats["symbols"] += 1
+    return added, dict(stats)
+
+
 # ==========================================================================
 # Pack
 # ==========================================================================
@@ -663,6 +883,7 @@ def prune_variants(name: str, pairs: Sequence[tuple[str, int]]) -> dict:
 
 __all__ = [
     "MINED_FORMAT", "build_mined_pack", "check_with_transcription", "contact_sheet",
-    "extract_math_spans", "label_in_text", "label_slug", "mine_alignments", "parse_reject",
-    "prune_style", "prune_variants", "rank_variants", "read_mined", "write_review",
+    "extract_math_spans", "label_in_text", "label_slug", "load_transcriptions",
+    "mine_alignments", "mine_from_transcriptions", "parse_reject", "prune_style",
+    "prune_variants", "rank_variants", "read_mined", "write_review",
 ]
