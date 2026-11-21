@@ -3,6 +3,8 @@
 
 Writes only sample IDs and length-quartile labels (no InkML or LaTeX data):
   - ``eval/formula_devset.txt``: 200 formulas from ``valid`` (50 per quartile, seed 0)
+  - ``eval/formula_valset_1000.txt``: 1000 formulas from ``valid`` (250 per quartile,
+    seed 1, disjoint from ``formula_devset.txt`` with identical quartile boundaries)
   - ``eval/formula_testset.txt``: 500 formulas from ``test`` (125 per quartile, seed 0)
 """
 
@@ -26,7 +28,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--out-dir",
         type=Path,
         default=REPO_ROOT / "eval",
-        help="Directory for formula_devset.txt and formula_testset.txt (default: eval/).",
+        help=(
+            "Directory for formula_devset.txt, formula_valset_1000.txt, "
+            "and formula_testset.txt (default: eval/)."
+        ),
     )
     parser.add_argument(
         "--data-root",
@@ -34,12 +39,29 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=None,
         help="MathWriting root directory (default: $DEEPCURSIVE_DATA/mathwriting-2024).",
     )
-    parser.add_argument("--seed", type=int, default=0, help="Random seed (default: 0).")
+    parser.add_argument(
+        "--seed",
+        type=int,
+        default=0,
+        help="Random seed for devset and testset (default: 0).",
+    )
+    parser.add_argument(
+        "--val-seed",
+        type=int,
+        default=1,
+        help="Random seed for formula_valset_1000.txt (default: 1).",
+    )
     parser.add_argument(
         "--dev-per-quartile",
         type=int,
         default=50,
         help="Samples per quartile in formula_devset.txt (default: 50 -> 200 total).",
+    )
+    parser.add_argument(
+        "--val-per-quartile",
+        type=int,
+        default=250,
+        help="Samples per quartile in formula_valset_1000.txt (default: 250 -> 1000 total).",
     )
     parser.add_argument(
         "--test-per-quartile",
@@ -57,14 +79,27 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
-    targets = [
-        ("valid", args.dev_per_quartile, args.out_dir / "formula_devset.txt"),
-        ("test", args.test_per_quartile, args.out_dir / "formula_testset.txt"),
+    dev_set = build_eval_set(
+        "valid", per_quartile=args.dev_per_quartile, seed=args.seed, root=args.data_root
+    )
+    dev_ids = {item.sample_id for item in dev_set.items}
+    val_set = build_eval_set(
+        "valid",
+        per_quartile=args.val_per_quartile,
+        seed=args.val_seed,
+        root=args.data_root,
+        exclude_ids=dev_ids,
+    )
+    test_set = build_eval_set(
+        "test", per_quartile=args.test_per_quartile, seed=args.seed, root=args.data_root
+    )
+
+    outputs = [
+        ("valid", dev_set, args.out_dir / "formula_devset.txt"),
+        ("valid", val_set, args.out_dir / "formula_valset_1000.txt"),
+        ("test", test_set, args.out_dir / "formula_testset.txt"),
     ]
-    for split, per_q, path in targets:
-        eval_set = build_eval_set(
-            split, per_quartile=per_q, seed=args.seed, root=args.data_root
-        )
+    for split, eval_set, path in outputs:
         rendered = format_eval_set(eval_set)
         if args.check:
             if not path.is_file():
