@@ -310,6 +310,46 @@ def test_training_helpers_x0_and_ctc_forced_align():
     assert sum(proportional_durations(25, 4)) == 25
 
 
+def test_ctc_forced_align_gives_blank_run_to_the_following_character():
+    """Scrawler's recogniser emits a one-frame spike at the END of each character
+    (measured on lines Scrawler generated with known durations: median 90% into
+    the character), with blanks over the character body. The blank run before a
+    spike is that character's ink. Assigning it to the previous character shifts
+    every boundary by about one character and makes fine-tuning destroy legibility.
+    """
+    from deepcursive.textmodel.training import ctc_forced_align
+
+    true = [8, 10, 12, 6]
+    T = sum(true)
+    lp = np.full((T, 6), -12.0)
+    lp[:, 0] = -0.01  # blank everywhere ...
+    for k, end in enumerate(np.cumsum(true)):
+        lp[end - 1, 0] = -12.0
+        lp[end - 1, k + 1] = -0.01  # ... except a spike on the last point of each character
+    assert ctc_forced_align(lp, [1, 2, 3, 4], blank_id=0) == true
+
+    # Trailing blanks after the last spike stay with the last character.
+    lp_tail = np.concatenate([lp, np.tile(lp[:1], (5, 1))])
+    assert ctc_forced_align(lp_tail, [1, 2, 3, 4], blank_id=0) == [8, 10, 12, 11]
+
+
+def test_prepare_samples_folds_unknown_croatian_letters_instead_of_dropping(tmp_path, monkeypatch):
+    import sys
+
+    from deepcursive.textmodel.training import prepare_samples
+
+    s_dir = _write_fake_scrawler_pkg(tmp_path / "fake_scrawler")
+    monkeypatch.syspath_prepend(str(s_dir))
+    for name in [k for k in sys.modules if k == "scrawler" or k.startswith("scrawler.")]:
+        monkeypatch.delitem(sys.modules, name)
+    from scrawler.site_model import SiteModel
+
+    model = SiteModel()
+    line = TextLine(strokes=_sample_strokes(), text="čaša žuta", id="l1")
+    (sample,) = prepare_samples([line], model, reorder_diacritics=False)
+    assert sample.text == "casa zuta"
+
+
 def test_finetune_script_parser_multidoc(tmp_path):
     import importlib.util
     from pathlib import Path
