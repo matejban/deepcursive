@@ -51,7 +51,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--systems",
         nargs="+",
         default=["human"],
-        choices=["human", "mathtext", "model"],
+        choices=["human", "mathtext", "model", "scrawler"],
         help="Systems to evaluate (default: human).",
     )
     parser.add_argument(
@@ -59,6 +59,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         type=Path,
         default=None,
         help="Path to model checkpoint (last.pt / best.pt / snapshot); required if 'model' is selected.",
+    )
+    parser.add_argument(
+        "--scrawler-ref",
+        default=None,
+        help="Writer reference for 'scrawler': .npy path or saved text style name (default: Scrawler examples/ref_hwr200.npy).",
     )
     parser.add_argument(
         "--judge",
@@ -101,7 +106,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--top-p", type=float, default=0.95, help="Model nucleus sampling top-p.")
     parser.add_argument("--seed", type=int, default=0, help="Sampling random seed (default: 0).")
     parser.add_argument("--max-ink-len", type=int, default=1024, help="Max ink tokens generated per formula.")
-    parser.add_argument("--device", default="auto", help="Torch device for 'model' system (default: auto).")
+    parser.add_argument("--device", default="auto", help="Torch device for 'model'/'scrawler' systems (default: auto).")
     parser.add_argument("--model-batch-size", type=int, default=16, help="Batch size for model sampling.")
     parser.add_argument(
         "--judge-batch-size",
@@ -140,6 +145,7 @@ def main(argv: list[str] | None = None, *, judge: Judge | None = None) -> int:
             top_p=args.top_p,
             max_ink_len=args.max_ink_len,
             model_batch_size=args.model_batch_size,
+            scrawler_ref=args.scrawler_ref,
         )
     except ValueError as exc:
         print(f"Error: {exc}", file=sys.stderr)

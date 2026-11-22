@@ -26,6 +26,7 @@ from deepcursive.bench import (  # noqa: E402
 )
 from deepcursive.eval.judges import Judge  # noqa: E402
 from deepcursive.eval.runner import DEFAULT_RASTER_CONFIG_PATH  # noqa: E402
+from deepcursive.eval.systems import ScrawlerSystem  # noqa: E402
 from deepcursive.symbols import SymbolBank  # noqa: E402
 
 
@@ -36,7 +37,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--system",
         required=True,
-        help="System to evaluate: 'print', 'style:IME', or 'model:CHECKPOINT'.",
+        help="System to evaluate: 'print', 'style:IME', 'model:CHECKPOINT', or 'scrawler:REF'.",
     )
     parser.add_argument(
         "--parts",
@@ -66,8 +67,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--device",
-        default="cpu",
-        help="Torch device for 'model:CHECKPOINT' (default: cpu).",
+        default="auto",
+        help="Torch device for 'model:CHECKPOINT' or 'scrawler:REF' (default: auto; cpu for model if auto).",
     )
     parser.add_argument(
         "--judge",
@@ -111,13 +112,14 @@ def main(
     *,
     judge: Judge | None = None,
     bank: SymbolBank | None = None,
+    scrawler_sys: ScrawlerSystem | None = None,
     local_text_judge: TextJudge | None = None,
     vlm_text_judge: TextJudge | None = None,
     cache_dir: Path | None = None,
 ) -> int:
     args = parse_args(argv)
     try:
-        parse_system_spec(args.system)
+        spec = parse_system_spec(args.system)
         parse_parts_spec(args.parts)
     except ValueError as exc:
         print(f"Error: {exc}", file=sys.stderr)
@@ -126,6 +128,8 @@ def main(
         print("Error: --limit must be >= 1", file=sys.stderr)
         return 2
 
+    effective_device = "cpu" if (args.device == "auto" and spec.kind == "model") else args.device
+
     try:
         run_benchmark(
             system=args.system,
@@ -133,7 +137,7 @@ def main(
             out_dir=args.out_dir,
             seeds=args.seeds,
             limit=args.limit,
-            device=args.device,
+            device=effective_device,
             judge=judge,
             judge_name=args.judge,
             judge_batch_size=args.judge_batch_size,
@@ -141,6 +145,7 @@ def main(
             bench_dir=args.bench_dir,
             raster_config_path=args.raster_config,
             bank=bank,
+            scrawler_sys=scrawler_sys,
             local_text_judge=local_text_judge,
             vlm_text_judge=vlm_text_judge,
             use_judge_cache=not args.no_cache,

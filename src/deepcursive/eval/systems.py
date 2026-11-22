@@ -10,6 +10,8 @@ and are accounted for separately):
 - :class:`ModelSystem`: neural checkpoint loaded via
   :func:`deepcursive.model.train.load_checkpoint_model` and sampled via
   :func:`deepcursive.model.train.sample_formulas`, tracking EOS completion.
+- :class:`ScrawlerSystem`: ``Scrawler-open`` formula module (MathJax layout +
+  diffusion glyph model conditioned on a single writer reference line).
 """
 
 from __future__ import annotations
@@ -17,7 +19,10 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 import importlib
+import os
 from pathlib import Path
+import shutil
+import sys
 from typing import Any
 
 import numpy as np
@@ -26,6 +31,8 @@ from ..engines.base import UnsupportedFormula
 from ..ink import Stroke
 from ..model.inkcode import EOS as INK_EOS, InkCodec
 from ..model.latex_tokens import tokenize
+from ..textmodel.backend import default_scrawler_dir
+from ..textmodel.style_store import TextStyleError, load_text_style
 
 
 @dataclass(frozen=True)
@@ -305,5 +312,244 @@ class ModelSystem(FormulaSystem):
                             n_tokens=tracker.lengths[offset],
                         )
                     )
+
+        return results
+
+
+def _format_scrawler_missing(missing: Sequence[Any] | None) -> str:
+    items = [str(m).strip() for m in (missing or []) if str(m).strip()]
+    if not items:
+        return "empty_strokes"
+    if len(items) == 1 and (
+        items[0] in ("LAYOUT", "EMPTY") or items[0].startswith("ERROR")
+    ):
+        return items[0]
+    uniq = list(dict.fromkeys(items))
+    return f"missing_glyphs: {', '.join(uniq)}"
+
+
+def load_scrawler_reference(
+    ref: str | Path | np.ndarray | None = None,
+    *,
+    scrawler_dir: str | Path | None = None,
+) -> tuple[np.ndarray, str]:
+    """Load a ``(N, 3)`` float32 writer reference line for Scrawler.
+
+    ``ref`` may be:
+    - ``None``: defaults to ``<scrawler_dir>/examples/ref_hwr200.npy``;
+    - an ``np.ndarray`` of shape ``(N, >=3)``;
+    - a path to a ``.npy`` file (as accepted by Scrawler's ``write_pages.py --ref``);
+    - a saved text style name (or directory) loadable via
+      :func:`deepcursive.textmodel.style_store.load_text_style`.
+    """
+    if isinstance(ref, np.ndarray):
+        arr = np.asarray(ref, dtype=np.float32)
+        if arr.ndim != 2 or arr.shape[0] == 0 or arr.shape[1] < 3:
+            raise ValueError(f"Scrawler reference array must have shape (N, >=3), got {arr.shape}")
+        return arr[:, :3].copy(), "array"
+
+    if ref is None:
+        sdir = Path(scrawler_dir).expanduser() if scrawler_dir is not None else default_scrawler_dir()
+        default_path = sdir / "examples" / "ref_hwr200.npy"
+        if not default_path.is_file():
+            raise FileNotFoundError(f"Default Scrawler reference not found: {default_path}")
+        arr = np.load(default_path).astype(np.float32)
+        if arr.ndim != 2 or arr.shape[0] == 0 or arr.shape[1] < 3:
+            raise ValueError(f"Invalid Scrawler reference array in {default_path}: shape {arr.shape}")
+        return arr[:, :3], str(default_path)
+
+    p = Path(ref).expanduser()
+    if p.is_file() and p.suffix.lower() == ".npy":
+        arr = np.load(p).astype(np.float32)
+        if arr.ndim != 2 or arr.shape[0] == 0 or arr.shape[1] < 3:
+            raise ValueError(f"Invalid Scrawler reference array in {p}: shape {arr.shape}")
+        return arr[:, :3], str(p)
+
+    try:
+        style = load_text_style(ref)
+    except TextStyleError as exc:
+        raise FileNotFoundError(
+            f"Scrawler reference {str(ref)!r} is neither a .npy file nor a saved text style: {exc}"
+        ) from exc
+
+    if style.path is not None and (style.path / "ref_primary.npy").is_file():
+        arr = np.load(style.path / "ref_primary.npy").astype(np.float32)
+    else:
+        arr = np.asarray(style.primary_deltas(), dtype=np.float32)
+    if arr.ndim != 2 or arr.shape[0] == 0 or arr.shape[1] < 3:
+        raise ValueError(f"Invalid primary reference deltas for text style {style.name!r}: shape {arr.shape}")
+    return arr[:, :3], f"style:{style.name}"
+
+
+def _ensure_node_on_path() -> str | None:
+    node = shutil.which("node")
+    if node:
+        return node
+    brew_node = Path("/opt/homebrew/bin/node")
+    if brew_node.is_file():
+        os.environ["PATH"] = f"{brew_node.parent}{os.pathsep}{os.environ.get('PATH', '')}"
+        return str(brew_node)
+    return None
+
+
+def _pick_scrawler_device(device: str) -> str:
+    if device != "auto":
+        return device
+    import torch
+
+    if torch.cuda.is_available():
+        return "cuda"
+    if torch.backends.mps.is_available():
+        return "mps"
+    return "cpu"
+
+
+class ScrawlerSystem(FormulaSystem):
+    """Scrawler-open formula module (MathJax layout + diffusion glyph model).
+
+    Loads ``TextModel``, ``StyleNet`` + ``style_vector``, and ``FormulaWriter``
+    from ``data/ext/Scrawler-open`` (or ``SCRAWLER_DIR``) lazily. Pass ``writer``
+    to inject a lightweight fake writer in dataset-free unit tests.
+    """
+
+    name = "scrawler"
+    supports_multi_sample = True
+
+    def __init__(
+        self,
+        ref: str | Path | np.ndarray | None = None,
+        *,
+        scrawler_dir: str | Path | None = None,
+        device: str = "auto",
+        writer: Any | None = None,
+        ref_label: str | None = None,
+    ) -> None:
+        self._writer: Any | None = None
+        self._torch: Any | None = None
+        self.device = device
+        self.ref_label = ref_label or (str(ref) if isinstance(ref, (str, Path)) else "default")
+        self.scrawler_meta: dict[str, Any] = {}
+
+        if writer is not None:
+            self._writer = writer
+            self.available = True
+            self.unavailable_reason = None
+            self.scrawler_meta = {"ref": self.ref_label, "device": self.device}
+            return
+
+        sdir = Path(scrawler_dir).expanduser() if scrawler_dir is not None else default_scrawler_dir()
+        if not sdir.is_dir():
+            self.available = False
+            self.unavailable_reason = f"Scrawler-open directory not found: {sdir}"
+            return
+
+        node_path = _ensure_node_on_path()
+        mathjax_mods = sdir / "tools" / "mathjax" / "node_modules"
+        if not node_path or not mathjax_mods.is_dir():
+            self.available = False
+            self.unavailable_reason = (
+                f"Scrawler formulas require Node.js and MathJax node_modules under {mathjax_mods}"
+            )
+            return
+
+        try:
+            reference, resolved_label = load_scrawler_reference(ref, scrawler_dir=sdir)
+        except Exception as exc:
+            self.available = False
+            self.unavailable_reason = f"Failed to load Scrawler reference: {exc}"
+            return
+
+        self.ref_label = ref_label or resolved_label
+
+        try:
+            import torch
+
+            resolved_device = _pick_scrawler_device(device)
+            os.environ["SCRAWLER_DEVICE"] = resolved_device
+            s_dir_str = str(sdir)
+            if s_dir_str not in sys.path:
+                sys.path.insert(0, s_dir_str)
+
+            from scrawler import common as scrawler_common
+            from scrawler.formula import FormulaWriter
+            from scrawler.style_encoder import load_style_net, style_vector
+            from scrawler.text_model import TextModel
+
+            actual_device = str(scrawler_common.DEVICE)
+            text_model = TextModel()
+            style_net = load_style_net()
+            semb = style_vector(style_net, reference)
+            self._writer = FormulaWriter(text_model, reference, semb)
+            self._torch = torch
+            self.device = actual_device
+            self.scrawler_meta = {
+                "ref": self.ref_label,
+                "device": actual_device,
+                "scrawler_dir": s_dir_str,
+                "ref_points": int(len(reference)),
+            }
+        except (SystemExit, Exception) as exc:
+            self._writer = None
+            self.available = False
+            self.unavailable_reason = (
+                f"Failed to initialize Scrawler FormulaWriter: {type(exc).__name__}: {exc}"
+            )
+            return
+
+        self.available = True
+        self.unavailable_reason = None
+
+    def generate(
+        self,
+        formulas: Sequence[EvalFormula],
+        *,
+        num_samples: int = 1,
+        seed: int = 0,
+    ) -> list[list[SampleOutput]]:
+        if not self.available or self._writer is None:
+            raise RuntimeError(self.unavailable_reason or "ScrawlerSystem is unavailable")
+        if num_samples < 1:
+            raise ValueError(f"num_samples must be >= 1, got {num_samples}")
+
+        results: list[list[SampleOutput]] = []
+        for idx, item in enumerate(formulas):
+            samples: list[SampleOutput] = []
+            for sample_k in range(num_samples):
+                rng = np.random.default_rng([int(seed), int(sample_k), int(idx)])
+                if self._torch is not None:
+                    self._torch.manual_seed(int(rng.integers(1 << 31)))
+                raw_strokes, missing = self._writer.compose(item.label, rng)
+                if raw_strokes is None or missing:
+                    reason = _format_scrawler_missing(missing)
+                    samples.append(SampleOutput(strokes=None, unsupported_reason=reason))
+                    if sample_k == 0:
+                        break
+                    continue
+
+                strokes: list[Stroke] = []
+                non_finite = False
+                for raw in raw_strokes:
+                    arr = np.asarray(raw, dtype=np.float32)
+                    if arr.size == 0:
+                        continue
+                    if arr.ndim != 2 or arr.shape[1] < 2:
+                        continue
+                    xy = arr[:, :2]
+                    if not np.all(np.isfinite(xy)):
+                        non_finite = True
+                        break
+                    strokes.append(xy)
+
+                if non_finite:
+                    samples.append(SampleOutput(strokes=None, unsupported_reason="non_finite_strokes"))
+                    if sample_k == 0:
+                        break
+                elif not strokes:
+                    samples.append(SampleOutput(strokes=None, unsupported_reason="empty_strokes"))
+                    if sample_k == 0:
+                        break
+                else:
+                    samples.append(SampleOutput(strokes=strokes))
+            results.append(samples)
 
         return results

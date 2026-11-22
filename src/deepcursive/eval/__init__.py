@@ -85,6 +85,8 @@ from .systems import (
     MathtextSystem,
     ModelSystem,
     SampleOutput,
+    ScrawlerSystem,
+    load_scrawler_reference,
 )
 
 __all__ = [
@@ -114,6 +116,7 @@ __all__ = [
     "SampleOutput",
     "SampleRecord",
     "SampleScore",
+    "ScrawlerSystem",
     "SeenUnseenResult",
     "SeenUnseenSplit",
     "ShuffledControlResult",
@@ -154,6 +157,7 @@ __all__ = [
     "load_or_build_train_index",
     "load_results_json",
     "load_raster_config",
+    "load_scrawler_reference",
     "penalized_unsupported_score",
     "random_derangement",
     "run_evaluation",

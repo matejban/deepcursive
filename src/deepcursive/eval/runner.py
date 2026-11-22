@@ -33,6 +33,7 @@ from .systems import (
     MathtextSystem,
     ModelSystem,
     SampleOutput,
+    ScrawlerSystem,
 )
 
 DEFAULT_RASTER_CONFIG_PATH = REPO_ROOT / "eval" / "raster.json"
@@ -135,6 +136,8 @@ def build_systems(
     top_p: float = 0.95,
     max_ink_len: int = 1024,
     model_batch_size: int = 16,
+    scrawler_ref: str | Path | None = None,
+    scrawler_dir: str | Path | None = None,
 ) -> list[FormulaSystem]:
     """Build requested evaluation systems in order."""
     systems: list[FormulaSystem] = []
@@ -160,8 +163,18 @@ def build_systems(
                     batch_size=model_batch_size,
                 )
             )
+        elif name == "scrawler":
+            systems.append(
+                ScrawlerSystem(
+                    scrawler_ref,
+                    scrawler_dir=scrawler_dir,
+                    device=device,
+                )
+            )
         else:
-            raise ValueError(f"Unknown system {name!r} (expected 'human', 'mathtext', or 'model')")
+            raise ValueError(
+                f"Unknown system {name!r} (expected 'human', 'mathtext', 'model', or 'scrawler')"
+            )
     return systems
 
 
@@ -344,6 +357,9 @@ def _evaluate_one_system(
     if isinstance(system, ModelSystem) and system.checkpoint_meta:
         extra_meta["checkpoint"] = str(system.checkpoint_path)
         extra_meta["checkpoint_meta"] = system.checkpoint_meta
+    scrawler_meta = getattr(system, "scrawler_meta", None)
+    if scrawler_meta:
+        extra_meta["scrawler_meta"] = dict(scrawler_meta)
 
     penalize_model = is_model_system(system.name)
 

@@ -42,7 +42,7 @@ from .eval.controls import load_or_build_train_index
 from .eval.judges import FakeJudge, Judge
 from .eval.metrics import token_edit_ops
 from .eval.runner import DEFAULT_RASTER_CONFIG_PATH, build_judge, load_raster_config
-from .eval.systems import EvalFormula, ModelSystem
+from .eval.systems import EvalFormula, ModelSystem, ScrawlerSystem
 from .glyphs import TEXT_FONT, Coverage, GlyphWriter, glyph_outline
 from .ink import Ink, Stroke
 from .latexnorm import canonicalize
@@ -1003,8 +1003,8 @@ def build_fallback_test_bank() -> SymbolBank:
 @dataclass(frozen=True)
 class SystemSpec:
     raw: str
-    kind: str  # "print" | "style" | "model"
-    arg: str | None = None  # style name or checkpoint path
+    kind: str  # "print" | "style" | "model" | "scrawler"
+    arg: str | None = None  # style name, checkpoint path, or scrawler ref
 
     @property
     def label(self) -> str:
@@ -1012,6 +1012,8 @@ class SystemSpec:
             return "print"
         if self.kind == "style":
             return f"style:{self.arg}"
+        if self.kind == "scrawler":
+            return f"scrawler:{self.arg}"
         return f"model:{self.arg}"
 
 
@@ -1029,8 +1031,13 @@ def parse_system_spec(spec: str) -> SystemSpec:
         if not ckpt:
             raise ValueError("Invalid --system 'model:': expected model:CHECKPOINT")
         return SystemSpec(raw=s, kind="model", arg=ckpt)
+    if s.startswith("scrawler:"):
+        ref = s.split(":", 1)[1].strip()
+        if not ref:
+            raise ValueError("Invalid --system 'scrawler:': expected scrawler:REF")
+        return SystemSpec(raw=s, kind="scrawler", arg=ref)
     raise ValueError(
-        f"Invalid --system {spec!r}; expected 'print', 'style:IME', or 'model:CHECKPOINT'"
+        f"Invalid --system {spec!r}; expected 'print', 'style:IME', 'model:CHECKPOINT', or 'scrawler:REF'"
     )
 
 
@@ -1303,6 +1310,48 @@ def _aggregation_summary(
 # ---------------------------------------------------------------------------
 
 
+def _generate_scrawler_bench_candidates(
+    scrawler_sys: ScrawlerSystem,
+    eval_formulas: Sequence[EvalFormula],
+    seeds: Sequence[int],
+) -> list[list[RenderedCandidate]]:
+    """Generate per-seed Scrawler candidates for benchmark symbol or formula items."""
+    candidates_per_item: list[list[RenderedCandidate]] = [[] for _ in range(len(eval_formulas))]
+    for seed_idx, seed in enumerate(seeds):
+        if seed_idx == 0:
+            active_indices = list(range(len(eval_formulas)))
+        else:
+            active_indices = [
+                i
+                for i in range(len(eval_formulas))
+                if candidates_per_item[i] and candidates_per_item[i][0].supported
+            ]
+        if not active_indices:
+            break
+        batch = [eval_formulas[i] for i in active_indices]
+        gen_out = scrawler_sys.generate(batch, num_samples=1, seed=seed)
+        for orig_idx, sample_list in zip(active_indices, gen_out):
+            so = sample_list[0]
+            if not so.supported or not so.strokes:
+                candidates_per_item[orig_idx].append(
+                    RenderedCandidate(
+                        supported=False,
+                        unsupported_reason=so.unsupported_reason or "empty_strokes",
+                        failure_kind="unsupported",
+                        how="scrawler",
+                    )
+                )
+            else:
+                candidates_per_item[orig_idx].append(
+                    RenderedCandidate(
+                        supported=True,
+                        strokes=so.strokes,
+                        how="scrawler",
+                    )
+                )
+    return candidates_per_item
+
+
 def _evaluate_symbol_items(
     items: Sequence[SymbolBenchItem],
     *,
@@ -1312,6 +1361,7 @@ def _evaluate_symbol_items(
     raster_cfg: Mapping[str, Any],
     bank: SymbolBank,
     model_sys: ModelSystem | None,
+    scrawler_sys: ScrawlerSystem | None = None,
     token_freqs: Mapping[str, float],
     print_cal: Mapping[str, Mapping[str, Any]],
     human_cal: Mapping[str, Mapping[str, Any]],
@@ -1348,6 +1398,15 @@ def _evaluate_symbol_items(
                 if not cand.supported:
                     break
             candidates_per_item[idx] = seed_cands
+    elif sys_spec.kind == "scrawler":
+        assert scrawler_sys is not None
+        eval_formulas = [
+            EvalFormula(sample_id=item.id, quartile="q1", label=item.carrier, strokes=[])
+            for item in items
+        ]
+        candidates_per_item = _generate_scrawler_bench_candidates(
+            scrawler_sys, eval_formulas, seeds
+        )
     else:
         assert model_sys is not None
         eval_formulas: list[EvalFormula] = []
@@ -1698,6 +1757,7 @@ def _evaluate_formula_items(
     raster_cfg: Mapping[str, Any],
     bank: SymbolBank,
     model_sys: ModelSystem | None,
+    scrawler_sys: ScrawlerSystem | None = None,
     token_freqs: Mapping[str, float],
     train_seen_labels: frozenset[str],
     print_cal: Mapping[str, Mapping[str, Any]],
@@ -1733,6 +1793,15 @@ def _evaluate_formula_items(
                 if not cand.supported:
                     break
             candidates_per_item[idx] = seed_cands
+    elif sys_spec.kind == "scrawler":
+        assert scrawler_sys is not None
+        eval_formulas = [
+            EvalFormula(sample_id=item.id, quartile=f"L{item.level}", label=item.latex, strokes=[])
+            for item in items
+        ]
+        candidates_per_item = _generate_scrawler_bench_candidates(
+            scrawler_sys, eval_formulas, seeds
+        )
     else:
         assert model_sys is not None and model_sys.vocab is not None
         eval_formulas: list[EvalFormula] = []
@@ -2842,6 +2911,7 @@ def run_benchmark(
     bench_dir: str | Path | None = None,
     raster_config_path: str | Path | None = None,
     bank: SymbolBank | None = None,
+    scrawler_sys: ScrawlerSystem | None = None,
     local_text_judge: TextJudge | None = None,
     vlm_text_judge: TextJudge | None = None,
     use_judge_cache: bool = True,
@@ -2857,6 +2927,13 @@ def run_benchmark(
         raise ValueError("At least one seed must be provided")
     if limit is not None and limit < 1:
         raise ValueError(f"--limit must be >= 1, got {limit}")
+    if sys_spec.kind == "scrawler":
+        unsupported_parts = [p for p in part_list if p not in ("symbols", "formulas")]
+        if unsupported_parts:
+            raise ValueError(
+                f"System 'scrawler:REF' only supports parts 'symbols' and 'formulas' "
+                f"(got unsupported part(s): {', '.join(unsupported_parts)})"
+            )
 
     bdir = Path(bench_dir) if bench_dir is not None else DEFAULT_BENCH_DIR
     raster_cfg = load_raster_config(raster_config_path)
@@ -2872,7 +2949,7 @@ def run_benchmark(
             else:
                 active_bank = build_fallback_test_bank()
 
-    # Load model checkpoint if requested
+    # Load model checkpoint or Scrawler formula writer if requested
     model_sys: ModelSystem | None = None
     if sys_spec.kind == "model":
         assert sys_spec.arg is not None
@@ -2886,6 +2963,16 @@ def run_benchmark(
         )
         if not model_sys.available:
             raise FileNotFoundError(model_sys.unavailable_reason or f"Model unavailable: {sys_spec.arg}")
+
+    active_scrawler: ScrawlerSystem | None = scrawler_sys
+    if sys_spec.kind == "scrawler":
+        if active_scrawler is None:
+            assert sys_spec.arg is not None
+            active_scrawler = ScrawlerSystem(sys_spec.arg, device=device)
+        if not active_scrawler.available:
+            raise FileNotFoundError(
+                active_scrawler.unavailable_reason or f"Scrawler unavailable: {sys_spec.arg}"
+            )
 
     # Load token frequencies, train index, and judge calibrations
     token_freqs = load_or_build_token_frequencies(cache_dir=cache_dir)
@@ -2920,6 +3007,7 @@ def run_benchmark(
                     raster_cfg=raster_cfg,
                     bank=active_bank,
                     model_sys=model_sys,
+                    scrawler_sys=active_scrawler,
                     token_freqs=token_freqs,
                     print_cal=print_cal,
                     human_cal=human_cal,
@@ -2937,6 +3025,7 @@ def run_benchmark(
                     raster_cfg=raster_cfg,
                     bank=active_bank,
                     model_sys=model_sys,
+                    scrawler_sys=active_scrawler,
                     token_freqs=token_freqs,
                     train_seen_labels=train_seen,
                     print_cal=print_cal,
@@ -3016,6 +3105,11 @@ def run_benchmark(
             "weighted_by_mathwriting_train": bool(token_freqs),
             "timestamp_utc": datetime.now(timezone.utc).isoformat(),
             "elapsed_seconds": elapsed,
+            **(
+                {"scrawler_meta": dict(active_scrawler.scrawler_meta)}
+                if active_scrawler is not None and active_scrawler.scrawler_meta
+                else {}
+            ),
         },
         "parts": parts_out,
         "judge_calibration": {
