@@ -70,6 +70,7 @@ ENV_DEVICE = "DEEPCURSIVE_FORMULA_DEVICE"
 DEFAULT_DEVICE = "cpu"
 DEFAULT_SAMPLES = 8
 DEFAULT_CHECKPOINT_REL = Path("runs") / "full-v2-s" / "last.pt"
+PREFERRED_CHECKPOINT_REL = Path("runs") / "abl-s-nosynth" / "last.pt"
 DEFAULT_CACHE_REL = Path("cache") / "formula-model"
 
 # Dynamic ink token cap: min(max_ink_len, INK_TOKENS_PER_LATEX * L + INK_TOKENS_BASE).
@@ -112,13 +113,24 @@ class CandidateBounds:
 
 
 def resolve_checkpoint_path(checkpoint: str | Path | None = None) -> Path:
-    """Resolve the model checkpoint path from argument, env var, or data dir."""
+    """Resolve the model checkpoint path from argument, env var, or data dir.
+
+    Order of precedence:
+    1. explicit ``checkpoint`` argument
+    2. ``DEEPCURSIVE_FORMULA_CHECKPOINT`` environment variable
+    3. ``$DEEPCURSIVE_DATA/runs/abl-s-nosynth/last.pt`` if it exists
+    4. ``$DEEPCURSIVE_DATA/runs/full-v2-s/last.pt``
+    """
     if checkpoint is not None:
         return Path(checkpoint).expanduser()
     env = os.environ.get(ENV_CHECKPOINT, "").strip()
     if env:
         return Path(env).expanduser()
-    return data_dir() / DEFAULT_CHECKPOINT_REL
+    root = data_dir()
+    preferred = root / PREFERRED_CHECKPOINT_REL
+    if preferred.is_file():
+        return preferred
+    return root / DEFAULT_CHECKPOINT_REL
 
 
 def resolve_device(device: str | None = None) -> str:
@@ -373,6 +385,19 @@ def _model_token_len(latex: str) -> int:
     return len(tokenize(rewrite_for_model(latex)))
 
 
+def _ends_with_dangling_script(latex: str) -> bool:
+    """Return True if ``latex`` ends with an unescaped ``_`` or ``^``."""
+    stripped = latex.rstrip()
+    if not stripped or stripped[-1] not in ("_", "^"):
+        return False
+    backslashes = 0
+    idx = len(stripped) - 2
+    while idx >= 0 and stripped[idx] == "\\":
+        backslashes += 1
+        idx -= 1
+    return (backslashes % 2) == 0
+
+
 def split_formula_latex(
     latex: str,
     *,
@@ -382,7 +407,8 @@ def split_formula_latex(
     """Split ``latex`` at top-level spaces, relations, and binary operators.
 
     Never cuts inside braces, ``\\left...\\right``, parentheses, environments,
-    or command arguments (via :func:`deepcursive.displaymath.top_level_breaks`).
+    command arguments (via :func:`deepcursive.displaymath.top_level_breaks`),
+    or immediately after a subscript/superscript operator (``_`` / ``^``).
     Returns a list of ``(piece_latex, sep_before)`` pairs where ``sep_before``
     is ``""`` for operator splits (operator kept at the start of the right
     piece) or the wide-space command (``\\quad`` / ``\\qquad``) dropped between
@@ -411,7 +437,7 @@ def split_formula_latex(
             left = text[: br.start].strip()
             right = text[br.start :].strip()
             sep = ""
-        if not left or not right:
+        if not left or not right or _ends_with_dangling_script(left):
             continue
         l_toks = _model_token_len(left)
         r_toks = _model_token_len(right)
@@ -502,6 +528,103 @@ def _supports_abort_bounds(model: Any) -> bool:
     except (TypeError, ValueError):
         return False
     return "abort_bounds" in sig.parameters
+
+
+def _is_finite_number(val: Any) -> bool:
+    return isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(val)
+
+
+def _validate_cached_strokes(raw_strokes: Any) -> list[np.ndarray] | None:
+    """Validate and convert cached JSON strokes into non-empty finite float32 arrays."""
+    if not isinstance(raw_strokes, list) or not raw_strokes:
+        return None
+    out: list[np.ndarray] = []
+    for raw_stroke in raw_strokes:
+        if not isinstance(raw_stroke, list) or not raw_stroke:
+            return None
+        for pt in raw_stroke:
+            if not isinstance(pt, list) or len(pt) != 2:
+                return None
+            if not (_is_finite_number(pt[0]) and _is_finite_number(pt[1])):
+                return None
+        arr = np.asarray(raw_stroke, dtype=np.float32)
+        if arr.ndim != 2 or arr.shape[0] < 1 or arr.shape[1] != 2 or not np.all(np.isfinite(arr)):
+            return None
+        out.append(arr)
+    return out
+
+
+def _extract_judge_identity(judge: Any) -> dict[str, Any]:
+    """Return a deterministic, JSON-serializable identity dict for a judge."""
+    ident: dict[str, Any] = {
+        "name": str(getattr(judge, "name", None) or type(judge).__name__),
+    }
+    backend = getattr(judge, "backend", None)
+    if backend is not None:
+        ident["backend"] = str(backend)
+
+    for attr in ("version", "model_id", "model_path", "checkpoint", "checkpoint_path"):
+        val = getattr(judge, attr, None)
+        if val is not None:
+            ident[attr] = str(val)
+
+    extra_args = getattr(judge, "_extra_args", None)
+    if isinstance(extra_args, Sequence) and not isinstance(extra_args, (str, bytes)):
+        args_list = [str(a) for a in extra_args]
+        if "model_id" not in ident:
+            for i, arg in enumerate(args_list):
+                if arg == "--model-id" and i + 1 < len(args_list):
+                    ident["model_id"] = args_list[i + 1]
+                    break
+                if arg.startswith("--model-id="):
+                    ident["model_id"] = arg.split("=", 1)[1]
+                    break
+        filtered: list[str] = []
+        skip_next = False
+        for arg in args_list:
+            if skip_next:
+                skip_next = False
+                continue
+            if arg == "--device":
+                skip_next = True
+                continue
+            if arg.startswith("--device=") or arg == "--local-files-only":
+                continue
+            filtered.append(arg)
+        if filtered:
+            ident["args"] = filtered
+
+    custom_cmd = getattr(judge, "_custom_command", None)
+    if isinstance(custom_cmd, Sequence) and not isinstance(custom_cmd, (str, bytes)):
+        ident["command"] = [str(c) for c in custom_cmd]
+
+    return ident
+
+
+def _default_judge_identity() -> dict[str, Any]:
+    """Identity matching the lazily constructed default ``TexTellerJudge(device='cpu')``."""
+    sig = inspect.signature(TexTellerJudge.__init__)
+    model_id = str(sig.parameters["model_id"].default)
+    max_new_tokens = int(sig.parameters["max_new_tokens"].default)
+    use_onnx = bool(sig.parameters["use_onnx"].default)
+    trim_border = bool(sig.parameters["trim_border"].default)
+    remove_style = bool(sig.parameters["remove_style"].default)
+    strip_delimiters = bool(sig.parameters["strip_delimiters"].default)
+    args = ["--model-id", model_id, "--max-new-tokens", str(max_new_tokens)]
+    if not use_onnx:
+        args.append("--no-onnx")
+    if not trim_border:
+        args.append("--no-trim-border")
+    if not remove_style:
+        args.append("--keep-style")
+    if not strip_delimiters:
+        args.append("--keep-delimiters")
+    return {
+        "name": "texteller",
+        "backend": "texteller",
+        "model_id": model_id,
+        "args": args,
+    }
 
 
 class ModelEngine:
@@ -599,6 +722,7 @@ class ModelEngine:
         self._judge: Judge | None = judge
         self._owns_judge: bool = False
         self._judge_factory = judge_factory
+        self._judge_from_factory: bool = judge is None and judge_factory is not None
         self._judge_unavailable: bool = False
         self._judge_warned: bool = False
 
@@ -694,6 +818,17 @@ class ModelEngine:
             return dynamic_max_ink_len(model_latex, ceiling=self.max_ink_len)
         return self.max_ink_len
 
+    def _judge_identity(self) -> dict[str, Any] | None:
+        if self.verify == "off":
+            return None
+        if self._judge_from_factory:
+            # Keep key stable across lazy factory initialization so warm-cache
+            # runs never need to instantiate the judge factory.
+            return {"name": "factory"}
+        if self._judge is not None:
+            return _extract_judge_identity(self._judge)
+        return _default_judge_identity()
+
     def _cache_path(
         self,
         latex: str,
@@ -721,6 +856,8 @@ class ModelEngine:
             "bounds_guard": self.bounds_guard,
             "verify": self.verify,
             "cer_threshold": self.cer_threshold,
+            "judge": self._judge_identity(),
+            "raster_config": dict(self.raster_config),
             "device": self.device_name,
             "style_select": self.style_select,
             "target_slant": None if eff_slant is None else round(eff_slant, 4),
@@ -728,20 +865,55 @@ class ModelEngine:
             "split_max_tokens": self.split_max_tokens if split_mode == "on" else None,
         }
         digest = hashlib.sha256(
-            json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            json.dumps(
+                payload,
+                sort_keys=True,
+                ensure_ascii=False,
+                separators=(",", ":"),
+                default=str,
+            ).encode("utf-8")
         ).hexdigest()
         return self.cache_dir / f"{digest[:32]}.json"
 
-    def _read_cache(self, path: Path | None) -> dict[str, Any] | None:
+    def _read_cache(self, path: Path | None, *, allow_split: bool = False) -> dict[str, Any] | None:
         if path is None or not path.is_file():
             return None
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
+        except (OSError, json.JSONDecodeError, UnicodeDecodeError):
             return None
-        if not isinstance(data, dict) or data.get("status") not in ("ok", "ok_split", "fallback"):
+        if not isinstance(data, dict):
             return None
-        return data
+        status = data.get("status")
+        allowed = ("ok", "ok_split", "fallback") if allow_split else ("ok", "fallback")
+        if status not in allowed:
+            return None
+        if status == "fallback":
+            reason = data.get("reason")
+            if not isinstance(reason, str) or not reason.strip():
+                return None
+            return {"status": "fallback", "reason": reason}
+
+        for key in ("width", "height", "depth"):
+            if key not in data or not _is_finite_number(data[key]) or float(data[key]) < 0.0:
+                return None
+        strokes = _validate_cached_strokes(data.get("strokes"))
+        if strokes is None:
+            return None
+        parsed: dict[str, Any] = {
+            "status": status,
+            "strokes": strokes,
+            "width": float(data["width"]),
+            "height": float(data["height"]),
+            "depth": float(data["depth"]),
+        }
+        if status == "ok_split":
+            for key in ("split_pieces_model", "split_pieces_total"):
+                val = data.get(key)
+                if not isinstance(val, int) or isinstance(val, bool) or val < 0:
+                    return None
+                parsed[key] = val
+        return parsed
 
     def _write_cache(self, path: Path | None, payload: dict[str, Any]) -> None:
         if path is None:
@@ -875,19 +1047,17 @@ class ModelEngine:
             if count_cache_hit:
                 self.cache_hits += 1
             if cached["status"] == "ok":
-                strokes = [np.asarray(s, dtype=np.float32) for s in cached["strokes"]]
                 return (
                     FormulaInk(
-                        strokes=strokes,
-                        width=float(cached["width"]),
-                        height=float(cached["height"]),
-                        depth=float(cached["depth"]),
+                        strokes=cached["strokes"],
+                        width=cached["width"],
+                        height=cached["height"],
+                        depth=cached["depth"],
                     ),
                     None,
                     None,
                 )
-            reason = str(cached.get("reason") or REASON_NO_CANDIDATE_PASSED)
-            return None, reason, None
+            return None, cached["reason"], None
 
         judge: Judge | None = None
         if self.verify == "on":
@@ -928,13 +1098,24 @@ class ModelEngine:
                 t0 = time.monotonic()
                 try:
                     predictions = judge.read(images)
+                    if (
+                        isinstance(predictions, (str, bytes))
+                        or not isinstance(predictions, Sequence)
+                        or len(predictions) != len(images)
+                    ):
+                        got = (
+                            len(predictions)
+                            if isinstance(predictions, Sequence) and not isinstance(predictions, (str, bytes))
+                            else type(predictions).__name__
+                        )
+                        raise JudgeError(f"judge returned {got} predictions for {len(images)} images")
                 except (JudgeError, Exception) as exc:  # noqa: BLE001
                     self._mark_judge_unavailable(str(exc).splitlines()[0] if str(exc) else type(exc).__name__)
                     return None, REASON_JUDGE_UNAVAILABLE, None
                 self.judge_seconds += time.monotonic() - t0
                 self.judge_batches += 1
                 self.judge_images += len(chunk)
-                for (cand_idx, strokes), pred in zip(chunk, predictions):
+                for (cand_idx, strokes), pred in zip(chunk, predictions, strict=True):
                     sc = score_formula("", "", latex, pred)
                     if sc.cer <= self.cer_threshold + 1e-12:
                         passing.append((sc.cer, cand_idx, strokes))
@@ -1023,31 +1204,28 @@ class ModelEngine:
 
         # Split-long mode: check split-level cache first so warm runs are instant.
         split_cache_path = self._cache_path(latex, latex, formula_seed, inline=inline, split_mode="on")
-        cached = self._read_cache(split_cache_path)
+        cached = self._read_cache(split_cache_path, allow_split=True)
         if cached is not None:
             self.cache_hits += 1
             if cached["status"] == "ok":
-                strokes = [np.asarray(s, dtype=np.float32) for s in cached["strokes"]]
                 self.model_count += 1
                 return FormulaInk(
-                    strokes=strokes,
-                    width=float(cached["width"]),
-                    height=float(cached["height"]),
-                    depth=float(cached["depth"]),
+                    strokes=cached["strokes"],
+                    width=cached["width"],
+                    height=cached["height"],
+                    depth=cached["depth"],
                 )
             if cached["status"] == "ok_split":
-                strokes = [np.asarray(s, dtype=np.float32) for s in cached["strokes"]]
                 self.model_split_count += 1
-                self.split_pieces_model += int(cached.get("split_pieces_model", 0))
-                self.split_pieces_total += int(cached.get("split_pieces_total", 0))
+                self.split_pieces_model += cached["split_pieces_model"]
+                self.split_pieces_total += cached["split_pieces_total"]
                 return FormulaInk(
-                    strokes=strokes,
-                    width=float(cached["width"]),
-                    height=float(cached["height"]),
-                    depth=float(cached["depth"]),
+                    strokes=cached["strokes"],
+                    width=cached["width"],
+                    height=cached["height"],
+                    depth=cached["depth"],
                 )
-            reason = str(cached.get("reason") or REASON_NO_CANDIDATE_PASSED)
-            self._record_fallback(reason)
+            self._record_fallback(cached["reason"])
 
         # Try whole formula first when within reliable whole-formula token length.
         tok_len = _model_token_len(latex)
