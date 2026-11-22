@@ -1811,7 +1811,7 @@ def origin_report(writer: GlyphWriter, coverage) -> str:
 
     origin = getattr(writer, "origin", {})
     personal = getattr(writer, "personal", None)
-    groups: dict[str, list[str]] = {}
+    groups: dict[str, list[int]] = {}
     for cp in sorted(coverage.how):
         kind, detail = coverage.how[cp]
         if kind in ("dataset", "substitute"):
@@ -1834,10 +1834,13 @@ def origin_report(writer: GlyphWriter, coverage) -> str:
                 key = "composed"
         else:
             key = kind
-        groups.setdefault(key, []).append(_show(cp))
+        groups.setdefault(key, []).append(cp)
     lines = ["symbol sources:"]
     for key in sorted(groups, key=lambda k: (not k.startswith("from style"), k)):
-        lines.append(f"  {key}: {len(groups[key])}: {' '.join(groups[key])}")
+        cps = groups[key]
+        occ = sum(int(coverage.counts.get(cp, 1)) for cp in cps)
+        shown = " ".join(_show(cp) for cp in cps)
+        lines.append(f"  {key}: {len(cps)} distinct ({occ} total): {shown}")
     return "\n".join(lines)
 
 

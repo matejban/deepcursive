@@ -25,9 +25,13 @@ from deepcursive.markdown import parse_markdown
 from deepcursive.paths import REPO_ROOT
 from deepcursive.render import render_document
 from deepcursive.scrawler_glyphs import (
+    SCRAWLER_DONORS,
     ScrawlerGlyphSource,
+    _is_drawn,
+    carrier_for_label,
     label_to_scrawler_class,
     scrawler_strokes_to_symbol,
+    scrawler_weights_fingerprint,
     style_fingerprint,
 )
 from deepcursive.styles import StyleWriter, merge_banks, origin_report
@@ -106,6 +110,38 @@ class _FakeGlyphPicker:
         return 0
 
 
+def _make_per_label_judge(
+    *,
+    name: str = "fake-judge",
+    reject_labels: set[str] | None = None,
+):
+    """Return a fake judge that echoes the exact carrier of each candidate unless rejected."""
+    rejected = set(reject_labels or ())
+    pending_carriers: list[tuple[str, str]] = []
+
+    class _ExactCarrierJudge:
+        def __init__(self) -> None:
+            self.name = name
+            self.calls: list[int] = []
+
+        def read(self, images):
+            self.calls.append(len(images))
+            out = []
+            for _ in images:
+                lab, carrier = pending_carriers.pop(0)
+                out.append("?" if lab in rejected else carrier)
+            return out
+
+    def _record_render(orig_render):
+        def _wrapped(label, sym, carrier_latex, **kwargs):
+            pending_carriers.append((label, carrier_latex))
+            return orig_render(label, sym, carrier_latex, **kwargs)
+
+        return _wrapped
+
+    return _ExactCarrierJudge(), _record_render
+
+
 def test_label_to_scrawler_class_mapping_and_exclusions():
     # Direct ASCII and TeX mappings
     assert label_to_scrawler_class("a") == "a"
@@ -122,12 +158,13 @@ def test_label_to_scrawler_class_mapping_and_exclusions():
     assert label_to_scrawler_class("W") == "W"
     assert label_to_scrawler_class("Z") == "Z"
     assert label_to_scrawler_class("[") == "["
-    # FormulaWriter donors
-    assert label_to_scrawler_class("O") == "0"
-    assert label_to_scrawler_class("o") == "0"
-    assert label_to_scrawler_class(r"\kappa") == "k"
-    assert label_to_scrawler_class(r"\Sigma") == "∑"
-    assert label_to_scrawler_class(r"\Theta") == "θ"
+    # Meaning-changing donors MUST NOT map to another symbol
+    assert SCRAWLER_DONORS == {}
+    assert label_to_scrawler_class("O") is None
+    assert label_to_scrawler_class("o") == "o"
+    assert label_to_scrawler_class(r"\kappa") is None
+    assert label_to_scrawler_class(r"\Sigma") is None
+    assert label_to_scrawler_class(r"\Theta") is None
     # Excluded marks (dots, vertical bars, slashes, accents, arrows, blackboard)
     for excluded in (".", r"\cdot", ":", "|", r"\|", "/", r"\rightarrow", r"\leftarrow",
                      r"\Rightarrow", r"\hat", r"\tilde", r"\vec", r"\dot", r"\overline",
@@ -164,11 +201,17 @@ def test_scrawler_strokes_to_symbol_normalization_descenders_and_uppercase():
     assert scrawler_strokes_to_symbol([[[0.0, float("nan"), 0.0, 0.5], [1.0, 1.0, 0.0, 0.5]]], "x") is None
 
 
-def test_scrawler_glyph_source_picker_retry_and_disk_cache(tmp_path: Path):
+def test_scrawler_glyph_source_picker_retry_and_disk_cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    import deepcursive.scrawler_glyphs as sg_mod
+
     ref_a = np.array([[0.0, 0.0, 0.0], [0.2, 0.1, 0.0], [0.4, -0.1, 1.0]], dtype=np.float32)
     ref_b = np.array([[0.0, 0.0, 0.0], [0.5, 0.3, 0.0], [0.1, -0.2, 1.0]], dtype=np.float32)
     assert style_fingerprint(ref_a, ref_label="tinf") != style_fingerprint(ref_b, ref_label="tinf")
 
+    judge1, wrap_render = _make_per_label_judge(name="fake-tt")
+    monkeypatch.setattr(sg_mod, "_render_candidate_for_judge", wrap_render(sg_mod._render_candidate_for_judge))
+
+    bank = build_fallback_test_bank()
     model = _FakeGlyphModel()
     picker = _FakeGlyphPicker(reject_classes={"S"})
     cache_root = tmp_path / "cache" / "glyph-scrawler"
@@ -180,6 +223,8 @@ def test_scrawler_glyph_source_picker_retry_and_disk_cache(tmp_path: Path):
         num_variants=2,
         candidates=4,
         retries=4,
+        judge=judge1,
+        carrier_bank=bank,
         glyph_model=model,
         glyph_picker=picker,
         style_row=np.ones(256, dtype=np.float32),
@@ -210,14 +255,18 @@ def test_scrawler_glyph_source_picker_retry_and_disk_cache(tmp_path: Path):
     assert len(vars_Z) >= 1
     assert all(len(s.strokes) == 2 for s in vars_Z)
 
-    # 4) Disk cache exists under <cache_root>/<fingerprint>/
+    # 4) Disk cache exists under <cache_root>/<fingerprint>/ with judge_verified=True
     assert src1.cache_path is not None
     assert (src1.cache_path / "bank.npz").is_file()
     assert (src1.cache_path / "meta.json").is_file()
+    meta = json.loads((src1.cache_path / "meta.json").read_text(encoding="utf-8"))
+    assert meta["judge_verified"] is True
+    assert meta["judge_tag"] == "fake-tt"
 
-    # 5) Fresh instance with same ref reads from disk with ZERO model calls
+    # 5) Fresh instance with same ref reads from disk with ZERO model and ZERO judge calls
     model2 = _FakeGlyphModel()
     picker2 = _FakeGlyphPicker()
+    judge2 = FakeJudge([], name="fake-tt")
     src2 = ScrawlerGlyphSource(
         ref=ref_a,
         ref_label="tinf",
@@ -225,6 +274,8 @@ def test_scrawler_glyph_source_picker_retry_and_disk_cache(tmp_path: Path):
         num_variants=2,
         candidates=4,
         retries=4,
+        judge=judge2,
+        carrier_bank=bank,
         glyph_model=model2,
         glyph_picker=picker2,
         style_row=np.ones(256, dtype=np.float32),
@@ -234,6 +285,7 @@ def test_scrawler_glyph_source_picker_retry_and_disk_cache(tmp_path: Path):
     assert len(loaded_a) == 2
     assert loaded_S == []
     assert len(model2.calls) == 0
+    assert judge2.call_sizes == []
     assert src2.stats["cache_hits"] == 1
 
     # 6) Different reference generates into a separate cache directory
@@ -244,6 +296,8 @@ def test_scrawler_glyph_source_picker_retry_and_disk_cache(tmp_path: Path):
         num_variants=2,
         candidates=4,
         retries=4,
+        judge=judge1,
+        carrier_bank=bank,
         glyph_model=model2,
         glyph_picker=picker2,
         style_row=np.zeros(256, dtype=np.float32),
@@ -253,7 +307,12 @@ def test_scrawler_glyph_source_picker_retry_and_disk_cache(tmp_path: Path):
     assert len(model2.calls) == 1
 
 
-def test_three_tier_priority_personal_scrawler_generic(tmp_path: Path):
+def test_three_tier_priority_personal_scrawler_generic(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    import deepcursive.scrawler_glyphs as sg_mod
+
+    judge, wrap_render = _make_per_label_judge(name="fake-tt")
+    monkeypatch.setattr(sg_mod, "_render_candidate_for_judge", wrap_render(sg_mod._render_candidate_for_judge))
+
     generic_bank = build_fallback_test_bank()
     # Personal bank has ONLY 'x'
     personal_x = Ink([np.array([[0.0, 0.0], [10.0, 10.0]], dtype=np.float32)])
@@ -268,6 +327,8 @@ def test_three_tier_priority_personal_scrawler_generic(tmp_path: Path):
         cache_dir=tmp_path / "cache",
         num_variants=2,
         candidates=4,
+        judge=judge,
+        carrier_bank=generic_bank,
         glyph_model=model,
         glyph_picker=picker,
         style_row=np.zeros(256, dtype=np.float32),
@@ -292,6 +353,7 @@ def test_three_tier_priority_personal_scrawler_generic(tmp_path: Path):
     assert "from style 'owner'" in rep
     assert "from 'scrawler'" in rep
     assert f"from '{generic_bank.name}'" in rep
+    assert "distinct" in rep and "total" in rep
 
 
 def test_default_bank_byte_identical_and_unavailable_scrawler_fallback(
@@ -334,18 +396,24 @@ def test_cli_render_glyph_source_flag(tmp_path: Path, monkeypatch: pytest.Monkey
     assert cli.render_main([str(md_path), "-o", str(out_bank), "--glyph-source", "bank"]) == 0
     assert out_default.read_bytes() == out_bank.read_bytes()
 
-    # With fake ScrawlerGlyphSource injected, --glyph-source scrawler succeeds
+    # With fake ScrawlerGlyphSource + fake judge injected, --glyph-source scrawler succeeds
+    import deepcursive.scrawler_glyphs as sg_mod
+
+    judge, wrap_render = _make_per_label_judge(name="fake-tt")
+    monkeypatch.setattr(sg_mod, "_render_candidate_for_judge", wrap_render(sg_mod._render_candidate_for_judge))
+
     fake_src = ScrawlerGlyphSource(
         ref=np.ones((4, 3), dtype=np.float32),
         ref_label="demo",
         cache_dir=tmp_path / "cache",
         num_variants=2,
         candidates=4,
+        judge=judge,
+        carrier_bank=bank,
         glyph_model=_FakeGlyphModel(),
         glyph_picker=_FakeGlyphPicker(),
         style_row=np.zeros(256, dtype=np.float32),
     )
-    import deepcursive.scrawler_glyphs as sg_mod
 
     monkeypatch.setattr(sg_mod, "ScrawlerGlyphSource", lambda *a, **kw: fake_src)
     out_sc = tmp_path / "sc.pdf"
@@ -354,6 +422,8 @@ def test_cli_render_glyph_source_flag(tmp_path: Path, monkeypatch: pytest.Monkey
 
 
 def test_bench_specs_and_run_with_fake_glyph_source(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    import deepcursive.scrawler_glyphs as sg_mod
+
     s1 = parse_system_spec("print+scrawler:tinf")
     assert s1.kind == "print" and s1.glyph_source == "scrawler" and s1.scrawler_ref == "tinf"
     assert s1.label == "print+scrawler:tinf"
@@ -407,12 +477,17 @@ def test_bench_specs_and_run_with_fake_glyph_source(tmp_path: Path, monkeypatch:
         encoding="utf-8",
     )
 
+    glyph_judge, wrap_render = _make_per_label_judge(name="fake-tt")
+    monkeypatch.setattr(sg_mod, "_render_candidate_for_judge", wrap_render(sg_mod._render_candidate_for_judge))
+
     fake_src = ScrawlerGlyphSource(
         ref=np.ones((4, 3), dtype=np.float32),
         ref_label="demo",
         cache_dir=tmp_path / "sc_cache",
         num_variants=2,
         candidates=4,
+        judge=glyph_judge,
+        carrier_bank=fallback_bank,
         glyph_model=_FakeGlyphModel(classes=["a", "+"]),
         glyph_picker=_FakeGlyphPicker(),
         style_row=np.zeros(256, dtype=np.float32),
@@ -461,6 +536,8 @@ def test_bench_specs_and_run_with_fake_glyph_source(tmp_path: Path, monkeypatch:
 
 
 def test_eval_legibility_mathtext_scrawler_system(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    import deepcursive.scrawler_glyphs as sg_mod
+
     monkeypatch.setenv("DEEPCURSIVE_DATA", str(tmp_path / "nonexistent_data"))
     monkeypatch.delenv("SCRAWLER_DIR", raising=False)
 
@@ -470,14 +547,19 @@ def test_eval_legibility_mathtext_scrawler_system(tmp_path: Path, monkeypatch: p
     assert systems[0].name == "mathtext+scrawler"
     assert systems[0].available is False
 
-    # With fake source + fallback bank, MathtextSystem renders normally
+    # With fake source + fake judge + fallback bank, MathtextSystem renders normally
     bank = build_fallback_test_bank()
+    glyph_judge, wrap_render = _make_per_label_judge(name="fake-tt")
+    monkeypatch.setattr(sg_mod, "_render_candidate_for_judge", wrap_render(sg_mod._render_candidate_for_judge))
+
     fake_src = ScrawlerGlyphSource(
         ref=np.ones((4, 3), dtype=np.float32),
         ref_label="demo",
         cache_dir=tmp_path / "cache",
         num_variants=2,
         candidates=4,
+        judge=glyph_judge,
+        carrier_bank=bank,
         glyph_model=_FakeGlyphModel(),
         glyph_picker=_FakeGlyphPicker(),
         style_row=np.zeros(256, dtype=np.float32),

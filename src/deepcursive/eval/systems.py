@@ -22,6 +22,7 @@ from dataclasses import dataclass
 import importlib
 import os
 from pathlib import Path
+import random
 import shutil
 import sys
 from typing import Any
@@ -463,37 +464,96 @@ def _scrawler_import_env(sdir: Path, resolved_device: str) -> Iterator[None]:
                 pass
 
 
+def _capture_torch_rng(torch_ref: Any) -> tuple[Any | None, Any | None, Any | None]:
+    cpu_state = torch_ref.random.get_rng_state()
+    cuda_states = None
+    if hasattr(torch_ref, "cuda") and torch_ref.cuda.is_available():
+        cuda_states = torch_ref.cuda.get_rng_state_all()
+    mps_state = None
+    mps = getattr(torch_ref, "mps", None)
+    if (
+        mps is not None
+        and hasattr(mps, "get_rng_state")
+        and hasattr(torch_ref, "backends")
+        and hasattr(torch_ref.backends, "mps")
+        and torch_ref.backends.mps.is_available()
+    ):
+        mps_state = mps.get_rng_state()
+    return cpu_state, cuda_states, mps_state
+
+
+def _restore_torch_rng(
+    torch_ref: Any,
+    cpu_state: Any | None,
+    cuda_states: Any | None,
+    mps_state: Any | None,
+) -> None:
+    if cpu_state is not None:
+        torch_ref.random.set_rng_state(cpu_state)
+    if cuda_states is not None:
+        torch_ref.cuda.set_rng_state_all(cuda_states)
+    if mps_state is not None:
+        torch_ref.mps.set_rng_state(mps_state)
+
+
+def _reseed_late_torch(torch_ref: Any) -> None:
+    """Reseed a torch module imported only inside ``preserve_global_rng`` from OS entropy."""
+    rng_mod = getattr(torch_ref, "random", None)
+    if rng_mod is not None and hasattr(rng_mod, "seed"):
+        rng_mod.seed()
+    elif hasattr(torch_ref, "manual_seed"):
+        seed_val = int.from_bytes(os.urandom(8), "little") & ((1 << 63) - 1)
+        torch_ref.manual_seed(seed_val)
+    if hasattr(torch_ref, "cuda") and hasattr(torch_ref.cuda, "is_available") and torch_ref.cuda.is_available():
+        if hasattr(torch_ref.cuda, "seed_all"):
+            torch_ref.cuda.seed_all()
+    mps = getattr(torch_ref, "mps", None)
+    if (
+        mps is not None
+        and hasattr(mps, "seed")
+        and hasattr(torch_ref, "backends")
+        and hasattr(torch_ref.backends, "mps")
+        and torch_ref.backends.mps.is_available()
+    ):
+        mps.seed()
+
+
 @contextlib.contextmanager
 def preserve_global_rng(*, torch_mod: Any | None = None) -> Iterator[None]:
-    """Save and restore global NumPy and PyTorch RNG states around a block."""
+    """Save and restore global Python ``random``, NumPy, and PyTorch RNG states.
+
+    If ``torch`` has not yet been imported when entering the block, attempts to
+    import it beforehand (when not masked out in ``sys.modules``) so its initial
+    state is saved and restored even if code inside the block imports ``torch``
+    and mutates its global seed. If a ``torch`` module only appears inside the
+    block (e.g. a mocked module), it is reseeded from OS entropy on exit.
+    """
+    py_state = random.getstate()
     np_state = np.random.get_state()
     torch_ref = torch_mod if torch_mod is not None else sys.modules.get("torch")
+    if torch_ref is None and "torch" not in sys.modules and "torch._C" not in sys.modules:
+        try:
+            import torch as _torch_imported
+
+            torch_ref = _torch_imported
+        except ImportError:
+            torch_ref = None
     cpu_state = None
     cuda_states = None
     mps_state = None
     if torch_ref is not None:
-        cpu_state = torch_ref.random.get_rng_state()
-        if torch_ref.cuda.is_available():
-            cuda_states = torch_ref.cuda.get_rng_state_all()
-        mps = getattr(torch_ref, "mps", None)
-        if (
-            mps is not None
-            and hasattr(mps, "get_rng_state")
-            and hasattr(torch_ref.backends, "mps")
-            and torch_ref.backends.mps.is_available()
-        ):
-            mps_state = mps.get_rng_state()
+        cpu_state, cuda_states, mps_state = _capture_torch_rng(torch_ref)
     try:
         yield
     finally:
+        random.setstate(py_state)
         np.random.set_state(np_state)
         if torch_ref is not None:
-            if cpu_state is not None:
-                torch_ref.random.set_rng_state(cpu_state)
-            if cuda_states is not None:
-                torch_ref.cuda.set_rng_state_all(cuda_states)
-            if mps_state is not None:
-                torch_ref.mps.set_rng_state(mps_state)
+            _restore_torch_rng(torch_ref, cpu_state, cuda_states, mps_state)
+        else:
+            torch_after = sys.modules.get("torch")
+            if torch_after is not None:
+                _reseed_late_torch(torch_after)
 
 
 def _pick_scrawler_device(device: str) -> str:

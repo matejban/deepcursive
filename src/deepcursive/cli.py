@@ -102,21 +102,29 @@ def _run_render(args: argparse.Namespace) -> int:
         return 2
     glyph_source_name = getattr(args, "glyph_source", "bank")
     glyph_source_obj = None
+    glyph_source_unavailable_reason: str | None = None
     if glyph_source_name == "scrawler":
         from .scrawler_glyphs import ScrawlerGlyphSource
 
         scrawler_ref = getattr(args, "scrawler_ref", None)
         if scrawler_ref is None and args.style != "generic":
             scrawler_ref = args.style
-        src = ScrawlerGlyphSource(ref=scrawler_ref)
+        src = ScrawlerGlyphSource(
+            ref=scrawler_ref,
+            warn=lambda msg: print(f"warning: {msg}", file=sys.stderr),
+        )
         if src.available:
             glyph_source_obj = src
         else:
-            print(
-                f"warning: scrawler glyph source unavailable ({src.unavailable_reason}); "
-                "falling back to bank",
-                file=sys.stderr,
-            )
+            glyph_source_unavailable_reason = src.unavailable_reason or "unavailable"
+            if hasattr(src, "_warn_unavailable_once"):
+                src._warn_unavailable_once()
+            else:
+                print(
+                    f"warning: scrawler glyph source unavailable ({glyph_source_unavailable_reason}); "
+                    "falling back to bank",
+                    file=sys.stderr,
+                )
 
     writer = None
     if args.style != "generic":
@@ -132,11 +140,11 @@ def _run_render(args: argparse.Namespace) -> int:
     try:
         if rmdoc is not None:
             require_rmscene()
-        if writer is None and glyph_source_obj is not None:
+        if writer is None and (glyph_source_obj is not None or (args.verbose and glyph_source_name == "scrawler")):
+            from . import render as render_mod
             from .glyphs import GlyphWriter
-            from .symbols import default_bank
 
-            writer = GlyphWriter(default_bank(), style_seed=args.seed, glyph_source=glyph_source_obj)
+            writer = GlyphWriter(render_mod.default_bank(), style_seed=args.seed, glyph_source=glyph_source_obj)
         layout_name = getattr(args, "layout", DEFAULT_LAYOUT)
         slant = getattr(args, "slant", None)
         if slant is None and writer is not None and layout_name == DEFAULT_LAYOUT:
@@ -148,6 +156,16 @@ def _run_render(args: argparse.Namespace) -> int:
                              verify=getattr(args, "verify", "on"),
                              device=getattr(args, "device", None),
                              split_long=getattr(args, "split_long", "off"))
+        if glyph_source_obj is not None and (
+            not getattr(glyph_source_obj, "available", True)
+            or getattr(glyph_source_obj, "runtime_failure", False)
+        ):
+            glyph_source_unavailable_reason = (
+                getattr(glyph_source_obj, "unavailable_reason", None)
+                or "scrawler glyph source failed during render"
+            )
+            if hasattr(glyph_source_obj, "_warn_unavailable_once"):
+                glyph_source_obj._warn_unavailable_once()
         extra_rmdoc = write_cli_rmdoc(result, output, rmdoc, grid=args.grid)
     except (SymbolBankUnavailable, RmSceneUnavailable) as exc:
         print(f"error: {exc}", file=sys.stderr)
@@ -160,15 +178,21 @@ def _run_render(args: argparse.Namespace) -> int:
         if writer is not None:
             from .styles import origin_report
 
-            print(origin_report(writer, result.coverage), file=sys.stderr)
+            orig_rep = origin_report(writer, result.coverage)
+            if glyph_source_name == "scrawler" and "from 'scrawler'" not in orig_rep:
+                orig_rep += "\n  from 'scrawler': 0 distinct (0 total)"
+            print(orig_rep, file=sys.stderr)
     pages_label = f"{len(result.pages)} page{'s' if len(result.pages) != 1 else ''}"
     print(f"wrote {output} ({pages_label})", file=sys.stderr)
     if extra_rmdoc is not None:
         print(f"wrote {extra_rmdoc} ({pages_label})", file=sys.stderr)
-    if getattr(args, "strict", False) and result.strict_failures:
-        print(f"strict: {len(result.strict_failures)} problem(s):", file=sys.stderr)
-        for issue in result.strict_failures:
-            print(f"  {issue.describe()}", file=sys.stderr)
+    strict_problems = [issue.describe() for issue in result.strict_failures]
+    if glyph_source_name == "scrawler" and glyph_source_unavailable_reason is not None:
+        strict_problems.append(f"glyph-source scrawler unavailable: {glyph_source_unavailable_reason}")
+    if getattr(args, "strict", False) and strict_problems:
+        print(f"strict: {len(strict_problems)} problem(s):", file=sys.stderr)
+        for msg in strict_problems:
+            print(f"  {msg}", file=sys.stderr)
         return 3
     return 0
 
