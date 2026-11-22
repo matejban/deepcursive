@@ -369,11 +369,17 @@ class InkTransformer(nn.Module):
         temperature: float = 0.8,
         top_p: float = 0.95,
         generator: torch.Generator | None = None,
+        *,
+        abort_bounds: tuple[float, float, float, float, float] | None = None,
     ) -> list[list[int]]:
         """Sample ink tokens for a batch of LaTeX id rows (PAD-padded).
 
         Returns one token list per row, starting with BOS and ending with EOS
-        when the model finished within ``max_len``.
+        when the model finished within ``max_len``. If ``abort_bounds`` is
+        provided as ``(max_stroke_x, max_stroke_diag, max_stroke_arc,
+        max_ink_w, max_ink_h)`` in model units, any row whose current stroke or
+        total ink bounding box exceeds those limits is stopped early (without
+        EOS), and the batch exits as soon as every row has finished or aborted.
         """
         if max_len < 2:
             raise ValueError(f"max_len must be at least 2 (BOS and one token), got {max_len}")
@@ -382,12 +388,22 @@ class InkTransformer(nn.Module):
         was_training = self.training
         self.eval()
         try:
-            return self._generate(latex, source, max_len, temperature, top_p, generator)
+            return self._generate(latex, source, max_len, temperature, top_p, generator, abort_bounds=abort_bounds)
         finally:
             if was_training:
                 self.train()
 
-    def _generate(self, latex, source, max_len, temperature, top_p, generator) -> list[list[int]]:
+    def _generate(
+        self,
+        latex,
+        source,
+        max_len,
+        temperature,
+        top_p,
+        generator,
+        *,
+        abort_bounds: tuple[float, float, float, float, float] | None = None,
+    ) -> list[list[int]]:
         device = latex.device
         batch = latex.shape[0]
         if source is None:
@@ -399,9 +415,71 @@ class InkTransformer(nn.Module):
         tokens = torch.full((batch, 1), BOS, dtype=torch.long, device=device)
         pen = torch.zeros(batch, 2, device=device)
         done = torch.zeros(batch, dtype=torch.bool, device=device)
+
+        if abort_bounds is not None:
+            max_sx, max_sd, max_sa, max_iw, max_ih = abort_bounds
+            ink_started = torch.zeros(batch, dtype=torch.bool, device=device)
+            ink_xmin = torch.zeros(batch, dtype=pen.dtype, device=device)
+            ink_xmax = torch.zeros(batch, dtype=pen.dtype, device=device)
+            ink_ymin = torch.zeros(batch, dtype=pen.dtype, device=device)
+            ink_ymax = torch.zeros(batch, dtype=pen.dtype, device=device)
+            stroke_active = torch.zeros(batch, dtype=torch.bool, device=device)
+            st_xmin = torch.zeros(batch, dtype=pen.dtype, device=device)
+            st_xmax = torch.zeros(batch, dtype=pen.dtype, device=device)
+            st_ymin = torch.zeros(batch, dtype=pen.dtype, device=device)
+            st_ymax = torch.zeros(batch, dtype=pen.dtype, device=device)
+            st_arc = torch.zeros(batch, dtype=pen.dtype, device=device)
+
         for _ in range(max_len - 1):
             current = tokens[:, -1]
-            pen = pen + self.delta_table[current]
+            delta = self.delta_table[current]
+            pen = pen + delta
+            if abort_bounds is not None:
+                kind = self.token_kinds[current]
+                active = ~done
+                is_jy = active & (kind == 3)
+                is_step = active & (kind == 1)
+                is_jx = active & (kind == 2)
+                has_pt = is_jy | is_step
+                if bool(has_pt.any()):
+                    first_pt = has_pt & (~ink_started)
+                    px, py = pen[:, 0], pen[:, 1]
+                    ink_xmin = torch.where(first_pt, px, torch.where(has_pt, torch.minimum(ink_xmin, px), ink_xmin))
+                    ink_xmax = torch.where(first_pt, px, torch.where(has_pt, torch.maximum(ink_xmax, px), ink_xmax))
+                    ink_ymin = torch.where(first_pt, py, torch.where(has_pt, torch.minimum(ink_ymin, py), ink_ymin))
+                    ink_ymax = torch.where(first_pt, py, torch.where(has_pt, torch.maximum(ink_ymax, py), ink_ymax))
+                    ink_started = ink_started | first_pt
+                if bool(is_jy.any()):
+                    px, py = pen[:, 0], pen[:, 1]
+                    st_xmin = torch.where(is_jy, px, st_xmin)
+                    st_xmax = torch.where(is_jy, px, st_xmax)
+                    st_ymin = torch.where(is_jy, py, st_ymin)
+                    st_ymax = torch.where(is_jy, py, st_ymax)
+                    st_arc = torch.where(is_jy, torch.zeros_like(st_arc), st_arc)
+                    stroke_active = stroke_active | is_jy
+                if bool(is_step.any()):
+                    px, py = pen[:, 0], pen[:, 1]
+                    st_xmin = torch.where(is_step, torch.minimum(st_xmin, px), st_xmin)
+                    st_xmax = torch.where(is_step, torch.maximum(st_xmax, px), st_xmax)
+                    st_ymin = torch.where(is_step, torch.minimum(st_ymin, py), st_ymin)
+                    st_ymax = torch.where(is_step, torch.maximum(st_ymax, py), st_ymax)
+                    st_arc = torch.where(is_step, st_arc + torch.hypot(delta[:, 0], delta[:, 1]), st_arc)
+                if bool(is_jx.any()):
+                    stroke_active = stroke_active & (~is_jx)
+                bad = torch.zeros(batch, dtype=torch.bool, device=device)
+                if max_iw > 0:
+                    bad = bad | (ink_started & ((ink_xmax - ink_xmin) > max_iw))
+                if max_ih > 0:
+                    bad = bad | (ink_started & ((ink_ymax - ink_ymin) > max_ih))
+                if max_sx > 0:
+                    bad = bad | (stroke_active & ((st_xmax - st_xmin) > max_sx))
+                if max_sd > 0:
+                    bad = bad | (stroke_active & (torch.hypot(st_xmax - st_xmin, st_ymax - st_ymin) > max_sd))
+                if max_sa > 0:
+                    bad = bad | (stroke_active & (st_arc > max_sa))
+                done = done | (active & bad)
+                if bool(done.all()):
+                    break
             x = self._embed_ink(current[:, None], pen[:, None, :], source)
             for i, layer in enumerate(self.decoder):
                 x, caches[i] = layer.step(x, caches[i], cross_kvs[i], cross_mask)

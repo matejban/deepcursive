@@ -49,10 +49,14 @@ def _add_render_args(parser: argparse.ArgumentParser) -> None:
                         help="also write an editable reMarkable .rmdoc archive")
     parser.add_argument("--engine", choices=ENGINE_NAMES, default="mathtext",
                         help="formula engine (default: mathtext; 'model' falls back to mathtext)")
-    parser.add_argument("--samples", type=_samples, default=4, metavar="N",
-                        help="candidate samples per formula for '--engine model' (default: 4)")
+    parser.add_argument("--samples", type=_samples, default=8, metavar="N",
+                        help="candidate samples per formula for '--engine model' (default: 8)")
     parser.add_argument("--verify", choices=("on", "off"), default="on",
                         help="verify '--engine model' formulas with a recognizer (default: on)")
+    parser.add_argument("--device", default=None,
+                        help="torch device for '--engine model' (default: cpu, or $DEEPCURSIVE_FORMULA_DEVICE)")
+    parser.add_argument("--split-long", choices=("on", "off"), default="off",
+                        help="split failed/long formulas at top-level operators for '--engine model' (default: off)")
     parser.add_argument("--seed", type=_seed, default=0,
                         help="seed of the hand and of all imperfections (same seed = same PDF)")
     parser.add_argument("--grid", action="store_true", help="draw the squared-paper grid faintly")
@@ -110,8 +114,10 @@ def _run_render(args: argparse.Namespace) -> int:
         options = layout_preset(layout_name, slant=slant)
         result = render_file(args.input, output, engine=args.engine, seed=args.seed, grid=args.grid,
                              writer=writer, options=options,
-                             samples=getattr(args, "samples", 4),
-                             verify=getattr(args, "verify", "on"))
+                             samples=getattr(args, "samples", 8),
+                             verify=getattr(args, "verify", "on"),
+                             device=getattr(args, "device", None),
+                             split_long=getattr(args, "split_long", "off"))
         extra_rmdoc = write_cli_rmdoc(result, output, rmdoc, grid=args.grid)
     except (SymbolBankUnavailable, RmSceneUnavailable) as exc:
         print(f"error: {exc}", file=sys.stderr)

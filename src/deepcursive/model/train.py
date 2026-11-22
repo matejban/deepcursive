@@ -189,6 +189,7 @@ def sample_formulas(
     temperature: float = 0.7,
     top_p: float = 0.95,
     max_len: int = 1024,
+    abort_bounds: tuple[float, float, float, float, float] | None = None,
 ) -> list[list[np.ndarray]]:
     """Generate ink (model units) for each LaTeX label, human style."""
     if not labels:
@@ -200,9 +201,15 @@ def sample_formulas(
     for i, row in enumerate(rows):
         latex[i, : len(row)] = torch.tensor(row)
     generator = torch.Generator().manual_seed(seed)
-    tokens = model.generate(
-        latex.to(device), max_len=max_len, temperature=temperature, top_p=top_p, generator=generator
-    )
+    gen_kwargs: dict = {
+        "max_len": max_len,
+        "temperature": temperature,
+        "top_p": top_p,
+        "generator": generator,
+    }
+    if abort_bounds is not None:
+        gen_kwargs["abort_bounds"] = abort_bounds
+    tokens = model.generate(latex.to(device), **gen_kwargs)
     return [codec.decode(row) for row in tokens]
 
 

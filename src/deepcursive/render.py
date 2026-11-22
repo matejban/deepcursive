@@ -70,12 +70,14 @@ def render_document(
     jitter: Jitter | None = None,
     warn=None,
     writer: GlyphWriter | None = None,
-    samples: int = 4,
+    samples: int = 8,
     verify: str = "on",
     checkpoint: str | Path | None = None,
-    device: str = "auto",
+    device: str | None = None,
     cer_threshold: float = 0.0,
     use_cache: bool = True,
+    split_long: str = "off",
+    style_select: bool = True,
 ) -> RenderResult:
     """Lay out a parsed document and serialize it to PDF bytes.
 
@@ -91,6 +93,7 @@ def render_document(
         bank = bank if bank is not None else default_bank()
         writer = GlyphWriter(bank, style_seed=seed, jitter=jitter)
     bank = writer.bank
+    options = options or layout_preset(slant=getattr(writer, "default_slant", None))
     fallback = MathtextEngine(bank, writer=writer)
     owns_engine = isinstance(engine, str)
     if not isinstance(engine, str):
@@ -106,6 +109,11 @@ def render_document(
             "cer_threshold": cer_threshold,
             "use_cache": use_cache,
             "warn": warn,
+            "split_long": split_long,
+            "target_slant": options.slant,
+            "inline_slant_factor": options.inline_slant,
+            "style_select": style_select,
+            "fallback_engine": fallback,
         }
         formula_engine = get_engine(engine, model_options=model_options, bank=bank, writer=writer)
     if isinstance(formula_engine, MathtextEngine):
@@ -113,7 +121,6 @@ def render_document(
         # that a refused formula is not tried twice.
         fallback = formula_engine
     rng = np.random.default_rng([int(seed), 0xD0C])
-    options = options or layout_preset(slant=getattr(writer, "default_slant", None))
     # Prefer symbol variants that lean with the text, without mutating a caller's writer.
     prev_slant = writer.min_slant
     writer.prefer_slant(options.shear or None)
@@ -174,10 +181,21 @@ def report(result: RenderResult, file=None) -> None:
     if result.engine_stats is not None:
         stats = result.engine_stats
         model_n = int(stats.get("model", 0))
+        split_n = int(stats.get("model_split", 0))
         mathtext_n = int(stats.get("mathtext", 0))
         cache_n = int(stats.get("cache_hits", 0))
         cache_note = f" ({cache_n} cached)" if cache_n else ""
-        print(f"formulas: model={model_n}{cache_note}, mathtext={mathtext_n}", file=file)
+        if split_n > 0:
+            pm = int(stats.get("split_pieces_model", 0))
+            pt = int(stats.get("split_pieces_total", 0))
+            pct = (100.0 * pm / pt) if pt else 0.0
+            print(
+                f"formulas: model={model_n}, split={split_n} "
+                f"({pm}/{pt} model pieces, {pct:.0f}%){cache_note}, mathtext={mathtext_n}",
+                file=file,
+            )
+        else:
+            print(f"formulas: model={model_n}{cache_note}, mathtext={mathtext_n}", file=file)
         reasons = stats.get("reasons")
         if isinstance(reasons, dict) and reasons:
             parts = ", ".join(f"{k}={v}" for k, v in sorted(reasons.items()) if v)
