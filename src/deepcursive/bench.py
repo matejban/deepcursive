@@ -51,6 +51,7 @@ from .model.latex_tokens import LatexVocab, tokenize
 from .paths import REPO_ROOT, data_dir, mathwriting_dir
 from .raster import rasterize
 from .render import render_document
+from .scrawler_glyphs import GlyphSource, ScrawlerGlyphSource
 from .styles import StyleWriter, load_pack, load_style
 from .symbols import SymbolBank, SymbolBankUnavailable, default_bank
 
@@ -1005,12 +1006,20 @@ class SystemSpec:
     raw: str
     kind: str  # "print" | "style" | "model" | "scrawler"
     arg: str | None = None  # style name, checkpoint path, or scrawler ref
+    glyph_source: str = "bank"  # "bank" | "scrawler"
+    scrawler_ref: str | None = None
 
     @property
     def label(self) -> str:
         if self.kind == "print":
+            if self.glyph_source == "scrawler":
+                return f"print+scrawler:{self.scrawler_ref}" if self.scrawler_ref else "print+scrawler"
             return "print"
         if self.kind == "style":
+            if self.glyph_source == "scrawler":
+                if self.scrawler_ref and self.scrawler_ref != self.arg:
+                    return f"style:{self.arg}+scrawler:{self.scrawler_ref}"
+                return f"style:{self.arg}+scrawler"
             return f"style:{self.arg}"
         if self.kind == "scrawler":
             return f"scrawler:{self.arg}"
@@ -1021,11 +1030,33 @@ def parse_system_spec(spec: str) -> SystemSpec:
     s = spec.strip()
     if s in ("print", "generic", "mathtext"):
         return SystemSpec(raw=s, kind="print", arg=None)
+    for prefix in ("print+scrawler", "empty+scrawler", "generic+scrawler", "mathtext+scrawler"):
+        if s == prefix:
+            return SystemSpec(raw=s, kind="print", arg=None, glyph_source="scrawler", scrawler_ref=None)
+        if s.startswith(prefix + ":"):
+            ref = s.split(":", 1)[1].strip()
+            if not ref:
+                raise ValueError(f"Invalid --system {spec!r}: expected {prefix}:REF")
+            return SystemSpec(raw=s, kind="print", arg=None, glyph_source="scrawler", scrawler_ref=ref)
     if s.startswith("style:"):
-        name = s.split(":", 1)[1].strip()
-        if not name:
+        rest = s.split(":", 1)[1].strip()
+        if not rest:
             raise ValueError("Invalid --system 'style:': expected style:IME")
-        return SystemSpec(raw=s, kind="style", arg=name)
+        if "+scrawler" in rest:
+            style_part, sc_part = rest.split("+scrawler", 1)
+            name = style_part.strip()
+            if not name:
+                raise ValueError(f"Invalid --system {spec!r}: expected style:IME+scrawler")
+            if sc_part == "":
+                sc_ref = name
+            elif sc_part.startswith(":"):
+                sc_ref = sc_part[1:].strip()
+                if not sc_ref:
+                    raise ValueError(f"Invalid --system {spec!r}: expected style:IME+scrawler:REF")
+            else:
+                raise ValueError(f"Invalid --system {spec!r}: expected style:IME+scrawler[:REF]")
+            return SystemSpec(raw=s, kind="style", arg=name, glyph_source="scrawler", scrawler_ref=sc_ref)
+        return SystemSpec(raw=s, kind="style", arg=rest)
     if s.startswith("model:"):
         ckpt = s.split(":", 1)[1].strip()
         if not ckpt:
@@ -1037,7 +1068,8 @@ def parse_system_spec(spec: str) -> SystemSpec:
             raise ValueError("Invalid --system 'scrawler:': expected scrawler:REF")
         return SystemSpec(raw=s, kind="scrawler", arg=ref)
     raise ValueError(
-        f"Invalid --system {spec!r}; expected 'print', 'style:IME', 'model:CHECKPOINT', or 'scrawler:REF'"
+        f"Invalid --system {spec!r}; expected 'print', 'print+scrawler[:REF]', "
+        "'style:IME[+scrawler[:REF]]', 'model:CHECKPOINT', or 'scrawler:REF'"
     )
 
 
@@ -1078,7 +1110,67 @@ class RenderedCandidate:
     how: str = ""
     personal_only: bool = False
     personal_any: bool = False
+    scrawler_any: bool = False
+    source_occurrences: dict[str, int] = field(default_factory=dict)
+    source_labels: dict[str, set[str]] = field(default_factory=dict)
     finished: bool | None = None
+
+
+def _classify_writer_coverage(writer: GlyphWriter) -> tuple[dict[str, int], dict[str, set[str]]]:
+    """Count rendered glyph occurrences and distinct labels by origin bucket."""
+    occ: Counter[str] = Counter()
+    labels: dict[str, set[str]] = {}
+    personal = writer.personal if isinstance(writer, StyleWriter) else None
+    for cp, (kind, detail) in writer.coverage.how.items():
+        n = int(writer.coverage.counts.get(cp, 1))
+        if kind in ("dataset", "substitute"):
+            src = writer.origin_of(detail)
+            if personal is not None and src == personal:
+                bucket = "personal"
+            elif src == "scrawler":
+                bucket = "scrawler"
+            else:
+                bucket = "generic"
+            occ[bucket] += n
+            labels.setdefault(bucket, set()).add(detail)
+        elif kind == "composed":
+            base = detail.split("+", 1)[0]
+            src = writer.origin_of(base)
+            if personal is not None and src == personal:
+                bucket = "personal"
+            elif src == "scrawler":
+                bucket = "scrawler"
+            else:
+                bucket = "generic"
+            occ[bucket] += n
+            labels.setdefault(bucket, set()).add(base)
+        else:
+            occ[kind] += n
+            labels.setdefault(kind, set()).add(detail or f"U+{cp:04X}")
+    return dict(occ), labels
+
+
+def _aggregate_source_stats(
+    candidates_per_item: Sequence[Sequence[RenderedCandidate]],
+) -> dict[str, Any]:
+    """Aggregate glyph source occurrence counts and distinct labels (seed 0)."""
+    occ: Counter[str] = Counter()
+    distinct: dict[str, set[str]] = {}
+    for cands in candidates_per_item:
+        if not cands:
+            continue
+        c0 = cands[0]
+        if not c0.supported:
+            continue
+        for bucket, count in c0.source_occurrences.items():
+            occ[bucket] += int(count)
+        for bucket, labs in c0.source_labels.items():
+            distinct.setdefault(bucket, set()).update(labs)
+    return {
+        "occurrences": dict(sorted(occ.items())),
+        "distinct_labels": {k: len(v) for k, v in sorted(distinct.items())},
+        "distinct_label_lists": {k: sorted(v) for k, v in sorted(distinct.items())},
+    }
 
 
 def _render_with_mathtext(
@@ -1089,15 +1181,16 @@ def _render_with_mathtext(
     seed: int,
     item_idx: int,
     writer_cache: dict[int, GlyphWriter],
+    glyph_source: GlyphSource | None = None,
 ) -> RenderedCandidate:
     writer = writer_cache.get(seed)
     if writer is None:
         if style_name:
-            loaded = load_style(style_name, seed=seed)
+            loaded = load_style(style_name, seed=seed, glyph_source=glyph_source)
             assert loaded is not None
             writer = loaded
         else:
-            writer = GlyphWriter(bank, style_seed=seed)
+            writer = GlyphWriter(bank, style_seed=seed, glyph_source=glyph_source)
         writer_cache[seed] = writer
 
     engine = MathtextEngine(writer.bank, writer=writer)
@@ -1135,16 +1228,18 @@ def _render_with_mathtext(
             how=how,
         )
 
+    source_occ, source_labs = _classify_writer_coverage(writer)
     personal_only = False
     personal_any = False
+    scrawler_any = bool(source_occ.get("scrawler", 0))
     if isinstance(writer, StyleWriter):
         origins: list[str] = []
         for k, detail in writer.coverage.how.values():
             if k in ("dataset", "substitute"):
-                origins.append(writer.origin.get(detail, ""))
+                origins.append(writer.origin_of(detail))
             elif k == "composed":
                 base = detail.split("+", 1)[0]
-                origins.append(writer.origin.get(base, ""))
+                origins.append(writer.origin_of(base))
         if origins:
             personal_only = all(o == writer.personal for o in origins)
             personal_any = any(o == writer.personal for o in origins)
@@ -1155,6 +1250,9 @@ def _render_with_mathtext(
         how=how,
         personal_only=personal_only,
         personal_any=personal_any,
+        scrawler_any=scrawler_any,
+        source_occurrences=source_occ,
+        source_labels=source_labs,
     )
 
 
@@ -1362,6 +1460,7 @@ def _evaluate_symbol_items(
     bank: SymbolBank,
     model_sys: ModelSystem | None,
     scrawler_sys: ScrawlerSystem | None = None,
+    glyph_source: GlyphSource | None = None,
     token_freqs: Mapping[str, float],
     print_cal: Mapping[str, Mapping[str, Any]],
     human_cal: Mapping[str, Mapping[str, Any]],
@@ -1382,6 +1481,7 @@ def _evaluate_symbol_items(
     candidates_per_item: list[list[RenderedCandidate]] = [[] for _ in range(len(items))]
     fallback_candidates_per_item: dict[int, list[RenderedCandidate]] = {}
 
+    t_render = time.monotonic()
     if is_renderer:
         for idx, item in enumerate(items):
             seed_cands: list[RenderedCandidate] = []
@@ -1393,6 +1493,7 @@ def _evaluate_symbol_items(
                     seed=seed,
                     item_idx=idx,
                     writer_cache=writer_cache,
+                    glyph_source=glyph_source,
                 )
                 seed_cands.append(cand)
                 if not cand.supported:
@@ -1484,6 +1585,8 @@ def _evaluate_symbol_items(
                             )
                         )
 
+    render_seconds = round(time.monotonic() - t_render, 3)
+
     # Step 2: Rasterize all supported candidates (and fallback candidates for model) and run judge
     jobs: list[tuple[str, int, int, Image.Image]] = []  # (kind, item_idx, seed_k, img)
     for idx, cands in enumerate(candidates_per_item):
@@ -1552,7 +1655,7 @@ def _evaluate_symbol_items(
         possible = supported and (pass_count >= 1)
         mean_cer = round(sum(seed_cers) / len(seed_cers), 4) if seed_cers else None
 
-        if sys_spec.kind == "print":
+        if sys_spec.kind == "print" and sys_spec.glyph_source == "bank":
             p_entry = {
                 "passed": passed,
                 "possible": possible,
@@ -1713,7 +1816,7 @@ def _evaluate_symbol_items(
                     }
                 )
 
-    if sys_spec.kind == "print" and use_judge_cache:
+    if sys_spec.kind == "print" and sys_spec.glyph_source == "bank" and use_judge_cache:
         save_print_calibration(new_print_cal, cache_dir=cache_dir)
 
     # Breakdown by category
@@ -1734,6 +1837,8 @@ def _evaluate_symbol_items(
         "summary": summary,
         "unweighted_summary": _aggregation_summary([r for r in records if r.get("weight") is None]),
         "by_category": by_category,
+        "render_seconds": render_seconds,
+        "glyph_sources": _aggregate_source_stats(candidates_per_item) if is_renderer else {},
         "items": records,
     }
     if sys_spec.kind == "model":
@@ -1758,6 +1863,7 @@ def _evaluate_formula_items(
     bank: SymbolBank,
     model_sys: ModelSystem | None,
     scrawler_sys: ScrawlerSystem | None = None,
+    glyph_source: GlyphSource | None = None,
     token_freqs: Mapping[str, float],
     train_seen_labels: frozenset[str],
     print_cal: Mapping[str, Mapping[str, Any]],
@@ -1777,6 +1883,7 @@ def _evaluate_formula_items(
     candidates_per_item: list[list[RenderedCandidate]] = [[] for _ in range(len(items))]
     fallback_candidates_per_item: dict[int, list[RenderedCandidate]] = {}
 
+    t_render = time.monotonic()
     if is_renderer:
         for idx, item in enumerate(items):
             seed_cands: list[RenderedCandidate] = []
@@ -1788,6 +1895,7 @@ def _evaluate_formula_items(
                     seed=seed,
                     item_idx=idx,
                     writer_cache=writer_cache,
+                    glyph_source=glyph_source,
                 )
                 seed_cands.append(cand)
                 if not cand.supported:
@@ -1874,6 +1982,8 @@ def _evaluate_formula_items(
                             )
                         )
 
+    render_seconds = round(time.monotonic() - t_render, 3)
+
     jobs: list[tuple[str, int, int, Image.Image]] = []
     for idx, cands in enumerate(candidates_per_item):
         if not cands or not cands[0].supported:
@@ -1946,7 +2056,7 @@ def _evaluate_formula_items(
         mean_cer = round(sum(seed_cers) / len(seed_cers), 4) if seed_cers else None
         collapsed = (mean_cer is not None and mean_cer > 0.5) if supported else True
 
-        if sys_spec.kind == "print":
+        if sys_spec.kind == "print" and sys_spec.glyph_source == "bank":
             p_entry = {
                 "passed": passed,
                 "possible": possible,
@@ -2107,7 +2217,7 @@ def _evaluate_formula_items(
                     }
                 )
 
-    if sys_spec.kind == "print" and use_judge_cache:
+    if sys_spec.kind == "print" and sys_spec.glyph_source == "bank" and use_judge_cache:
         save_print_calibration(new_print_cal, cache_dir=cache_dir)
 
     by_level = {
@@ -2167,6 +2277,8 @@ def _evaluate_formula_items(
         "by_level": by_level,
         "by_construct": by_construct,
         "level4_stress": level4_stress,
+        "render_seconds": render_seconds,
+        "glyph_sources": _aggregate_source_stats(candidates_per_item) if is_renderer else {},
         "items": records,
     }
     if sys_spec.kind == "model":
@@ -2199,6 +2311,7 @@ def _evaluate_text_items(
     sys_spec: SystemSpec,
     seeds: Sequence[int],
     bank: SymbolBank,
+    glyph_source: GlyphSource | None = None,
     local_text_judge: TextJudge | None = None,
     vlm_text_judge: TextJudge | None = None,
 ) -> dict[str, Any]:
@@ -2207,10 +2320,10 @@ def _evaluate_text_items(
     seed0 = seeds[0] if seeds else 0
 
     if style_name:
-        writer0 = load_style(style_name, seed=seed0)
+        writer0 = load_style(style_name, seed=seed0, glyph_source=glyph_source)
         assert writer0 is not None
     else:
-        writer0 = GlyphWriter(bank, style_seed=seed0)
+        writer0 = GlyphWriter(bank, style_seed=seed0, glyph_source=glyph_source)
 
     records: list[dict[str, Any]] = []
     for item in items:
@@ -2220,10 +2333,10 @@ def _evaluate_text_items(
             doc = Document([Paragraph([Text(item.text)])])
 
         if style_name:
-            w = load_style(style_name, seed=seed0)
+            w = load_style(style_name, seed=seed0, glyph_source=glyph_source)
             assert w is not None
         else:
-            w = GlyphWriter(writer0.bank, style_seed=seed0)
+            w = GlyphWriter(writer0.bank, style_seed=seed0, glyph_source=glyph_source)
 
         res = render_document(doc, engine=engine_name, seed=seed0, writer=w)
         has_ink = any(p.strokes for p in res.pages)
@@ -2346,6 +2459,7 @@ def _evaluate_document_items(
     sys_spec: SystemSpec,
     seeds: Sequence[int],
     bank: SymbolBank,
+    glyph_source: GlyphSource | None = None,
 ) -> dict[str, Any]:
     style_name = sys_spec.arg if sys_spec.kind == "style" else None
     engine_name = "model" if sys_spec.kind == "model" else "mathtext"
@@ -2355,10 +2469,10 @@ def _evaluate_document_items(
     for path in doc_paths:
         doc = parse_markdown(path.read_text(encoding="utf-8"))
         if style_name:
-            w = load_style(style_name, seed=seed0)
+            w = load_style(style_name, seed=seed0, glyph_source=glyph_source)
             assert w is not None
         else:
-            w = GlyphWriter(bank, style_seed=seed0)
+            w = GlyphWriter(bank, style_seed=seed0, glyph_source=glyph_source)
         res = render_document(doc, engine=engine_name, seed=seed0, writer=w)
         has_ink = any(p.strokes for p in res.pages)
         strict_ok = len(res.strict_failures) == 0 and has_ink
@@ -2645,6 +2759,30 @@ def format_bench_report_markdown(report: Mapping[str, Any]) -> str:
                     f"{ts['total'] - ts['personal_only']} |"
                 )
 
+    # Glyph source breakdown (when glyph_source == "scrawler" or present)
+    if cfg.get("glyph_source") == "scrawler":
+        lines.extend(
+            [
+                "",
+                f"## Izvori znakova (`{sys_label}`)",
+                "",
+                "| Dio | Osobni (pojav. / razl.) | Scrawler (pojav. / razl.) | Generički (pojav. / razl.) | Proceduralno (pojav. / razl.) |",
+                "|---|---:|---:|---:|---:|",
+            ]
+        )
+        for pkey, ptitle in (("symbols", "Simboli"), ("formulas", "Formule")):
+            if pkey not in parts:
+                continue
+            gs = parts[pkey].get("glyph_sources") or {}
+            occ = gs.get("occurrences") or {}
+            dist = gs.get("distinct_labels") or {}
+            lines.append(
+                f"| {ptitle} | {occ.get('personal', 0)} / {dist.get('personal', 0)} | "
+                f"{occ.get('scrawler', 0)} / {dist.get('scrawler', 0)} | "
+                f"{occ.get('generic', 0)} / {dist.get('generic', 0)} | "
+                f"{occ.get('procedural', 0)} / {dist.get('procedural', 0)} |"
+            )
+
     # Symbols breakdown by category
     if "symbols" in parts:
         sdata = parts["symbols"]
@@ -2912,6 +3050,7 @@ def run_benchmark(
     raster_config_path: str | Path | None = None,
     bank: SymbolBank | None = None,
     scrawler_sys: ScrawlerSystem | None = None,
+    glyph_source: GlyphSource | None = None,
     local_text_judge: TextJudge | None = None,
     vlm_text_judge: TextJudge | None = None,
     use_judge_cache: bool = True,
@@ -2949,7 +3088,7 @@ def run_benchmark(
             else:
                 active_bank = build_fallback_test_bank()
 
-    # Load model checkpoint or Scrawler formula writer if requested
+    # Load model checkpoint, Scrawler formula writer, or Scrawler glyph source if requested
     model_sys: ModelSystem | None = None
     if sys_spec.kind == "model":
         assert sys_spec.arg is not None
@@ -2972,6 +3111,19 @@ def run_benchmark(
         if not active_scrawler.available:
             raise FileNotFoundError(
                 active_scrawler.unavailable_reason or f"Scrawler unavailable: {sys_spec.arg}"
+            )
+
+    active_glyph_source: GlyphSource | None = glyph_source
+    if sys_spec.glyph_source == "scrawler":
+        if active_glyph_source is None:
+            active_glyph_source = ScrawlerGlyphSource(
+                sys_spec.scrawler_ref,
+                device=device,
+            )
+        if not active_glyph_source.available:
+            reason = getattr(active_glyph_source, "unavailable_reason", None)
+            raise FileNotFoundError(
+                reason or f"Scrawler glyph source unavailable: {sys_spec.scrawler_ref}"
             )
 
     # Load token frequencies, train index, and judge calibrations
@@ -3008,6 +3160,7 @@ def run_benchmark(
                     bank=active_bank,
                     model_sys=model_sys,
                     scrawler_sys=active_scrawler,
+                    glyph_source=active_glyph_source,
                     token_freqs=token_freqs,
                     print_cal=print_cal,
                     human_cal=human_cal,
@@ -3026,6 +3179,7 @@ def run_benchmark(
                     bank=active_bank,
                     model_sys=model_sys,
                     scrawler_sys=active_scrawler,
+                    glyph_source=active_glyph_source,
                     token_freqs=token_freqs,
                     train_seen_labels=train_seen,
                     print_cal=print_cal,
@@ -3041,6 +3195,7 @@ def run_benchmark(
                     sys_spec=sys_spec,
                     seeds=seed_list,
                     bank=active_bank,
+                    glyph_source=active_glyph_source,
                     local_text_judge=local_text_judge,
                     vlm_text_judge=vlm_text_judge,
                 )
@@ -3051,6 +3206,7 @@ def run_benchmark(
                         sys_spec=sys_spec,
                         seeds=seed_list,
                         bank=active_bank,
+                        glyph_source=active_glyph_source,
                         local_text_judge=local_text_judge,
                         vlm_text_judge=vlm_text_judge,
                     )
@@ -3061,6 +3217,7 @@ def run_benchmark(
                     sys_spec=sys_spec,
                     seeds=seed_list,
                     bank=active_bank,
+                    glyph_source=active_glyph_source,
                     local_text_judge=local_text_judge,
                     vlm_text_judge=vlm_text_judge,
                 )
@@ -3074,6 +3231,7 @@ def run_benchmark(
                     sys_spec=sys_spec,
                     seeds=seed_list,
                     bank=active_bank,
+                    glyph_source=active_glyph_source,
                 )
     finally:
         if owns_judge and hasattr(active_judge, "close"):
@@ -3089,11 +3247,18 @@ def run_benchmark(
     ]
 
     elapsed = round(time.monotonic() - t_start, 3)
+    glyph_source_stats = (
+        active_glyph_source.summary_stats()
+        if active_glyph_source is not None and hasattr(active_glyph_source, "summary_stats")
+        else None
+    )
     report: dict[str, Any] = {
         "config": {
             "system": sys_spec.label,
             "system_kind": sys_spec.kind,
             "system_arg": sys_spec.arg,
+            "glyph_source": sys_spec.glyph_source,
+            "scrawler_ref": sys_spec.scrawler_ref,
             "parts": part_list,
             "seeds": seed_list,
             "reliable_threshold": reliable_threshold(len(seed_list)),
@@ -3108,6 +3273,11 @@ def run_benchmark(
             **(
                 {"scrawler_meta": dict(active_scrawler.scrawler_meta)}
                 if active_scrawler is not None and active_scrawler.scrawler_meta
+                else {}
+            ),
+            **(
+                {"glyph_source_stats": glyph_source_stats}
+                if glyph_source_stats
                 else {}
             ),
         },

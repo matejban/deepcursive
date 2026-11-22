@@ -78,6 +78,7 @@ def render_document(
     use_cache: bool = True,
     split_long: str = "off",
     style_select: bool = True,
+    glyph_source=None,
 ) -> RenderResult:
     """Lay out a parsed document and serialize it to PDF bytes.
 
@@ -91,7 +92,7 @@ def render_document(
     """
     if writer is None:
         bank = bank if bank is not None else default_bank()
-        writer = GlyphWriter(bank, style_seed=seed, jitter=jitter)
+        writer = GlyphWriter(bank, style_seed=seed, jitter=jitter, glyph_source=glyph_source)
     bank = writer.bank
     options = options or layout_preset(slant=getattr(writer, "default_slant", None))
     fallback = MathtextEngine(bank, writer=writer)

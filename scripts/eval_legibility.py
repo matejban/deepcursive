@@ -51,7 +51,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--systems",
         nargs="+",
         default=["human"],
-        choices=["human", "mathtext", "model", "scrawler"],
+        choices=["human", "mathtext", "mathtext+scrawler", "model", "scrawler"],
         help="Systems to evaluate (default: human).",
     )
     parser.add_argument(

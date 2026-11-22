@@ -69,6 +69,12 @@ def _add_render_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--style", default="generic",
                         help="style pack (default: generic; see 'deepcursive styles'); symbols "
                              "the pack lacks come from the generic hand")
+    parser.add_argument("--glyph-source", choices=("bank", "scrawler"), default="bank",
+                        help="source for symbols missing from the style (default: bank; 'scrawler' "
+                             "generates missing symbols with Scrawler's diffusion glyph model)")
+    parser.add_argument("--scrawler-ref", default=None,
+                        help="writer reference (.npy or saved text style name) for --glyph-source "
+                             "scrawler (default: --style when personal, else Scrawler's default)")
     parser.add_argument("-v", "--verbose", action="store_true",
                         help="report pages, glyph coverage, symbol sources and fallbacks on stderr")
     parser.add_argument("--strict", action="store_true",
@@ -94,19 +100,43 @@ def _run_render(args: argparse.Namespace) -> int:
     if rmdoc is not None and output.suffix.lower() != ".rmdoc" and output.resolve() == rmdoc.resolve():
         print(f"error: --rmdoc path {rmdoc} must differ from output path {output}", file=sys.stderr)
         return 2
+    glyph_source_name = getattr(args, "glyph_source", "bank")
+    glyph_source_obj = None
+    if glyph_source_name == "scrawler":
+        from .scrawler_glyphs import ScrawlerGlyphSource
+
+        scrawler_ref = getattr(args, "scrawler_ref", None)
+        if scrawler_ref is None and args.style != "generic":
+            scrawler_ref = args.style
+        src = ScrawlerGlyphSource(ref=scrawler_ref)
+        if src.available:
+            glyph_source_obj = src
+        else:
+            print(
+                f"warning: scrawler glyph source unavailable ({src.unavailable_reason}); "
+                "falling back to bank",
+                file=sys.stderr,
+            )
+
     writer = None
     if args.style != "generic":
         from .styles import StyleError, load_style
 
         try:
             writer = load_style(args.style, seed=args.seed,
-                                warn=lambda msg: print(f"warning: {msg}", file=sys.stderr))
+                                warn=lambda msg: print(f"warning: {msg}", file=sys.stderr),
+                                glyph_source=glyph_source_obj)
         except StyleError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 2
     try:
         if rmdoc is not None:
             require_rmscene()
+        if writer is None and glyph_source_obj is not None:
+            from .glyphs import GlyphWriter
+            from .symbols import default_bank
+
+            writer = GlyphWriter(default_bank(), style_seed=args.seed, glyph_source=glyph_source_obj)
         layout_name = getattr(args, "layout", DEFAULT_LAYOUT)
         slant = getattr(args, "slant", None)
         if slant is None and writer is not None and layout_name == DEFAULT_LAYOUT:

@@ -403,3 +403,11 @@ def default_bank() -> SymbolBank:
         _DEFAULT_BANK = build_generic_bank()
         _DEFAULT_BANK_KEY = key
     return _DEFAULT_BANK
+
+
+def __getattr__(name: str):
+    if name in ("GlyphSource", "ScrawlerGlyphSource", "scrawler_glyph_cache_dir"):
+        from . import scrawler_glyphs
+
+        return getattr(scrawler_glyphs, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

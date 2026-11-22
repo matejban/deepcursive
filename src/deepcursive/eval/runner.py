@@ -150,6 +150,15 @@ def build_systems(
             systems.append(HumanSystem())
         elif name == "mathtext":
             systems.append(MathtextSystem())
+        elif name == "mathtext+scrawler":
+            from ..scrawler_glyphs import ScrawlerGlyphSource
+
+            gsrc = ScrawlerGlyphSource(
+                scrawler_ref,
+                scrawler_dir=scrawler_dir,
+                device=device,
+            )
+            systems.append(MathtextSystem(glyph_source=gsrc, name="mathtext+scrawler"))
         elif name == "model":
             if checkpoint is None:
                 raise ValueError("System 'model' requires --checkpoint PATH.")
@@ -173,7 +182,7 @@ def build_systems(
             )
         else:
             raise ValueError(
-                f"Unknown system {name!r} (expected 'human', 'mathtext', 'model', or 'scrawler')"
+                f"Unknown system {name!r} (expected 'human', 'mathtext', 'mathtext+scrawler', 'model', or 'scrawler')"
             )
     return systems
 

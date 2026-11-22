@@ -27,6 +27,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import matplotlib
 import numpy as np
@@ -35,6 +36,9 @@ from matplotlib import ft2font
 from . import handdrawn
 from .ink import Stroke
 from .symbols import Symbol, SymbolBank, shape_descriptor
+
+if TYPE_CHECKING:
+    from .scrawler_glyphs import GlyphSource
 
 try:  # matplotlib >= 3.10
     _NO_HINTING = ft2font.LoadFlags.NO_HINTING
@@ -451,19 +455,37 @@ class GlyphWriter:
         style_seed: int = 0,
         pool_size: int | None = 2,
         jitter: Jitter | None = None,
+        glyph_source: GlyphSource | None = None,
     ):
         self.bank = bank
         self.style_seed = int(style_seed)
         self.pool_size = pool_size
         self.jitter = jitter if jitter is not None else Jitter()
+        self.glyph_source = glyph_source
         self.coverage = Coverage()
         self._pools: dict[str, list[Symbol]] = {}
+        self._source_origins: dict[str, str] = {}
         self._recipes: dict[tuple[int, str], _Recipe] = {}
         style_rng = np.random.default_rng([self.style_seed, 0x5791E])
         # Lean of the hand for this style (tan of the angle, + = right).
         self.target_slant = float(style_rng.normal(0.06, 0.05))
         #: Variants should lean at least this much (``None``: no preference).
         self.min_slant: float | None = None
+
+    def origin_of(self, label: str) -> str:
+        """Name of the source that supplied ``label`` (e.g. ``'scrawler'`` or bank name)."""
+        if label in self._source_origins:
+            return self._source_origins[label]
+        if label in self.bank:
+            return self.bank.name
+        return ""
+
+    def _has_symbol(self, label: str) -> bool:
+        if label in self.bank:
+            return True
+        if self.glyph_source is not None and self.glyph_source.supports(label):
+            return bool(self.glyph_source.variants(label))
+        return False
 
     def prefer_slant(self, slant: float | None) -> None:
         """Prefer variants leaning in the direction of ``slant`` (tan of the angle).
@@ -498,6 +520,13 @@ class GlyphWriter:
         cached = self._pools.get(label)
         if cached is not None:
             return cached
+        if self.glyph_source is not None and self.glyph_source.supports(label):
+            src_variants = self.glyph_source.variants(label)
+            if src_variants:
+                pool = list(src_variants)
+                self._pools[label] = pool
+                self._source_origins[label] = self.glyph_source.name
+                return pool
         variants = self.bank.variants(label)
         n = len(variants)
         if self.pool_size is None or n <= self.pool_size:
@@ -546,10 +575,10 @@ class GlyphWriter:
         if ch.isspace():
             return _Recipe("blank")
         for label in exact_labels(codepoint, font_path):
-            if label in self.bank:
+            if self._has_symbol(label):
                 return _Recipe("dataset", label)
         for label in lookalike_labels(codepoint, font_path):
-            if label in self.bank:
+            if self._has_symbol(label):
                 return _Recipe("substitute", label)
         if codepoint in _STROKED:
             base, mark = _STROKED[codepoint]

@@ -114,12 +114,28 @@ class MathtextSystem(FormulaSystem):
     name = "mathtext"
     supports_multi_sample = False
 
-    def __init__(self, engine: Any | None = None) -> None:
+    def __init__(
+        self,
+        engine: Any | None = None,
+        *,
+        glyph_source: Any | None = None,
+        name: str = "mathtext",
+    ) -> None:
+        self.name = name
         self._engine: Any | None = None
+        self.glyph_source = glyph_source
         if engine is not None:
             self._engine = engine
             self.available = True
             self.unavailable_reason = None
+            return
+
+        if glyph_source is not None and not getattr(glyph_source, "available", True):
+            self.available = False
+            self.unavailable_reason = (
+                getattr(glyph_source, "unavailable_reason", None)
+                or "glyph source is unavailable"
+            )
             return
 
         try:
@@ -133,7 +149,11 @@ class MathtextSystem(FormulaSystem):
             return
 
         try:
-            self._engine = engine_cls()
+            self._engine = (
+                engine_cls(glyph_source=glyph_source)
+                if glyph_source is not None
+                else engine_cls()
+            )
             # MathtextEngine loads the symbol bank lazily on first .writer access;
             # probe it here so missing MathWriting symbols mark the system unavailable
             # instead of crashing mid-evaluation inside generate().

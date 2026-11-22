@@ -27,6 +27,7 @@ from deepcursive.bench import (  # noqa: E402
 from deepcursive.eval.judges import Judge  # noqa: E402
 from deepcursive.eval.runner import DEFAULT_RASTER_CONFIG_PATH  # noqa: E402
 from deepcursive.eval.systems import ScrawlerSystem  # noqa: E402
+from deepcursive.scrawler_glyphs import GlyphSource  # noqa: E402
 from deepcursive.symbols import SymbolBank  # noqa: E402
 
 
@@ -37,7 +38,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--system",
         required=True,
-        help="System to evaluate: 'print', 'style:IME', 'model:CHECKPOINT', or 'scrawler:REF'.",
+        help="System to evaluate: 'print', 'print+scrawler[:REF]', 'style:IME[+scrawler[:REF]]', 'model:CHECKPOINT', or 'scrawler:REF'.",
     )
     parser.add_argument(
         "--parts",
@@ -113,6 +114,7 @@ def main(
     judge: Judge | None = None,
     bank: SymbolBank | None = None,
     scrawler_sys: ScrawlerSystem | None = None,
+    glyph_source: GlyphSource | None = None,
     local_text_judge: TextJudge | None = None,
     vlm_text_judge: TextJudge | None = None,
     cache_dir: Path | None = None,
@@ -146,6 +148,7 @@ def main(
             raster_config_path=args.raster_config,
             bank=bank,
             scrawler_sys=scrawler_sys,
+            glyph_source=glyph_source,
             local_text_judge=local_text_judge,
             vlm_text_judge=vlm_text_judge,
             use_judge_cache=not args.no_cache,

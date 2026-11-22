@@ -559,19 +559,25 @@ class MathtextEngine:
         pool_size: int | None = 2,
         jitter: Jitter | None = None,
         writer: GlyphWriter | None = None,
+        glyph_source=None,
     ):
         self._bank = bank
         self._style_seed = style_seed
         self._pool_size = pool_size
         self._jitter = jitter
         self._writer = writer
+        self._glyph_source = glyph_source
 
     @property
     def writer(self) -> GlyphWriter:
         if self._writer is None:
             bank = self._bank if self._bank is not None else default_bank()
             self._writer = GlyphWriter(
-                bank, style_seed=self._style_seed, pool_size=self._pool_size, jitter=self._jitter
+                bank,
+                style_seed=self._style_seed,
+                pool_size=self._pool_size,
+                jitter=self._jitter,
+                glyph_source=self._glyph_source,
             )
         return self._writer
 

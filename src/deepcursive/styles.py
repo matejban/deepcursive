@@ -1535,8 +1535,9 @@ class StyleWriter(GlyphWriter):
         personal_pool: int = 6,
         ordered: bool = False,
         default_slant: float | None = None,
+        glyph_source=None,
     ):
-        super().__init__(bank, style_seed=style_seed, jitter=jitter)
+        super().__init__(bank, style_seed=style_seed, jitter=jitter, glyph_source=glyph_source)
         self.origin = origin
         self.personal = personal
         self.personal_pool = personal_pool
@@ -1584,6 +1585,8 @@ class StyleWriter(GlyphWriter):
         return pool
 
     def origin_of(self, label: str) -> str:
+        if label in self._source_origins:
+            return self._source_origins[label]
         return self.origin.get(label, "")
 
 
@@ -1619,17 +1622,24 @@ def load_style(
     seed: int = 0,
     jitter: Jitter | None = None,
     warn=None,
+    glyph_source=None,
 ) -> StyleWriter | None:
     """Writer for style ``name`` (``None`` for the generic style).
 
-    Symbols missing from the pack come from the generic bank when the
-    MathWriting data is available; otherwise only the pack is used (with a
-    warning) and missing glyphs fall back to composition / procedural shapes /
-    font outlines.
+    Symbols missing from the pack come from ``glyph_source`` (when provided and
+    supported) and otherwise from the generic bank when MathWriting data is
+    available; otherwise only the pack is used (with a warning) and missing
+    glyphs fall back to composition / procedural shapes / font outlines.
     """
     if name in (None, "", GENERIC):
         return None
-    personal = load_pack(name)
+    try:
+        personal = load_pack(name)
+    except StyleError:
+        if glyph_source is not None and (style_dir(name) / "text_style.json").is_file():
+            personal = SymbolBank({}, name=name)
+        else:
+            raise
     if name in GENERIC_STYLES:
         meta = _style_meta(name)
         default_slant = meta.get("default_slant")
@@ -1645,6 +1655,7 @@ def load_style(
             personal_pool=2,
             ordered=True,
             default_slant=default_slant,
+            glyph_source=glyph_source,
         )
     try:
         generic = default_bank()
@@ -1656,7 +1667,14 @@ def load_style(
                 f"style '{name}' are composed, drawn procedurally or traced from the font"
             )
     bank, origin = merge_banks(personal, generic)
-    return StyleWriter(bank, origin, personal.name, style_seed=seed, jitter=jitter)
+    return StyleWriter(
+        bank,
+        origin,
+        personal.name,
+        style_seed=seed,
+        jitter=jitter,
+        glyph_source=glyph_source,
+    )
 
 
 PREVIEW_SENTENCE = "Entropija diskretnog izvora i očekivana duljina koda:"
@@ -1792,19 +1810,28 @@ def origin_report(writer: GlyphWriter, coverage) -> str:
     from .glyphs import _show  # local: private helper of the coverage report
 
     origin = getattr(writer, "origin", {})
-    personal = getattr(writer, "personal", writer.bank.name)
+    personal = getattr(writer, "personal", None)
     groups: dict[str, list[str]] = {}
     for cp in sorted(coverage.how):
         kind, detail = coverage.how[cp]
         if kind in ("dataset", "substitute"):
-            src = origin.get(detail, writer.bank.name)
-            key = f"from style '{personal}'" if src == personal else f"from '{src}'"
+            src = writer.origin_of(detail) if hasattr(writer, "origin_of") else origin.get(detail, writer.bank.name)
+            key = (
+                f"from style '{personal}'"
+                if (personal is not None and src == personal)
+                else f"from '{src or writer.bank.name}'"
+            )
             if kind == "substitute":
                 key += " (look-alike)"
         elif kind == "composed":
             base = detail.split("+", 1)[0]
-            from_personal = origin.get(base) == personal
-            key = "composed (base letter from the style)" if from_personal else "composed"
+            base_src = writer.origin_of(base) if hasattr(writer, "origin_of") else origin.get(base, "")
+            if personal is not None and base_src == personal:
+                key = "composed (base letter from the style)"
+            elif base_src == "scrawler":
+                key = "composed (base letter from 'scrawler')"
+            else:
+                key = "composed"
         else:
             key = kind
         groups.setdefault(key, []).append(_show(cp))
