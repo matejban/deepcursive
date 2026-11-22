@@ -3113,25 +3113,6 @@ def run_benchmark(
                 active_scrawler.unavailable_reason or f"Scrawler unavailable: {sys_spec.arg}"
             )
 
-    active_glyph_source: GlyphSource | None = glyph_source
-    if sys_spec.glyph_source == "scrawler":
-        if active_glyph_source is None:
-            active_glyph_source = ScrawlerGlyphSource(
-                sys_spec.scrawler_ref,
-                device=device,
-            )
-        if not active_glyph_source.available:
-            reason = getattr(active_glyph_source, "unavailable_reason", None)
-            raise FileNotFoundError(
-                reason or f"Scrawler glyph source unavailable: {sys_spec.scrawler_ref}"
-            )
-
-    # Load token frequencies, train index, and judge calibrations
-    token_freqs = load_or_build_token_frequencies(cache_dir=cache_dir)
-    train_seen = _load_train_seen_labels(cache_dir=cache_dir)
-    human_cal = load_human_token_calibration(cache_dir=cache_dir)
-    print_cal = load_print_calibration(cache_dir=cache_dir)
-
     needs_formula_judge = any(p in ("symbols", "formulas") for p in part_list)
     owns_judge = judge is None and needs_formula_judge
     active_judge: Judge
@@ -3145,6 +3126,31 @@ def run_benchmark(
         )
     else:
         active_judge = FakeJudge("x", name="none")
+
+    active_glyph_source: GlyphSource | None = glyph_source
+    owns_glyph_source = False
+    if sys_spec.glyph_source == "scrawler":
+        if active_glyph_source is None:
+            active_glyph_source = ScrawlerGlyphSource(
+                sys_spec.scrawler_ref,
+                device=device,
+                judge=active_judge if needs_formula_judge else None,
+                carrier_bank=active_bank,
+            )
+            owns_glyph_source = True
+        if not active_glyph_source.available:
+            reason = getattr(active_glyph_source, "unavailable_reason", None)
+            if owns_judge and hasattr(active_judge, "close"):
+                active_judge.close()  # type: ignore[attr-defined]
+            raise FileNotFoundError(
+                reason or f"Scrawler glyph source unavailable: {sys_spec.scrawler_ref}"
+            )
+
+    # Load token frequencies, train index, and judge calibrations
+    token_freqs = load_or_build_token_frequencies(cache_dir=cache_dir)
+    train_seen = _load_train_seen_labels(cache_dir=cache_dir)
+    human_cal = load_human_token_calibration(cache_dir=cache_dir)
+    print_cal = load_print_calibration(cache_dir=cache_dir)
 
     parts_out: dict[str, Any] = {}
     try:
@@ -3234,6 +3240,8 @@ def run_benchmark(
                     glyph_source=active_glyph_source,
                 )
     finally:
+        if owns_glyph_source and active_glyph_source is not None and hasattr(active_glyph_source, "close"):
+            active_glyph_source.close()  # type: ignore[attr-defined]
         if owns_judge and hasattr(active_judge, "close"):
             active_judge.close()  # type: ignore[attr-defined]
 

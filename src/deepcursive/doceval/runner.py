@@ -424,9 +424,15 @@ def _make_writer(
     seed: int,
     bank: SymbolBank | None,
     warn: Callable[[str], None] | None,
+    glyph_source: Any | None = None,
 ) -> GlyphWriter | None:
     if style != "generic":
-        return load_style(style, seed=seed, warn=warn)
+        return load_style(style, seed=seed, warn=warn, glyph_source=glyph_source)
+    if glyph_source is not None:
+        from ..symbols import default_bank
+
+        use_bank = bank if bank is not None else default_bank()
+        return GlyphWriter(use_bank, style_seed=seed, glyph_source=glyph_source)
     return None
 
 
@@ -438,6 +444,7 @@ def evaluate_document(
     style: str = "generic",
     engine: str = "mathtext",
     bank: SymbolBank | None = None,
+    glyph_source: Any | None = None,
     reference_stats: Mapping[str, Any] | None = None,
     options: LayoutOptions | None = None,
     name: str | None = None,
@@ -453,7 +460,7 @@ def evaluate_document(
 
     seed_reports: list[SeedReport] = []
     for seed in use_seeds:
-        writer1 = _make_writer(style, seed, bank, quiet_warn)
+        writer1 = _make_writer(style, seed, bank, quiet_warn, glyph_source=glyph_source)
         t0 = time.perf_counter()
         res1 = render_document(
             doc,
@@ -466,7 +473,7 @@ def evaluate_document(
         )
         elapsed = time.perf_counter() - t0
 
-        writer2 = _make_writer(style, seed, bank, quiet_warn)
+        writer2 = _make_writer(style, seed, bank, quiet_warn, glyph_source=glyph_source)
         res2 = render_document(
             doc,
             engine=engine,

@@ -2,12 +2,21 @@
 
 Generates single formula symbols conditioned on a writer's Scrawler style
 vector (encoded from a single reference line via ``StyleNet``) using
-``Scrawler-open``'s ``GlyphModel`` and ``GlyphPicker``.
+``Scrawler-open``'s ``GlyphModel`` and ``GlyphPicker``, optionally verified by
+a formula-recognition judge (TexTeller) in a short carrier formula so illegible
+or misclassified glyphs fall back to the generic symbol bank.
 
 Generated variants are normalized into DeepCursive's :class:`Symbol` format
 (unit longer side, ``y`` growing downwards, identical clean-up to MathWriting
 symbols) and persisted under ``$DEEPCURSIVE_DATA/cache/glyph-scrawler/<fp>/``
-so each symbol is generated once per writer style.
+so each symbol is generated and verified once per writer style.
+
+Environment & RNG notes:
+- ``SCRAWLER_DEVICE`` and ``sys.path`` are configured only transiently around
+  the ``scrawler`` import and restored immediately afterward (upstream
+  ``scrawler.common.DEVICE`` is evaluated once on first import per process).
+- Global NumPy and PyTorch RNG states are saved and restored around model
+  loading and batch generation so callers' RNG streams are unaffected.
 
 Scrawler's weights are non-commercial (CC BY-NC); cached glyphs live strictly
 under the local data directory and must never be committed to the repository.
@@ -22,7 +31,6 @@ import json
 import os
 from pathlib import Path
 import re
-import sys
 import time
 from typing import Any, Protocol, runtime_checkable
 
@@ -30,11 +38,11 @@ import numpy as np
 
 from .ink import Ink
 from .paths import data_dir
-from .symbols import Symbol, SymbolBank, normalize_ink, shape_descriptor
+from .symbols import Symbol, SymbolBank, SymbolBankUnavailable, normalize_ink, shape_descriptor
 
-CACHE_VERSION = 2
+CACHE_VERSION = 3
 DEFAULT_NUM_VARIANTS = 4
-DEFAULT_CANDIDATES = 8
+DEFAULT_CANDIDATES = 12
 DEFAULT_RETRIES = 16
 DEFAULT_SEED = 0
 # Scale raw Scrawler coordinates (~0.2..1.5) before normalize_ink so source_size
@@ -85,7 +93,7 @@ SCRAWLER_EXCLUDED_CLASSES: frozenset[str] = frozenset(
 
 # Classes present in Scrawler's GlyphModel (not in GlyphPicker) that are
 # visually reliable and high-frequency in formulas. Filtered by modal stroke
-# count and shape typicality rather than the CNN classifier.
+# count, shape typicality, and (when enabled) the formula judge.
 VETTED_NON_PICKER_CLASSES: frozenset[str] = frozenset(
     {"W", "Z", "[", "]", "≥", "⊂", "∩", "∪"}
 )
@@ -181,6 +189,68 @@ _KNOWN_PICKER_CLASSES: frozenset[str] = frozenset(
 
 DEFAULT_ALLOWED_CLASSES: frozenset[str] = _KNOWN_PICKER_CLASSES | VETTED_NON_PICKER_CLASSES
 
+# Bank-label alias groups so carrier rendering overrides the exact label
+# GlyphWriter resolves from matplotlib mathtext glyphs.
+_LABEL_ALIAS_GROUPS: tuple[frozenset[str], ...] = (
+    frozenset({r"\le", r"\leq"}),
+    frozenset({r"\ge", r"\geq"}),
+    frozenset({r"\ne", r"\neq"}),
+    frozenset({r"\epsilon", r"\varepsilon"}),
+    frozenset({r"\theta", r"\vartheta"}),
+    frozenset({r"\rho", r"\varrho"}),
+    frozenset({r"\phi", r"\varphi"}),
+    frozenset({r"\perp", r"\bot"}),
+    frozenset({"{", r"\{"}),
+    frozenset({"}", r"\}"}),
+)
+
+# Short carrier formulas for judge verification (matching bench/symbols.tsv).
+_EXPLICIT_CARRIERS: dict[str, tuple[str, str]] = {
+    "0": ("0", "x = 10 - y"),
+    "+": ("+", "a + b"),
+    "-": ("-", "a - b"),
+    "*": ("*", "a * b"),
+    "=": ("=", "a = b"),
+    "<": ("<", "a < b"),
+    ">": (">", "a > b"),
+    ",": (",", "f ( x , y )"),
+    "?": ("?", "x = ?"),
+    "(": ("(", "( a + b )"),
+    ")": (")", "( a + b )"),
+    "[": ("[", "[ a , b ]"),
+    "]": ("]", "[ a , b ]"),
+    "{": (r"\{", r"\{ a , b \}"),
+    "}": (r"\}", r"\{ a , b \}"),
+    r"\{": (r"\{", r"\{ a , b \}"),
+    r"\}": (r"\}", r"\{ a , b \}"),
+    r"\pm": (r"\pm", r"a \pm b"),
+    r"\times": (r"\times", r"a \times b"),
+    r"\cap": (r"\cap", r"a \cap b"),
+    r"\cup": (r"\cup", r"a \cup b"),
+    r"\le": (r"\le", r"a \le b"),
+    r"\leq": (r"\leq", r"a \leq b"),
+    r"\ge": (r"\ge", r"a \ge b"),
+    r"\geq": (r"\geq", r"a \geq b"),
+    r"\ne": (r"\ne", r"a \ne b"),
+    r"\neq": (r"\neq", r"a \neq b"),
+    r"\sim": (r"\sim", r"a \sim b"),
+    r"\approx": (r"\approx", r"a \approx b"),
+    r"\perp": (r"\perp", r"a \perp b"),
+    r"\bot": (r"\bot", r"a \bot b"),
+    r"\in": (r"\in", r"x \in A"),
+    r"\subset": (r"\subset", r"A \subset B"),
+    r"\langle": (r"\langle", r"\langle x , y \rangle"),
+    r"\rangle": (r"\rangle", r"\langle x , y \rangle"),
+    r"\sum": (r"\sum", r"\sum_{i=1}^{n} a_{i}"),
+    r"\int": (r"\int", r"\int_{0}^{1} f ( x ) d x"),
+    r"\forall": (r"\forall", r"\forall x P"),
+    r"\exists": (r"\exists", r"\exists x P"),
+    r"\partial": (r"\partial", r"\partial f / \partial x"),
+    r"\infty": (r"\infty", r"x \to \infty"),
+    r"\hbar": (r"\hbar", r"E = \hbar \omega"),
+    r"\prime": (r"\prime", r"f^{\prime} ( x )"),
+}
+
 _TEX2UNI_CACHE: dict[str, int] | None = None
 
 
@@ -228,6 +298,44 @@ def label_to_scrawler_class(
     if cls not in allowed:
         return None
     return cls
+
+
+def carrier_for_label(label: str) -> tuple[str, str]:
+    """Return ``(target_latex, carrier_latex)`` used to judge candidate variants of ``label``."""
+    explicit = _EXPLICIT_CARRIERS.get(label)
+    if explicit is not None:
+        return explicit
+    if len(label) == 1 and label.isdigit():
+        return (label, f"x = {label} + y")
+    if len(label) == 1 and label.isalpha():
+        return (label, f"2 {label} + 1")
+    if label.startswith("\\"):
+        return (label, f"2 {label} + 1")
+    return (label, label)
+
+
+def _aliases_for_label(label: str) -> frozenset[str]:
+    for group in _LABEL_ALIAS_GROUPS:
+        if label in group:
+            return group
+    return frozenset({label})
+
+
+class _SingleLabelOverrideSource:
+    """Tiny :class:`GlyphSource` overriding one symbol (and its bank aliases) during carrier verification."""
+
+    name = "scrawler-candidate"
+    available = True
+
+    def __init__(self, label: str, symbol: Symbol) -> None:
+        self._labels = _aliases_for_label(label)
+        self._symbol = symbol
+
+    def supports(self, label: str) -> bool:
+        return label in self._labels
+
+    def variants(self, label: str) -> list[Symbol]:
+        return [self._symbol] if label in self._labels else []
 
 
 def _relative_height_for_class(cls: str) -> float:
@@ -288,11 +396,14 @@ def style_fingerprint(
     candidates: int = DEFAULT_CANDIDATES,
     retries: int = DEFAULT_RETRIES,
     seed: int = DEFAULT_SEED,
+    judge_tag: str = "none",
 ) -> str:
     """Stable directory key for caching generated Scrawler glyphs for one style."""
     arr = np.ascontiguousarray(np.asarray(reference, dtype=np.float32))
     h = hashlib.sha256()
-    h.update(f"v{CACHE_VERSION}|nv={num_variants}|k={candidates}|r={retries}|s={seed}|".encode("ascii"))
+    h.update(
+        f"v{CACHE_VERSION}|nv={num_variants}|k={candidates}|r={retries}|s={seed}|j={judge_tag}|".encode("ascii")
+    )
     h.update(f"shape={arr.shape}|".encode("ascii"))
     h.update(arr.tobytes())
     digest = h.hexdigest()[:16]
@@ -338,14 +449,14 @@ def _is_drawn(variant: Mapping[str, Any]) -> bool:
 def _typical_indices(symbols: Sequence[Symbol], limit: int) -> list[int]:
     """Select up to ``limit`` most mutually typical normalized symbols."""
     n = len(symbols)
-    if n <= limit:
+    if n <= 1:
         return list(range(n))
     desc = np.stack([shape_descriptor(s) for s in symbols])
     dist = np.sqrt(np.maximum(2.0 - 2.0 * desc @ desc.T, 0.0))
     np.fill_diagonal(dist, np.nan)
     med = np.nanmedian(dist, axis=1)
     order = np.argsort(med, kind="stable")
-    return [int(i) for i in order[:limit]]
+    return [int(i) for i in order[: min(n, limit)]]
 
 
 def _pick_scrawler_variants(
@@ -354,21 +465,22 @@ def _pick_scrawler_variants(
     label: str,
     picker: Any,
     *,
-    num_variants: int,
+    num_variants: int | None,
     rel_height: float,
     stats: collections.Counter[str],
     allow_force: bool = True,
 ) -> list[Symbol]:
-    """Select and normalize up to ``num_variants`` best drawn variants for ``cls``."""
+    """Select and normalize up to ``num_variants`` (or all if ``None``) best drawn variants."""
     drawn = [v for v in variants if _is_drawn(v)]
     if not drawn:
         return []
+    limit = len(drawn) if num_variants is None else max(1, int(num_variants))
 
     picker_index = getattr(picker, "index", {}) or {}
     if cls in picker_index:
         chosen_raw: list[Mapping[str, Any]] = []
         remaining = list(drawn)
-        while remaining and len(chosen_raw) < num_variants:
+        while remaining and len(chosen_raw) < limit:
             k = picker.pick(remaining, cls, rel_height, force=False)
             if k is None:
                 break
@@ -391,7 +503,7 @@ def _pick_scrawler_variants(
         return out
 
     # Vetted non-picker class: filter by modal stroke count (if known), then
-    # pick the most mutually typical shapes.
+    # order by mutual shape typicality.
     stroke_counts = getattr(picker, "stroke_counts", {}) or {}
     counts = stroke_counts.get(cls)
     filtered = drawn
@@ -412,9 +524,69 @@ def _pick_scrawler_variants(
             normalized.append(sym)
     if not normalized:
         return []
-    keep = _typical_indices(normalized, num_variants)
+    keep = _typical_indices(normalized, limit)
     stats["picker_unscored"] += len(keep)
     return [normalized[i] for i in keep]
+
+
+def _render_candidate_for_judge(
+    label: str,
+    sym: Symbol,
+    carrier_latex: str,
+    *,
+    carrier_bank: SymbolBank | None,
+    raster_cfg: Mapping[str, Any],
+) -> tuple[Any, bool]:
+    """Render candidate ``sym`` in its carrier formula (or isolated if no bank)."""
+    from .raster import rasterize
+
+    if carrier_bank is not None:
+        from .engines.base import UnsupportedFormula
+        from .engines.mathtext import MathtextEngine
+        from .glyphs import GlyphWriter, Jitter
+
+        override = _SingleLabelOverrideSource(label, sym)
+        writer = GlyphWriter(
+            carrier_bank,
+            style_seed=0,
+            jitter=Jitter.none(),
+            glyph_source=override,
+        )
+        engine = MathtextEngine(carrier_bank, writer=writer)
+        try:
+            ink = engine.render(carrier_latex, np.random.default_rng(0))
+            if ink is not None and ink.strokes:
+                return rasterize(list(ink.strokes), **raster_cfg), False
+        except UnsupportedFormula:
+            pass
+    return rasterize(list(sym.strokes), **raster_cfg), True
+
+
+def _judge_accepts_candidate(
+    target_latex: str,
+    carrier_latex: str,
+    pred_latex: str,
+    *,
+    isolated: bool,
+) -> bool:
+    """Return True iff the judge recognized the candidate strictly as ``target_latex``."""
+    from .bench import bench_canonicalize, symbol_matched_in_carrier
+    from .model.latex_tokens import tokenize
+
+    pred_clean = pred_latex.strip()
+    if not pred_clean:
+        return False
+    if isolated:
+        return bench_canonicalize(pred_clean).strip() == bench_canonicalize(target_latex).strip()
+
+    if not symbol_matched_in_carrier(target_latex, carrier_latex, pred_clean):
+        return False
+    ref_toks = tokenize(bench_canonicalize(carrier_latex))
+    pred_toks = tokenize(bench_canonicalize(pred_clean))
+    if not pred_toks:
+        return False
+    # Guard against scribbled strokes that inject multiple spurious tokens around a matched target.
+    return len(pred_toks) <= len(ref_toks) + 1
 
 
 class ScrawlerGlyphSource:
@@ -422,9 +594,12 @@ class ScrawlerGlyphSource:
 
     When all requested symbols are already in the disk cache under
     ``$DEEPCURSIVE_DATA/cache/glyph-scrawler/<fingerprint>/``, Scrawler's
-    PyTorch models are never even loaded. On a cache miss, ``K`` variants are
-    sampled from ``GlyphModel``, selected via ``GlyphPicker``, normalized into
-    :class:`Symbol` objects, and persisted atomically to disk.
+    PyTorch models and the formula judge are never loaded. On a cache miss,
+    ``K`` variants are sampled from ``GlyphModel``, filtered by ``GlyphPicker``,
+    verified by the formula judge (TexTeller in a short carrier formula when
+    enabled), normalized into :class:`Symbol` objects, and persisted atomically
+    to disk. If no candidate passes verification, the label falls back cleanly
+    to the generic symbol bank.
 
     Pass ``glyph_model``, ``glyph_picker``, and ``style_row`` in unit tests to
     exercise the full pipeline without Scrawler weights or MathWriting data.
@@ -443,6 +618,9 @@ class ScrawlerGlyphSource:
         candidates: int = DEFAULT_CANDIDATES,
         retries: int = DEFAULT_RETRIES,
         seed: int = DEFAULT_SEED,
+        verify_with_judge: bool | str = "auto",
+        judge: Any | None = None,
+        carrier_bank: SymbolBank | None = None,
         # Test doubles (bypass Scrawler checkpoint loading when provided)
         glyph_model: Any | None = None,
         glyph_picker: Any | None = None,
@@ -477,9 +655,40 @@ class ScrawlerGlyphSource:
         self.timing: dict[str, float] = {
             "model_load_seconds": 0.0,
             "generation_seconds": 0.0,
+            "judge_seconds": 0.0,
         }
 
-        if glyph_model is not None and glyph_picker is not None:
+        self._carrier_bank: SymbolBank | None = carrier_bank
+        self._carrier_bank_loaded: bool = carrier_bank is not None
+        self._raster_cfg: dict[str, Any] | None = None
+        self._owns_judge: bool = False
+        self._judge: Any | None = None
+
+        using_test_doubles = glyph_model is not None and glyph_picker is not None
+        if judge is not None:
+            self._verify_with_judge = verify_with_judge is not False
+            if self._verify_with_judge:
+                self._judge = judge
+                self._judge_tag = _sanitize_tag(str(getattr(judge, "name", "judge")))
+            else:
+                self._judge_tag = "none"
+        elif verify_with_judge is False:
+            self._verify_with_judge = False
+            self._judge_tag = "none"
+        elif using_test_doubles and verify_with_judge == "auto":
+            self._verify_with_judge = False
+            self._judge_tag = "none"
+        else:
+            from .eval.judges import eval_env_available
+
+            if verify_with_judge is True or eval_env_available():
+                self._verify_with_judge = True
+                self._judge_tag = "texteller"
+            else:
+                self._verify_with_judge = False
+                self._judge_tag = "none"
+
+        if using_test_doubles:
             if self._style_row is None:
                 self._style_row = np.zeros(256, dtype=np.float32)
             ref_arr = (
@@ -495,8 +704,8 @@ class ScrawlerGlyphSource:
                 candidates=self.candidates,
                 retries=self.retries,
                 seed=self.seed,
+                judge_tag=self._judge_tag,
             )
-            # Restrict allowed classes to what the injected fake model knows if exposed
             model_classes = getattr(glyph_model, "classes", None)
             if model_classes is not None and allowed_classes is None:
                 picker_idx = set(getattr(glyph_picker, "index", {}).keys())
@@ -536,9 +745,44 @@ class ScrawlerGlyphSource:
             candidates=self.candidates,
             retries=self.retries,
             seed=self.seed,
+            judge_tag=self._judge_tag,
         )
         self.available = True
         self._init_disk_cache()
+
+    @property
+    def judge_tag(self) -> str:
+        return self._judge_tag
+
+    def attach_judge(self, judge: Any | None) -> bool:
+        """Attach an already-running judge matching ``self.judge_tag`` to avoid spawning a second worker."""
+        if not self._verify_with_judge or self._judge is not None or judge is None:
+            return False
+        j_tag = _sanitize_tag(str(getattr(judge, "name", "")))
+        if j_tag != self._judge_tag:
+            return False
+        self._judge = judge
+        self._owns_judge = False
+        return True
+
+    def detach_judge(self, judge: Any | None) -> None:
+        """Detach a previously attached external judge without closing it."""
+        if not self._owns_judge and self._judge is judge:
+            self._judge = None
+
+    def close(self) -> None:
+        """Shut down any lazily-created judge subprocess owned by this source."""
+        if self._owns_judge and self._judge is not None:
+            if hasattr(self._judge, "close"):
+                self._judge.close()
+            self._judge = None
+            self._owns_judge = False
+
+    def __enter__(self) -> ScrawlerGlyphSource:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.close()
 
     def _cache_dir(self) -> Path:
         root = self._cache_root if self._cache_root is not None else scrawler_glyph_cache_dir()
@@ -556,6 +800,7 @@ class ScrawlerGlyphSource:
             if (
                 meta.get("version") != CACHE_VERSION
                 or meta.get("fingerprint") != self.fingerprint
+                or meta.get("judge_tag", "none") != self._judge_tag
             ):
                 return
             bank = SymbolBank.load(bank_path, name=self.name)
@@ -581,6 +826,7 @@ class ScrawlerGlyphSource:
                 "version": CACHE_VERSION,
                 "fingerprint": self.fingerprint,
                 "ref_label": self.ref_label,
+                "judge_tag": self._judge_tag,
                 "num_variants": self.num_variants,
                 "candidates": self.candidates,
                 "retries": self.retries,
@@ -604,25 +850,20 @@ class ScrawlerGlyphSource:
 
         t0 = time.monotonic()
         try:
-            from .eval.systems import _pick_scrawler_device
+            from .eval.systems import _pick_scrawler_device, _scrawler_import_env, preserve_global_rng
 
             resolved_device = _pick_scrawler_device(self.device)
-            os.environ["SCRAWLER_DEVICE"] = resolved_device
-            s_dir_str = str(self._scrawler_dir)
-            if s_dir_str not in sys.path:
-                sys.path.insert(0, s_dir_str)
+            with preserve_global_rng(), _scrawler_import_env(self._scrawler_dir, resolved_device):
+                from scrawler import common as scrawler_common
+                from scrawler.glyph_model import GlyphModel, GlyphPicker
+                from scrawler.style_encoder import load_style_net, style_vector
 
-            from scrawler import common as scrawler_common
-            from scrawler.glyph_model import GlyphModel, GlyphPicker
-            from scrawler.style_encoder import load_style_net, style_vector
-
-            style_net = load_style_net()
-            semb = style_vector(style_net, self._reference)
-            self._style_row = semb[0].detach().cpu().numpy().astype(np.float32).reshape(-1)
-            self._glyph_model = GlyphModel(self.stats)
-            self._glyph_picker = GlyphPicker(self.stats)
-            self.device = str(scrawler_common.DEVICE)
-            # Intersect allowed classes with what the loaded model actually knows
+                style_net = load_style_net()
+                semb = style_vector(style_net, self._reference)
+                self._style_row = semb[0].detach().cpu().numpy().astype(np.float32).reshape(-1)
+                self._glyph_model = GlyphModel(self.stats)
+                self._glyph_picker = GlyphPicker(self.stats)
+                self.device = str(scrawler_common.DEVICE)
             model_classes = frozenset(self._glyph_model.classes)
             picker_classes = frozenset(self._glyph_picker.index.keys())
             self._allowed_classes = (
@@ -639,6 +880,86 @@ class ScrawlerGlyphSource:
             self.timing["model_load_seconds"] += time.monotonic() - t0
         return True
 
+    def _ensure_judge(self) -> Any | None:
+        if not self._verify_with_judge:
+            return None
+        if self._judge is not None:
+            return self._judge
+        from .eval.judges import TexTellerJudge
+
+        self._judge = TexTellerJudge(device="cpu", batch_size=8)
+        self._owns_judge = True
+        return self._judge
+
+    def _get_carrier_bank(self) -> SymbolBank | None:
+        if not self._carrier_bank_loaded:
+            self._carrier_bank_loaded = True
+            try:
+                from .symbols import default_bank
+
+                self._carrier_bank = default_bank()
+            except SymbolBankUnavailable:
+                self._carrier_bank = None
+        return self._carrier_bank
+
+    def _get_raster_cfg(self) -> dict[str, Any]:
+        if self._raster_cfg is None:
+            from .eval.runner import DEFAULT_RASTER_CONFIG, load_raster_config
+
+            try:
+                self._raster_cfg = load_raster_config()
+            except OSError:
+                self._raster_cfg = dict(DEFAULT_RASTER_CONFIG)
+        return self._raster_cfg
+
+    def _filter_candidates_with_judge(
+        self,
+        candidates_by_label: Mapping[str, list[Symbol]],
+    ) -> dict[str, list[Symbol]]:
+        """Batch-verify candidate variants for multiple labels with the active judge."""
+        judge = self._ensure_judge()
+        if judge is None:
+            return {lab: cands[: self.num_variants] for lab, cands in candidates_by_label.items()}
+
+        carrier_bank = self._get_carrier_bank()
+        raster_cfg = self._get_raster_cfg()
+        jobs: list[tuple[str, Symbol, str, str, bool]] = []
+        images: list[Any] = []
+
+        for label, syms in candidates_by_label.items():
+            if not syms:
+                continue
+            target_latex, carrier_latex = carrier_for_label(label)
+            for sym in syms:
+                img, isolated = _render_candidate_for_judge(
+                    label,
+                    sym,
+                    carrier_latex,
+                    carrier_bank=carrier_bank,
+                    raster_cfg=raster_cfg,
+                )
+                jobs.append((label, sym, target_latex, carrier_latex, isolated))
+                images.append(img)
+
+        accepted: dict[str, list[Symbol]] = {lab: [] for lab in candidates_by_label}
+        if not images:
+            return accepted
+
+        t_j = time.monotonic()
+        preds = judge.read(images)
+        self.timing["judge_seconds"] += time.monotonic() - t_j
+
+        for (label, sym, target_latex, carrier_latex, isolated), pred in zip(jobs, preds):
+            self.stats["judge_candidates_checked"] += 1
+            if _judge_accepts_candidate(target_latex, carrier_latex, pred, isolated=isolated):
+                self.stats["judge_candidates_passed"] += 1
+                if len(accepted[label]) < self.num_variants:
+                    accepted[label].append(sym)
+            else:
+                self.stats["judge_candidates_rejected"] += 1
+
+        return accepted
+
     def supports(self, label: str) -> bool:
         if not self.available:
             return False
@@ -652,7 +973,7 @@ class ScrawlerGlyphSource:
         return np.random.default_rng(seed_int)
 
     def _generate_batch(self, labels: Sequence[str]) -> None:
-        """Generate and cache all uncached labels in ``labels`` in batched calls."""
+        """Generate, filter, verify, and cache all uncached labels in ``labels``."""
         todo: list[tuple[str, str]] = []
         seen: set[str] = set()
         for label in labels:
@@ -672,60 +993,99 @@ class ScrawlerGlyphSource:
         assert self._glyph_picker is not None
         assert self._style_row is not None
 
+        from .eval.systems import preserve_global_rng
+
         t0 = time.monotonic()
-        # Generate in chunks so batched GPU/MPS inference stays fast and memory-safe.
         chunk_size = 32
         changed = False
         picker_index = getattr(self._glyph_picker, "index", {}) or {}
+        use_judge = self._verify_with_judge
 
-        for start in range(0, len(todo), chunk_size):
-            chunk = todo[start : start + chunk_size]
-            n = len(chunk)
-            batch_classes = [cls for _, cls in chunk] * self.candidates
-            # Use a deterministic per-chunk seed when batching multiple labels,
-            # or the exact per-label seed for single-label lazy calls.
-            rng = (
-                self._label_rng(chunk[0][0], attempt=0)
-                if n == 1
-                else self._label_rng("|".join(lab for lab, _ in chunk), attempt=0)
-            )
-            raw_all = self._glyph_model.sample(batch_classes, self._style_row, rng)
-
-            for i, (label, cls) in enumerate(chunk):
-                variants_i = [raw_all[k * n + i] for k in range(self.candidates)]
-                rel_h = _relative_height_for_class(cls)
-                picked = _pick_scrawler_variants(
-                    variants_i,
-                    cls,
-                    label,
-                    self._glyph_picker,
-                    num_variants=self.num_variants,
-                    rel_height=rel_h,
-                    stats=self.stats,
-                    allow_force=False,
+        with preserve_global_rng():
+            for start in range(0, len(todo), chunk_size):
+                chunk = todo[start : start + chunk_size]
+                n = len(chunk)
+                batch_classes = [cls for _, cls in chunk] * self.candidates
+                rng = (
+                    self._label_rng(chunk[0][0], attempt=0)
+                    if n == 1
+                    else self._label_rng("|".join(lab for lab, _ in chunk), attempt=0)
                 )
-                if not picked and cls in picker_index and self.retries > 0:
-                    retry_rng = self._label_rng(label, attempt=1)
-                    more = self._glyph_model.sample([cls] * self.retries, self._style_row, retry_rng)
-                    self.stats["retries"] += 1
+                raw_all = self._glyph_model.sample(batch_classes, self._style_row, rng)
+
+                round1_picked: dict[str, list[Symbol]] = {}
+                raw_by_label: dict[str, list[Mapping[str, Any]]] = {}
+                rel_h_by_label: dict[str, float] = {}
+
+                for i, (label, cls) in enumerate(chunk):
+                    variants_i = [raw_all[k * n + i] for k in range(self.candidates)]
+                    rel_h = _relative_height_for_class(cls)
+                    raw_by_label[label] = variants_i
+                    rel_h_by_label[label] = rel_h
                     picked = _pick_scrawler_variants(
-                        list(more) + list(variants_i),
+                        variants_i,
                         cls,
                         label,
                         self._glyph_picker,
-                        num_variants=self.num_variants,
+                        num_variants=None if use_judge else self.num_variants,
                         rel_height=rel_h,
                         stats=self.stats,
                         allow_force=False,
                     )
+                    round1_picked[label] = picked
 
-                if picked:
-                    self._symbols[label] = picked
-                    self.stats["generated_labels"] += 1
+                if use_judge:
+                    verified = self._filter_candidates_with_judge(round1_picked)
                 else:
-                    self._empty_labels.add(label)
-                    self.stats["rejected_empty"] += 1
-                changed = True
+                    verified = round1_picked
+
+                # Retry labels that failed to produce any accepted variant
+                retry_candidates: dict[str, list[Symbol]] = {}
+                if self.retries > 0:
+                    for label, cls in chunk:
+                        if verified.get(label):
+                            continue
+                        if not use_judge and cls not in picker_index:
+                            continue
+                        retry_rng = self._label_rng(label, attempt=1)
+                        more = self._glyph_model.sample([cls] * self.retries, self._style_row, retry_rng)
+                        self.stats["retries"] += 1
+                        retry_pool = list(more) if use_judge else (list(more) + list(raw_by_label[label]))
+                        picked_retry = _pick_scrawler_variants(
+                            retry_pool,
+                            cls,
+                            label,
+                            self._glyph_picker,
+                            num_variants=None if use_judge else self.num_variants,
+                            rel_height=rel_h_by_label[label],
+                            stats=self.stats,
+                            allow_force=False,
+                        )
+                        if picked_retry:
+                            retry_candidates[label] = picked_retry
+
+                if retry_candidates:
+                    if use_judge:
+                        retry_verified = self._filter_candidates_with_judge(retry_candidates)
+                    else:
+                        retry_verified = retry_candidates
+                    for label, syms in retry_verified.items():
+                        if syms:
+                            verified[label] = syms[: self.num_variants]
+
+                for label, _ in chunk:
+                    final_syms = verified.get(label, [])[: self.num_variants]
+                    if final_syms:
+                        self._symbols[label] = final_syms
+                        self.stats["generated_labels"] += 1
+                        if use_judge:
+                            self.stats["judge_labels_passed"] += 1
+                    else:
+                        self._empty_labels.add(label)
+                        self.stats["rejected_empty"] += 1
+                        if use_judge:
+                            self.stats["judge_labels_rejected"] += 1
+                    changed = True
 
         self.timing["generation_seconds"] += time.monotonic() - t0
         if changed:
@@ -757,9 +1117,11 @@ class ScrawlerGlyphSource:
         return {
             "ref_label": self.ref_label,
             "fingerprint": self.fingerprint,
+            "judge_tag": self._judge_tag,
             "device": self.device,
             "cached_labels": len(self._symbols),
             "empty_labels": len(self._empty_labels),
+            "rejected_labels": sorted(self._empty_labels),
             "generated_labels": gen_n,
             "cache_hits": int(self.stats.get("cache_hits", 0)),
             "cache_misses": int(self.stats.get("cache_misses", 0)),
@@ -767,8 +1129,14 @@ class ScrawlerGlyphSource:
             "picker_selected": int(self.stats.get("picker_selected", 0)),
             "picker_forced": int(self.stats.get("picker_forced", 0)),
             "picker_unscored": int(self.stats.get("picker_unscored", 0)),
+            "judge_candidates_checked": int(self.stats.get("judge_candidates_checked", 0)),
+            "judge_candidates_passed": int(self.stats.get("judge_candidates_passed", 0)),
+            "judge_candidates_rejected": int(self.stats.get("judge_candidates_rejected", 0)),
+            "judge_labels_passed": int(self.stats.get("judge_labels_passed", 0)),
+            "judge_labels_rejected": int(self.stats.get("judge_labels_rejected", 0)),
             "model_load_seconds": round(float(self.timing["model_load_seconds"]), 3),
             "generation_seconds": round(gen_s, 3),
+            "judge_seconds": round(float(self.timing["judge_seconds"]), 3),
             "seconds_per_generated_label": round(gen_s / gen_n, 4) if gen_n > 0 else None,
         }
 
@@ -785,6 +1153,7 @@ __all__ = [
     "SCRAWLER_EXCLUDED_CLASSES",
     "ScrawlerGlyphSource",
     "VETTED_NON_PICKER_CLASSES",
+    "carrier_for_label",
     "label_to_scrawler_class",
     "scrawler_glyph_cache_dir",
     "scrawler_strokes_to_symbol",

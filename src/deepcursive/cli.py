@@ -152,6 +152,9 @@ def _run_render(args: argparse.Namespace) -> int:
     except (SymbolBankUnavailable, RmSceneUnavailable) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
+    finally:
+        if glyph_source_obj is not None and hasattr(glyph_source_obj, "close"):
+            glyph_source_obj.close()
     if args.verbose:
         report(result)
         if writer is not None:

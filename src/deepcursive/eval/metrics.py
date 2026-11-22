@@ -121,6 +121,16 @@ def is_model_system(system_name: str) -> bool:
     return system_name == "model" or system_name.startswith("model_")
 
 
+def is_scrawler_system(system_name: str) -> bool:
+    """Return True for Scrawler-based system keys (``scrawler``, ``mathtext+scrawler``)."""
+    return (
+        system_name == "scrawler"
+        or system_name.startswith("scrawler_")
+        or system_name == "mathtext+scrawler"
+        or system_name.startswith("mathtext+scrawler_")
+    )
+
+
 def penalized_unsupported_score(
     sample_id: str,
     quartile: str,

@@ -16,7 +16,8 @@ and are accounted for separately):
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+import contextlib
 from dataclasses import dataclass
 import importlib
 import os
@@ -401,15 +402,98 @@ def load_scrawler_reference(
     return arr[:, :3], f"style:{style.name}"
 
 
-def _ensure_node_on_path() -> str | None:
+def _find_node() -> tuple[str | None, str | None]:
+    """Locate ``node`` without mutating ``os.environ['PATH']``.
+
+    Returns ``(node_path, extra_path_dir)`` where ``extra_path_dir`` is set
+    only when ``node`` was found outside the current ``PATH`` (e.g. Homebrew).
+    """
     node = shutil.which("node")
     if node:
-        return node
+        return node, None
     brew_node = Path("/opt/homebrew/bin/node")
     if brew_node.is_file():
-        os.environ["PATH"] = f"{brew_node.parent}{os.pathsep}{os.environ.get('PATH', '')}"
-        return str(brew_node)
-    return None
+        return str(brew_node), str(brew_node.parent)
+    return None, None
+
+
+@contextlib.contextmanager
+def _temporary_path_prepend(extra_dir: str | None) -> Iterator[None]:
+    """Temporarily prepend ``extra_dir`` to ``os.environ['PATH']`` and restore on exit."""
+    if not extra_dir:
+        yield
+        return
+    prev_path = os.environ.get("PATH")
+    os.environ["PATH"] = f"{extra_dir}{os.pathsep}{prev_path}" if prev_path else extra_dir
+    try:
+        yield
+    finally:
+        if prev_path is None:
+            os.environ.pop("PATH", None)
+        else:
+            os.environ["PATH"] = prev_path
+
+
+@contextlib.contextmanager
+def _scrawler_import_env(sdir: Path, resolved_device: str) -> Iterator[None]:
+    """Temporarily configure ``SCRAWLER_DEVICE`` and ``sys.path`` for importing ``scrawler``.
+
+    Both ``os.environ['SCRAWLER_DEVICE']`` and ``sys.path`` are restored on exit
+    so Scrawler initialization does not permanently mutate process state.
+    Note: upstream ``scrawler.common`` caches ``DEVICE`` once on first import,
+    so subsequent imports in the same Python process reuse that device.
+    """
+    prev_dev = os.environ.get("SCRAWLER_DEVICE")
+    s_dir_str = str(sdir)
+    added_path = s_dir_str not in sys.path
+    os.environ["SCRAWLER_DEVICE"] = resolved_device
+    if added_path:
+        sys.path.insert(0, s_dir_str)
+    try:
+        yield
+    finally:
+        if prev_dev is None:
+            os.environ.pop("SCRAWLER_DEVICE", None)
+        else:
+            os.environ["SCRAWLER_DEVICE"] = prev_dev
+        if added_path:
+            try:
+                sys.path.remove(s_dir_str)
+            except ValueError:
+                pass
+
+
+@contextlib.contextmanager
+def preserve_global_rng(*, torch_mod: Any | None = None) -> Iterator[None]:
+    """Save and restore global NumPy and PyTorch RNG states around a block."""
+    np_state = np.random.get_state()
+    torch_ref = torch_mod if torch_mod is not None else sys.modules.get("torch")
+    cpu_state = None
+    cuda_states = None
+    mps_state = None
+    if torch_ref is not None:
+        cpu_state = torch_ref.random.get_rng_state()
+        if torch_ref.cuda.is_available():
+            cuda_states = torch_ref.cuda.get_rng_state_all()
+        mps = getattr(torch_ref, "mps", None)
+        if (
+            mps is not None
+            and hasattr(mps, "get_rng_state")
+            and hasattr(torch_ref.backends, "mps")
+            and torch_ref.backends.mps.is_available()
+        ):
+            mps_state = mps.get_rng_state()
+    try:
+        yield
+    finally:
+        np.random.set_state(np_state)
+        if torch_ref is not None:
+            if cpu_state is not None:
+                torch_ref.random.set_rng_state(cpu_state)
+            if cuda_states is not None:
+                torch_ref.cuda.set_rng_state_all(cuda_states)
+            if mps_state is not None:
+                torch_ref.mps.set_rng_state(mps_state)
 
 
 def _pick_scrawler_device(device: str) -> str:
@@ -430,6 +514,15 @@ class ScrawlerSystem(FormulaSystem):
     Loads ``TextModel``, ``StyleNet`` + ``style_vector``, and ``FormulaWriter``
     from ``data/ext/Scrawler-open`` (or ``SCRAWLER_DIR``) lazily. Pass ``writer``
     to inject a lightweight fake writer in dataset-free unit tests.
+
+    Environment & RNG notes:
+    - ``SCRAWLER_DEVICE`` and ``sys.path`` are set only transiently around the
+      ``scrawler`` import and restored immediately afterward; note that upstream
+      ``scrawler.common.DEVICE`` is evaluated once on first import per process.
+    - If ``node`` is absent from ``PATH`` and found under ``/opt/homebrew/bin``,
+      that directory is prepended to ``PATH`` only during :meth:`generate`.
+    - Global NumPy and PyTorch RNG states are saved and restored around
+      :meth:`generate` so per-formula seeding does not affect callers.
     """
 
     name = "scrawler"
@@ -446,6 +539,7 @@ class ScrawlerSystem(FormulaSystem):
     ) -> None:
         self._writer: Any | None = None
         self._torch: Any | None = None
+        self._extra_node_dir: str | None = None
         self.device = device
         self.ref_label = ref_label or (str(ref) if isinstance(ref, (str, Path)) else "default")
         self.scrawler_meta: dict[str, Any] = {}
@@ -463,7 +557,7 @@ class ScrawlerSystem(FormulaSystem):
             self.unavailable_reason = f"Scrawler-open directory not found: {sdir}"
             return
 
-        node_path = _ensure_node_on_path()
+        node_path, self._extra_node_dir = _find_node()
         mathjax_mods = sdir / "tools" / "mathjax" / "node_modules"
         if not node_path or not mathjax_mods.is_dir():
             self.available = False
@@ -485,21 +579,18 @@ class ScrawlerSystem(FormulaSystem):
             import torch
 
             resolved_device = _pick_scrawler_device(device)
-            os.environ["SCRAWLER_DEVICE"] = resolved_device
             s_dir_str = str(sdir)
-            if s_dir_str not in sys.path:
-                sys.path.insert(0, s_dir_str)
+            with preserve_global_rng(torch_mod=torch), _scrawler_import_env(sdir, resolved_device):
+                from scrawler import common as scrawler_common
+                from scrawler.formula import FormulaWriter
+                from scrawler.style_encoder import load_style_net, style_vector
+                from scrawler.text_model import TextModel
 
-            from scrawler import common as scrawler_common
-            from scrawler.formula import FormulaWriter
-            from scrawler.style_encoder import load_style_net, style_vector
-            from scrawler.text_model import TextModel
-
-            actual_device = str(scrawler_common.DEVICE)
-            text_model = TextModel()
-            style_net = load_style_net()
-            semb = style_vector(style_net, reference)
-            self._writer = FormulaWriter(text_model, reference, semb)
+                actual_device = str(scrawler_common.DEVICE)
+                text_model = TextModel()
+                style_net = load_style_net()
+                semb = style_vector(style_net, reference)
+                self._writer = FormulaWriter(text_model, reference, semb)
             self._torch = torch
             self.device = actual_device
             self.scrawler_meta = {
@@ -532,44 +623,45 @@ class ScrawlerSystem(FormulaSystem):
             raise ValueError(f"num_samples must be >= 1, got {num_samples}")
 
         results: list[list[SampleOutput]] = []
-        for idx, item in enumerate(formulas):
-            samples: list[SampleOutput] = []
-            for sample_k in range(num_samples):
-                rng = np.random.default_rng([int(seed), int(sample_k), int(idx)])
-                if self._torch is not None:
-                    self._torch.manual_seed(int(rng.integers(1 << 31)))
-                raw_strokes, missing = self._writer.compose(item.label, rng)
-                if raw_strokes is None or missing:
-                    reason = _format_scrawler_missing(missing)
-                    samples.append(SampleOutput(strokes=None, unsupported_reason=reason))
-                    if sample_k == 0:
-                        break
-                    continue
-
-                strokes: list[Stroke] = []
-                non_finite = False
-                for raw in raw_strokes:
-                    arr = np.asarray(raw, dtype=np.float32)
-                    if arr.size == 0:
+        with preserve_global_rng(torch_mod=self._torch), _temporary_path_prepend(self._extra_node_dir):
+            for idx, item in enumerate(formulas):
+                samples: list[SampleOutput] = []
+                for sample_k in range(num_samples):
+                    rng = np.random.default_rng([int(seed), int(sample_k), int(idx)])
+                    if self._torch is not None:
+                        self._torch.manual_seed(int(rng.integers(1 << 31)))
+                    raw_strokes, missing = self._writer.compose(item.label, rng)
+                    if raw_strokes is None or missing:
+                        reason = _format_scrawler_missing(missing)
+                        samples.append(SampleOutput(strokes=None, unsupported_reason=reason))
+                        if sample_k == 0:
+                            break
                         continue
-                    if arr.ndim != 2 or arr.shape[1] < 2:
-                        continue
-                    xy = arr[:, :2]
-                    if not np.all(np.isfinite(xy)):
-                        non_finite = True
-                        break
-                    strokes.append(xy)
 
-                if non_finite:
-                    samples.append(SampleOutput(strokes=None, unsupported_reason="non_finite_strokes"))
-                    if sample_k == 0:
-                        break
-                elif not strokes:
-                    samples.append(SampleOutput(strokes=None, unsupported_reason="empty_strokes"))
-                    if sample_k == 0:
-                        break
-                else:
-                    samples.append(SampleOutput(strokes=strokes))
-            results.append(samples)
+                    strokes: list[Stroke] = []
+                    non_finite = False
+                    for raw in raw_strokes:
+                        arr = np.asarray(raw, dtype=np.float32)
+                        if arr.size == 0:
+                            continue
+                        if arr.ndim != 2 or arr.shape[1] < 2:
+                            continue
+                        xy = arr[:, :2]
+                        if not np.all(np.isfinite(xy)):
+                            non_finite = True
+                            break
+                        strokes.append(xy)
+
+                    if non_finite:
+                        samples.append(SampleOutput(strokes=None, unsupported_reason="non_finite_strokes"))
+                        if sample_k == 0:
+                            break
+                    elif not strokes:
+                        samples.append(SampleOutput(strokes=None, unsupported_reason="empty_strokes"))
+                        if sample_k == 0:
+                            break
+                    else:
+                        samples.append(SampleOutput(strokes=strokes))
+                results.append(samples)
 
         return results

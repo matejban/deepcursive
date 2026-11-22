@@ -22,6 +22,7 @@ from .metrics import (
     compare_systems_on_intersection,
     compute_subset_metrics,
     is_model_system,
+    is_scrawler_system,
     penalized_unsupported_score,
     score_formula,
 )
@@ -199,11 +200,13 @@ def _build_system_report(
     elapsed_seconds: float,
     same_judge_selection: bool = False,
     penalize_unsupported: bool = False,
+    include_penalized_subsets: bool = False,
     extra_meta: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], list[SampleScore]]:
     total = len(formulas)
     supported_scores: list[SampleScore] = []
     metric_scores: list[SampleScore] = []
+    penalized_scores: list[SampleScore] = []
     sample_records: list[dict[str, Any]] = []
     reason_counts: Counter[str] = Counter()
 
@@ -211,8 +214,13 @@ def _build_system_report(
         if item.sample_id in unsupported_by_id:
             reason = unsupported_by_id[item.sample_id]
             reason_counts[reason] += 1
-            if penalize_unsupported:
+            if penalize_unsupported or include_penalized_subsets:
                 pen = penalized_unsupported_score(item.sample_id, item.quartile, item.label)
+                penalized_scores.append(pen)
+            else:
+                pen = None
+            if penalize_unsupported:
+                assert pen is not None
                 metric_scores.append(pen)
                 rec = pen.to_dict()
                 rec["id"] = rec.pop("sample_id")
@@ -233,6 +241,8 @@ def _build_system_report(
             sc = scores_by_id[item.sample_id]
             supported_scores.append(sc)
             metric_scores.append(sc)
+            if penalize_unsupported or include_penalized_subsets:
+                penalized_scores.append(sc)
             rec = sc.to_dict()
             rec["id"] = rec.pop("sample_id")
             rec["supported"] = True
@@ -255,9 +265,15 @@ def _build_system_report(
         else short_finished_count / short_finished_denom
     )
 
+    unsupported_policy = (
+        "penalized"
+        if penalize_unsupported
+        else ("dual" if include_penalized_subsets else "supported_only")
+    )
     report: dict[str, Any] = {
         "available": True,
         "unavailable_reason": None,
+        "unsupported_policy": unsupported_policy,
         "total": total,
         "supported": supported_n,
         "unsupported": unsupported_n,
@@ -277,6 +293,9 @@ def _build_system_report(
         "subsets": {k: v.to_dict() for k, v in subsets.items()},
         "samples": sample_records,
     }
+    if include_penalized_subsets and not penalize_unsupported:
+        subsets_pen = compute_subset_metrics(penalized_scores)
+        report["subsets_penalized"] = {k: v.to_dict() for k, v in subsets_pen.items()}
     if extra_meta:
         report.update(extra_meta)
     return report, supported_scores
@@ -319,7 +338,15 @@ def _evaluate_one_system(
 
     eff_samples = num_samples if system.supports_multi_sample else 1
     t0 = time.monotonic()
-    outputs_per_formula = system.generate(formulas, num_samples=eff_samples, seed=seed)
+    gsrc = getattr(system, "glyph_source", None)
+    attached_judge = False
+    if gsrc is not None and hasattr(gsrc, "attach_judge"):
+        attached_judge = bool(gsrc.attach_judge(judge))
+    try:
+        outputs_per_formula = system.generate(formulas, num_samples=eff_samples, seed=seed)
+    finally:
+        if attached_judge and hasattr(gsrc, "detach_judge"):
+            gsrc.detach_judge(judge)
     gen_elapsed = time.monotonic() - t0
 
     unsupported_by_id: dict[str, str] = {}
@@ -371,6 +398,7 @@ def _evaluate_one_system(
         extra_meta["scrawler_meta"] = dict(scrawler_meta)
 
     penalize_model = is_model_system(system.name)
+    dual_scrawler = is_scrawler_system(system.name)
 
     # Primary N = 1 report (sample k = 0)
     n1_scores_by_id: dict[str, SampleScore] = {}
@@ -426,6 +454,7 @@ def _evaluate_one_system(
         elapsed_seconds=total_elapsed,
         same_judge_selection=False,
         penalize_unsupported=penalize_model,
+        include_penalized_subsets=dual_scrawler,
         extra_meta=extra_meta,
     )
 
@@ -479,6 +508,7 @@ def _evaluate_one_system(
             elapsed_seconds=total_elapsed,
             same_judge_selection=True,
             penalize_unsupported=penalize_model,
+            include_penalized_subsets=dual_scrawler,
             extra_meta=best_extra,
         )
         reports[best_name] = best_report
@@ -489,9 +519,16 @@ def _evaluate_one_system(
     cer_all = f"{all_m['cer']:.4f}" if all_m["cer"] is not None else "n/a"
     cer_short = f"{short_m['cer']:.4f}" if short_m["cer"] is not None else "n/a"
     exp_all = f"{100 * all_m['exprate']:.1f}%" if all_m["exprate"] is not None else "n/a"
+    pen_note = ""
+    if "subsets_penalized" in n1_report:
+        p_all = n1_report["subsets_penalized"]["all"]
+        p_short = n1_report["subsets_penalized"]["short"]
+        p_cer_all = f"{p_all['cer']:.4f}" if p_all["cer"] is not None else "n/a"
+        p_cer_short = f"{p_short['cer']:.4f}" if p_short["cer"] is not None else "n/a"
+        pen_note = f" | penalized (unsupported=1.0): all={p_cer_all}, short={p_cer_short}"
     log(
         f"[{system.name}] done in {total_elapsed:.1f}s — "
-        f"CER all={cer_all}, short={cer_short}, ExpRate={exp_all}"
+        f"CER all={cer_all}, short={cer_short}, ExpRate={exp_all}{pen_note}"
     )
 
     return reports, scored_map
@@ -534,6 +571,8 @@ def format_summary_markdown(results: dict[str, Any]) -> str:
             )
             continue
         notes: list[str] = []
+        if sdata.get("unsupported_policy") == "dual":
+            notes.append("dual CER: supported-only + penalized-unsupported")
         if sdata.get("same_judge_selection"):
             notes.append("same-judge best-of-N (inflated)")
         if sdata["unsupported"] > 0:
@@ -549,7 +588,19 @@ def format_summary_markdown(results: dict[str, Any]) -> str:
 
     avail_names = [name for name, sdata in systems.items() if sdata["available"]]
     if avail_names:
-        lines.extend(["", "## Metrics by Subset (System × Subset)", ""])
+        lines.extend(
+            [
+                "",
+                "> **Unsupported-formula CER rule:** `model` counts unsupported formulas as full errors "
+                "(CER = 1.0, all reference tokens deleted, ExpRate = 0); `human` and `mathtext` compute "
+                "CER over supported formulas only; `scrawler` and `mathtext+scrawler` report **both** "
+                "(supported-only in the main table below, and both supported-only and penalized-unsupported "
+                "side-by-side in the dual CER breakdown).",
+                "",
+                "## Metrics by Subset (System × Subset)",
+                "",
+            ]
+        )
         header = "| Subset |"
         sep = "|---|"
         for name in avail_names:
@@ -570,6 +621,38 @@ def format_summary_markdown(results: dict[str, Any]) -> str:
                         f"{_fmt_pct(m['exprate'])} | {sdi} |"
                     )
             lines.append(row)
+
+        dual_names = [
+            name for name in avail_names if isinstance(systems[name].get("subsets_penalized"), dict)
+        ]
+        if dual_names:
+            lines.extend(
+                [
+                    "",
+                    "### Dual CER Breakdown (`scrawler` / `mathtext+scrawler`: Supported-Only vs. Penalized Unsupported)",
+                    "",
+                    "Supported-only excludes unsupported formulas from the denominator (as in `mathtext`); "
+                    "penalized counts every unsupported formula as a full error (CER = 1.0, all deletions, "
+                    "ExpRate = 0, matching `model`).",
+                    "",
+                    "| System | Subset | Supported / Total | CER (supported) | CER (penalized) | ExpRate (supported) | ExpRate (penalized) |",
+                    "|---|---|---:|---:|---:|---:|---:|",
+                ]
+            )
+            for name in dual_names:
+                sup_map = systems[name]["subsets"]
+                pen_map = systems[name]["subsets_penalized"]
+                for subset in ALL_SUBSETS:
+                    ms = sup_map.get(subset)
+                    mp = pen_map.get(subset)
+                    if not mp or mp["count"] == 0:
+                        continue
+                    sup_n = ms["count"] if ms else 0
+                    lines.append(
+                        f"| `{name}` | {SUBSET_LABELS.get(subset, subset)} | {sup_n}/{mp['count']} | "
+                        f"{_fmt_float(ms['cer'] if ms else None)} | {_fmt_float(mp['cer'])} | "
+                        f"{_fmt_pct(ms['exprate'] if ms else None)} | {_fmt_pct(mp['exprate'])} |"
+                    )
 
     pairwise = results.get("pairwise") or []
     if pairwise:
