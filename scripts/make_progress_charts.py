@@ -232,90 +232,66 @@ def chart_coverage():
 
 
 # --- 4. personalizacija teksta -------------------------------------------------
+# Retke generira scripts/gen_personalization_rows.py (izlaz u outputs/progress/) (lokalno, Scrawler + checkpointi
+# iz outputs/kaggle/output-learn); prosjeci citljivosti i slicnosti su iz learn-*-score.log.
 def chart_personalization():
     D = KAGGLE / "output-learn"
     pat = re.compile(r"^(\S+) (zero-shot|\d+) mean CER ([\d.]+) style cos ([\d.]+)")
-    series = {}
-    zero = None
+    means = {}
     for f in sorted(D.glob("learn-*-score.log")):
         name = f.name.replace("-score.log", "")
         for line in f.read_text().splitlines():
             m = pat.match(line)
-            if not m:
-                continue
-            cer, cos = float(m.group(3)), float(m.group(4))
-            if m.group(2) == "zero-shot":
-                zero = (cer, cos)
-            else:
-                series.setdefault(name, []).append((int(m.group(2)), cer, cos))
-    styles = {
-        "learn-emb-lr1e-4": ("samo ugradnja stila", "#2F4B9A"),
-        "learn-adapter-lr1e-4": ("adapter", "#0F766E"),
-        "learn-full-lr2e-5-early": ("cijeli model, rano", "#D9480F"),
-        "learn-full-lr2e-5-norep": ("cijeli model, bez replaya", "#F0B35E"),
-    }
-    # oznacene tocke: (serija, korak, tekst, pomak)
-    marks = [
-        ("learn-emb-lr1e-4", 250, "ugradnja\nkorak 250", (8, -8)),
-        ("learn-adapter-lr1e-4", 750, "adapter\nkorak 750", (8, -22)),
-        ("learn-full-lr2e-5-early", 1000, "cijeli model\nkorak 1000", (-8, 12)),
-        ("learn-full-lr2e-5-norep", 500, "bez replaya\nkorak 500", (8, 8)),
+            if m:
+                key = "zero" if m.group(2) == "zero-shot" else (name, int(m.group(2)))
+                means[key] = (float(m.group(3)), float(m.group(4)))
+    rows_src = json.loads((DC / "outputs" / "progress" / "personalizacija-retci.json").read_text())
+    levels = [
+        ("ref", "Tvoj pravi rukopis", "(uzorak iz bilješki, drugi tekst)", INK, None),
+        ("zero", "Bez treniranja  (zadano)", "model samo gleda jedan tvoj redak", "#1F2937", "zero"),
+        ("emb", "Lagano", "uči se samo vektor stila, 250 koraka", "#2F4B9A", ("learn-emb-lr1e-4", 250)),
+        ("adapter", "Srednje", "mali adapter, 750 koraka", "#0F766E", ("learn-adapter-lr1e-4", 750)),
+        ("full", "Jako", "dotreniran cijeli model, 1000 koraka", "#D9480F", ("learn-full-lr2e-5-early", 1000)),
     ]
-    # Jasnija verzija: obje osi u %, "bolje" je gore-desno, po jedna istaknuta tocka po metodi.
-    def pct(cer, cos):
-        return (1.0 - cer) * 100.0, cos * 100.0
-
-    fig, ax = plt.subplots(figsize=(W, 5.9))
-    ax.set_xlim(72, 101)
-    ax.set_ylim(54, 77)
-    # ciljni kut: citljivo kao bez treniranja i slicno kao najjace dotreniranje
-    ax.add_patch(plt.Rectangle((97, 72), 4, 5, color="#0F766E", alpha=0.10, zorder=0, lw=0))
-    ax.text(100.6, 76.4, "cilj:\nčitljivo i\nnalik rukopisu", ha="right", va="top", fontsize=8.5,
-            color="#0F766E", fontweight="bold")
-    # sve kontrolne tocke, blijedo
-    for name, pts in series.items():
-        xs, ys = zip(*(pct(p[1], p[2]) for p in pts))
-        ax.scatter(xs, ys, color=C_AUX, s=14, alpha=0.45, zorder=2, lw=0)
-    ax.scatter([], [], color=C_AUX, s=14, alpha=0.6, label="ostale kontrolne točke treninga")
-    # istaknute tocke: kratka objasnjenja
-    picks = [
-        (None, None, "bez treniranja (zadano)", INK, "D", (-12, 0)),
-        ("learn-emb-lr1e-4", 250, "lagano: uči se samo\nvektor stila", "#2F4B9A", "o", (10, -2)),
-        ("learn-adapter-lr1e-4", 750, "srednje: mali adapter", "#0F766E", "o", (10, -4)),
-        ("learn-full-lr2e-5-early", 1000, "jako: dotreniran\ncijeli model", "#D9480F", "o", (10, -6)),
-    ]
-    pts_xy = []
-    for name, step, text, col, mk, off in picks:
-        if name is None:
-            cer, cos = zero
-        else:
-            q = next(q for q in series[name] if q[0] == step)
-            cer, cos = q[1], q[2]
-        x, y = pct(cer, cos)
-        pts_xy.append((x, y))
-        ax.scatter([x], [y], color=col, s=120 if mk == "D" else 95, marker=mk, edgecolor="white", lw=1.5, zorder=5)
-        ax.annotate(f"{text}\n{x:.1f} % čitljivo · {y:.0f} % slično", (x, y), xytext=off,
-                    textcoords="offset points", fontsize=8.5, color=INK,
-                    ha="right" if off[0] < 0 else "left", va="center",
-                    bbox=dict(fc="white", ec="none", pad=1.5, alpha=0.85), zorder=6)
-    # put kompromisa
-    xs, ys = zip(*pts_xy)
-    ax.plot(xs, ys, color=INK, lw=1.2, ls="--", alpha=0.5, zorder=3)
-    ax.annotate("", xy=pts_xy[-1], xytext=pts_xy[0],
-                arrowprops=dict(arrowstyle="-|>", color=MUTED, lw=0, alpha=0))
-
-    ax.set_xlabel("čitljivost: % znakova koje prepoznavač točno pročita  (desno = bolje)")
-    ax.set_ylabel("sličnost tvom rukopisu, %  (gore = bolje)")
-    ax.set_title("Pisanje teksta tvojim rukopisom: čitljivost ili sličnost", pad=30)
-    ax.text(0, 1.02, "Što se model više uči na tvom rukopisu, stil mu je sličniji, ali sve češće griješi slova.\n"
-            "Nijedna metoda ne ulazi u zeleni kut, zato je zadano pisanje bez treniranja.",
-            transform=ax.transAxes, fontsize=9, color=MUTED, va="bottom")
-    ax.legend(loc="lower left", fontsize=8)
-    fig.text(0.01, 0.01, "Scrawler, isti testni retci. Sličnost = kosinus stilskih vektora; čitljivost = 1 − CER.",
-             fontsize=7.5, color=MUTED)
-    fig.tight_layout(rect=(0, 0.03, 1, 1))
+    fig = plt.figure(figsize=(W, 7.4))
+    gs = fig.add_gridspec(len(levels), 2, width_ratios=[3.3, 1.0], hspace=0.55, wspace=0.05,
+                          left=0.02, right=0.98, top=0.86, bottom=0.08)
+    fig.text(0.02, 0.965, "Isti redak, sve više učenja na tvom rukopisu", fontsize=13, fontweight="bold", color=INK)
+    fig.text(0.02, 0.915, "Što se model više uči na tvom rukopisu, slova sve više nalikuju tvojima, ali ih je teže pročitati.\n"
+             "Zato DeepCursive zadano piše bez treniranja.", fontsize=9, color=MUTED, va="center")
+    fig.text(0.775, 0.875, "čitljivost        sličnost", fontsize=8.5, color=MUTED)
+    for i, (key, title, sub, col, mkey) in enumerate(levels):
+        ax = fig.add_subplot(gs[i, 0])
+        strokes = rows_src["ref_strokes"] if key == "ref" else rows_src["rows"][key]["strokes"]
+        for st in strokes:
+            st = np.asarray(st)
+            if len(st):
+                ax.plot(st[:, 0], -st[:, 1], color=INK, lw=1.5, solid_capstyle="round")
+        ax.set_aspect("equal")
+        ax.axis("off")
+        ax.set_title(f"{title}   ", loc="left", fontsize=10, fontweight="bold", color=col, pad=2)
+        ax.text(0.0, 1.0, " " * (len(title) * 2 + 6) + sub, transform=ax.transAxes, fontsize=8.5, color=MUTED,
+                va="bottom")
+        bx = fig.add_subplot(gs[i, 1])
+        bx.axis("off")
+        if mkey is None:
+            continue
+        cer, cos = means[mkey]
+        vals = [(1 - cer) * 100, cos * 100]
+        for j, (v, lo, hi) in enumerate(zip(vals, (0, 0), (100, 100))):
+            frac = (v - lo) / (hi - lo)
+            x0 = j * 0.52
+            bx.add_patch(plt.Rectangle((x0, 0.35), 0.44, 0.3, color=GRID, lw=0))
+            bx.add_patch(plt.Rectangle((x0, 0.35), 0.44 * max(0.02, min(1, frac)), 0.3, color=col, lw=0))
+            bx.text(x0 + 0.22, 0.05, f"{v:.0f} %" if j else f"{v:.1f} %", ha="center", va="center", fontsize=9,
+                    color=INK, fontweight="bold")
+        bx.set_xlim(0, 1)
+        bx.set_ylim(0, 1)
+    fig.text(0.02, 0.012, "Rečenica: \"" + rows_src["text"] + "\" (sjeme 1, najbolji od 4).\n"
+             "Brojke su prosjek 10 rečenica: čitljivost = % znakova koje prepoznavač točno pročita; "
+             "sličnost = kosinus stilskih vektora s tvojim rukopisom.", fontsize=7, color=MUTED)
     save(fig, "04-personalizacija-teksta.png")
-    return zero, series
+    return means
 
 
 # --- 5. isti izraz kroz generacije --------------------------------------------
