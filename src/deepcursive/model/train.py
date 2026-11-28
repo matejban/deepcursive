@@ -169,7 +169,15 @@ def _to_device(batch: dict[str, np.ndarray], device: torch.device) -> dict[str, 
 
 
 def load_checkpoint_model(path: Path, device: torch.device | str = "cpu") -> tuple[InkTransformer, InkCodec, LatexVocab, dict]:
-    """Build a model from a checkpoint (``last.pt`` or ``best.pt``) for inference."""
+    """Build a model from a checkpoint for inference.
+
+    ``path`` is a training checkpoint (``last.pt`` / ``best.pt``), or a published
+    export: ``model.safetensors`` with its ``config.json`` next to it, or the
+    directory holding both (the Hugging Face layout of ``download-models``).
+    """
+    path = Path(path)
+    if path.is_dir() or path.suffix == ".safetensors":
+        return _load_safetensors_export(path, device)
     checkpoint = torch.load(path, map_location="cpu", weights_only=False)
     codec = InkCodec.from_config(checkpoint["codec"])
     vocab = LatexVocab(checkpoint["latex_vocab"])
@@ -177,6 +185,27 @@ def load_checkpoint_model(path: Path, device: torch.device | str = "cpu") -> tup
     model.load_state_dict(checkpoint["model"])
     model.to(device).eval()
     return model, codec, vocab, checkpoint
+
+
+def _load_safetensors_export(
+    path: Path, device: torch.device | str = "cpu"
+) -> tuple[InkTransformer, InkCodec, LatexVocab, dict]:
+    from safetensors.torch import load_file
+
+    weights = path / "model.safetensors" if path.is_dir() else path
+    config_path = weights.parent / "config.json"
+    if not weights.is_file() or not config_path.is_file():
+        raise FileNotFoundError(
+            f"expected model.safetensors and config.json in {weights.parent} "
+            "(re-run 'deepcursive download-models --force')"
+        )
+    config = json.loads(config_path.read_text(encoding="utf-8"))
+    codec = InkCodec.from_config(config["codec"])
+    vocab = LatexVocab(config["latex_vocab"])
+    model = InkTransformer(ModelConfig(**config["model_config"]), codec)
+    model.load_state_dict(load_file(str(weights)))
+    model.to(device).eval()
+    return model, codec, vocab, config
 
 
 @torch.no_grad()

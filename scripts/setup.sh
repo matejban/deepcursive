@@ -22,7 +22,7 @@ DATA_DIR="${DEEPCURSIVE_DATA:-$REPO_ROOT/data}"
 PYTHON_OVERRIDE="${PYTHON:-}"
 EVAL_PYTHON_OVERRIDE=""
 WITH_MODEL=0
-MODEL_NAME="s-nosynth"
+MODEL_NAME="m-nosynth"
 WITH_SCRAWLER=0
 INCLUDE_ZEBORNITO=1
 WITH_REMARKABLE=0
@@ -48,7 +48,9 @@ Options:
   --no-zebornito          Skip owner handwriting style pack 'zebornito'
   --with-model            Also install PyTorch, download formula model weights,
                           and create .venv-eval (TexTeller verification judge)
-  --model s-nosynth|m     Formula model checkpoint for --with-model (default: s-nosynth)
+  --model m-nosynth|s-nosynth|m
+                          Formula model for --with-model (default: m-nosynth,
+                          from Hugging Face; s-nosynth and m are legacy Release archives)
   --with-scrawler         Also install PyTorch + huggingface_hub, clone
                           Levos06/Scrawler-open into <data>/ext/Scrawler-open,
                           download its --bilingual weights, and run 'npm ci' in
@@ -80,10 +82,10 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     --model)
-      [[ $# -ge 2 ]] || { echo "error: --model requires a value (s-nosynth|m)" >&2; exit 2; }
+      [[ $# -ge 2 ]] || { echo "error: --model requires a value (m-nosynth|s-nosynth|m)" >&2; exit 2; }
       case "$2" in
-        s-nosynth|m) MODEL_NAME="$2" ;;
-        *) echo "error: --model must be 's-nosynth' or 'm', got '$2'" >&2; exit 2 ;;
+        m-nosynth|s-nosynth|m) MODEL_NAME="$2" ;;
+        *) echo "error: --model must be 'm-nosynth', 's-nosynth' or 'm', got '$2'" >&2; exit 2 ;;
       esac
       WITH_MODEL=1
       shift 2
@@ -458,7 +460,9 @@ if [[ "$WITH_MODEL" -eq 1 ]]; then
       MOD_ARGS+=(--force)
     fi
     "$VENV_DIR/bin/deepcursive" "${MOD_ARGS[@]}"
-    if [[ "$MODEL_NAME" == "s-nosynth" ]]; then
+    if [[ "$MODEL_NAME" == "m-nosynth" ]]; then
+      record_action "formula model (m-nosynth): ready ($(size_of "$DATA_DIR/models/formula-m-nosynth"))"
+    elif [[ "$MODEL_NAME" == "s-nosynth" ]]; then
       record_action "formula model (s-nosynth): ready ($(size_of "$DATA_DIR/runs/abl-s-nosynth"))"
     else
       record_action "formula model (m): ready ($(size_of "$DATA_DIR/runs/full-v2-m"))"
@@ -571,6 +575,7 @@ if [[ "$DRY_RUN" -eq 0 ]]; then
   [[ -d "$DATA_DIR/styles/generic-excerpt" ]] && printf "  %-36s %s\n" "data/styles/generic-excerpt" "$(size_of "$DATA_DIR/styles/generic-excerpt")"
   [[ -d "$DATA_DIR/styles/zebornito" ]] && printf "  %-36s %s\n" "data/styles/zebornito" "$(size_of "$DATA_DIR/styles/zebornito")"
   [[ -d "$DATA_DIR/mathwriting-2024" ]] && printf "  %-36s %s\n" "data/mathwriting-2024" "$(size_of "$DATA_DIR/mathwriting-2024")"
+  [[ -d "$DATA_DIR/models/formula-m-nosynth" ]] && printf "  %-36s %s\n" "data/models/formula-m-nosynth" "$(size_of "$DATA_DIR/models/formula-m-nosynth")"
   [[ -d "$DATA_DIR/runs/abl-s-nosynth" ]] && printf "  %-36s %s\n" "data/runs/abl-s-nosynth" "$(size_of "$DATA_DIR/runs/abl-s-nosynth")"
   [[ -d "$DATA_DIR/runs/full-v2-m" ]] && printf "  %-36s %s\n" "data/runs/full-v2-m" "$(size_of "$DATA_DIR/runs/full-v2-m")"
   [[ -d "$DATA_DIR/ext/Scrawler-open" ]] && printf "  %-36s %s\n" "data/ext/Scrawler-open" "$(size_of "$DATA_DIR/ext/Scrawler-open")"

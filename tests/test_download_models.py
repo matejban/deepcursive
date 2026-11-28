@@ -36,6 +36,12 @@ from deepcursive.models_download import (
 from deepcursive.symbols import SymbolBank, build_generic_bank
 
 
+@pytest.fixture(autouse=True)
+def _offline_hub(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Point the Hugging Face endpoint at an empty local dir so no test reaches the network."""
+    monkeypatch.setenv("DEEPCURSIVE_HF_ENDPOINT", str(tmp_path / "no-hub"))
+
+
 def _make_tar_gz(path: Path, files: dict[str, bytes]) -> str:
     """Create a ``.tar.gz`` archive from ``{arcname: content}`` and return its sha256."""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -137,8 +143,8 @@ def test_download_from_local_dir_and_idempotency(tmp_path: Path, synthetic_bank:
 
     _populate_fake_release(release_dir, synthetic_bank)
 
-    # Default model (s-nosynth) via --base-url local directory
-    rc = cli.main(["download-models", "--dest", str(dest), "--base-url", str(release_dir)])
+    # Legacy Release model (s-nosynth) via --base-url local directory
+    rc = cli.main(["download-models", "--model", "s-nosynth", "--dest", str(dest), "--base-url", str(release_dir)])
     assert rc == 0
     out = capsys.readouterr().out
     assert "downloaded" in out
@@ -149,14 +155,16 @@ def test_download_from_local_dir_and_idempotency(tmp_path: Path, synthetic_bank:
 
     # Re-running is idempotent and does not re-download
     (dest / "runs" / "abl-s-nosynth" / "last.pt").write_bytes(b"modified-local")
-    rc2 = cli.main(["download-models", "--dest", str(dest), "--base-url", str(release_dir)])
+    rc2 = cli.main(["download-models", "--model", "s-nosynth", "--dest", str(dest), "--base-url", str(release_dir)])
     assert rc2 == 0
     out2 = capsys.readouterr().out
     assert "already present" in out2
     assert (dest / "runs" / "abl-s-nosynth" / "last.pt").read_bytes() == b"modified-local"
 
     # --force overwrites with fresh archive contents
-    rc3 = cli.main(["download-models", "--dest", str(dest), "--base-url", str(release_dir), "--force"])
+    rc3 = cli.main(
+        ["download-models", "--model", "s-nosynth", "--dest", str(dest), "--base-url", str(release_dir), "--force"]
+    )
     assert rc3 == 0
     assert (dest / "runs" / "abl-s-nosynth" / "last.pt").read_bytes() == b"fake-s-checkpoint"
     assert sentinel.read_text(encoding="utf-8") == "untouched"
@@ -222,7 +230,7 @@ def test_checksum_mismatch_rejected(tmp_path: Path, synthetic_bank: SymbolBank, 
         download_assets(["s-nosynth"], dest=dest, base_url=str(release_dir))
     assert not (dest / "runs" / "abl-s-nosynth" / "last.pt").exists()
 
-    rc = cli.main(["download-models", "--dest", str(dest), "--base-url", str(release_dir)])
+    rc = cli.main(["download-models", "--model", "s-nosynth", "--dest", str(dest), "--base-url", str(release_dir)])
     assert rc == EXIT_CHECKSUM_ERROR
     assert "SHA-256 mismatch" in capsys.readouterr().err
 
@@ -233,7 +241,7 @@ def test_missing_checksums_file_fails_unless_no_verify(tmp_path: Path, synthetic
     _populate_fake_release(release_dir, synthetic_bank)
     (release_dir / CHECKSUMS_FILENAME).unlink()
 
-    rc = cli.main(["download-models", "--dest", str(dest), "--base-url", str(release_dir)])
+    rc = cli.main(["download-models", "--model", "s-nosynth", "--dest", str(dest), "--base-url", str(release_dir)])
     assert rc == EXIT_CHECKSUM_ERROR
     err = capsys.readouterr().err
     assert CHECKSUMS_FILENAME in err
@@ -241,7 +249,7 @@ def test_missing_checksums_file_fails_unless_no_verify(tmp_path: Path, synthetic
     assert not (dest / "runs" / "abl-s-nosynth" / "last.pt").exists()
 
     # Explicitly bypassing verification with --no-verify succeeds.
-    rc_ok = cli.main(["download-models", "--dest", str(dest), "--base-url", str(release_dir), "--no-verify"])
+    rc_ok = cli.main(["download-models", "--model", "s-nosynth", "--dest", str(dest), "--base-url", str(release_dir), "--no-verify"])
     assert rc_ok == 0
     out = capsys.readouterr().out
     assert "unverified (--no-verify)" in out
@@ -456,8 +464,85 @@ def test_download_via_mocked_gh_cli(
 def test_download_fails_cleanly_without_gh(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys):
     monkeypatch.delenv(ENV_RELEASE_URL, raising=False)
     monkeypatch.setattr("shutil.which", lambda _: None)
-    rc = cli.main(["download-models", "--dest", str(tmp_path / "data")])
+    rc = cli.main(["download-models", "--model", "s-nosynth", "--dest", str(tmp_path / "data")])
     assert rc == 1
     err = capsys.readouterr().err
     assert "gh" in err
     assert "DEEPCURSIVE_RELEASE_URL" in err
+
+
+# ---------------------------------------------------------------------------
+# Hugging Face models (pinned revision + hard-coded SHA-256)
+# ---------------------------------------------------------------------------
+
+
+def _fake_hub(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, dict[str, bytes]]:
+    from deepcursive import models_download as md
+
+    mirror = tmp_path / "hf-mirror"
+    mirror.mkdir()
+    files = {"config.json": b'{"fake": true}\n', "model.safetensors": b"fake-weights"}
+    for name, data in files.items():
+        (mirror / name).write_bytes(data)
+    real = md.HUB_MODELS["m-nosynth"]
+    fake = md.HubModel(
+        key=real.key, repo=real.repo, revision=real.revision, prefix=real.prefix,
+        files=tuple((n, sha256_file(mirror / n)) for n in files),
+        marker=real.marker, description=real.description,
+        license_name=real.license_name, license_note=real.license_note,
+    )
+    monkeypatch.setitem(md.HUB_MODELS, "m-nosynth", fake)
+    monkeypatch.setenv(md.ENV_HF_ENDPOINT, str(mirror))
+    return mirror, files
+
+
+def test_default_model_is_m_nosynth_from_hub(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys):
+    _, files = _fake_hub(tmp_path, monkeypatch)
+    dest = tmp_path / "data"
+    rc = cli.main(["download-models", "--dest", str(dest)])
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "m-nosynth: downloaded" in out and "sha256 ok" in out
+    for name, data in files.items():
+        assert (dest / "models" / "formula-m-nosynth" / name).read_bytes() == data
+    assert not list(dest.glob("deepcursive-hf-*")), "temporary download dir must be cleaned up"
+
+    rc2 = cli.main(["download-models", "--dest", str(dest)])
+    assert rc2 == 0
+    assert "already present" in capsys.readouterr().out
+
+    monkeypatch.delenv("DEEPCURSIVE_FORMULA_CHECKPOINT", raising=False)
+    monkeypatch.setenv("DEEPCURSIVE_DATA", str(dest))
+    assert resolve_checkpoint_path() == dest / "models" / "formula-m-nosynth" / "model.safetensors"
+    # A local training checkpoint of the same model still wins.
+    best = dest / "runs" / "full-v2-m-nosynth" / "last.pt"
+    best.parent.mkdir(parents=True)
+    best.write_bytes(b"x")
+    assert resolve_checkpoint_path() == best
+
+
+def test_hub_checksum_mismatch_leaves_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys):
+    mirror, _ = _fake_hub(tmp_path, monkeypatch)
+    (mirror / "model.safetensors").write_bytes(b"tampered")
+    dest = tmp_path / "data"
+    rc = cli.main(["download-models", "--model", "m-nosynth", "--dest", str(dest)])
+    assert rc == EXIT_CHECKSUM_ERROR
+    assert "SHA-256 mismatch" in capsys.readouterr().err
+    assert not (dest / "models" / "formula-m-nosynth").exists()
+    assert not list(dest.glob("deepcursive-hf-*"))
+
+
+def test_hub_rejects_plain_http_endpoint(tmp_path: Path):
+    from deepcursive.models_download import download_hub_model
+
+    with pytest.raises(DownloadError, match="non-HTTPS"):
+        download_hub_model("m-nosynth", dest=tmp_path, endpoint="http://example.com")
+
+
+def test_hub_model_pins_revision_and_digests():
+    from deepcursive.models_download import HUB_MODELS
+
+    model = HUB_MODELS["m-nosynth"]
+    assert len(model.revision) == 40
+    assert {name for name, _ in model.files} == {"config.json", "model.safetensors"}
+    assert all(len(digest) == 64 for _, digest in model.files)

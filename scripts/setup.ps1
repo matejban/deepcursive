@@ -29,8 +29,8 @@ Never requires Administrator privileges and never deletes existing files in data
 [CmdletBinding()]
 param(
     [switch]$WithModel,
-    [ValidateSet("s-nosynth", "m")]
-    [string]$Model = "s-nosynth",
+    [ValidateSet("m-nosynth", "s-nosynth", "m")]
+    [string]$Model = "m-nosynth",
     [switch]$WithScrawler,
     [switch]$NoZebornito,
     [switch]$WithRemarkable,

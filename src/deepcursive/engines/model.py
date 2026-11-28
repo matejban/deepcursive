@@ -73,6 +73,8 @@ DEFAULT_CHECKPOINT_REL = Path("runs") / "full-v2-s" / "last.pt"
 # Best measured model first (1,000 MathWriting formulas, TexTeller judge):
 # M without synthetic data CER 0.029 / 0 unfinished, S without synthetic 0.038.
 BEST_CHECKPOINT_REL = Path("runs") / "full-v2-m-nosynth" / "last.pt"
+# Same weights as BEST_CHECKPOINT_REL, published on Hugging Face (``deepcursive download-models``).
+HUB_CHECKPOINT_REL = Path("models") / "formula-m-nosynth" / "model.safetensors"
 PREFERRED_CHECKPOINT_REL = Path("runs") / "abl-s-nosynth" / "last.pt"
 FALLBACK_M_CHECKPOINT_REL = Path("runs") / "full-v2-m" / "last.pt"
 DEFAULT_CACHE_REL = Path("cache") / "formula-model"
@@ -123,10 +125,12 @@ def resolve_checkpoint_path(checkpoint: str | Path | None = None) -> Path:
     1. explicit ``checkpoint`` argument
     2. ``DEEPCURSIVE_FORMULA_CHECKPOINT`` environment variable
     3. ``$DEEPCURSIVE_DATA/runs/full-v2-m-nosynth/last.pt`` if it exists (best)
-    4. ``$DEEPCURSIVE_DATA/runs/abl-s-nosynth/last.pt`` if it exists
-    5. ``$DEEPCURSIVE_DATA/runs/full-v2-s/last.pt`` if it exists
-    6. ``$DEEPCURSIVE_DATA/runs/full-v2-m/last.pt`` if it exists
-    7. ``$DEEPCURSIVE_DATA/runs/full-v2-s/last.pt`` (default path)
+    4. ``$DEEPCURSIVE_DATA/models/formula-m-nosynth/model.safetensors`` if it
+       exists (the same model from Hugging Face, ``deepcursive download-models``)
+    5. ``$DEEPCURSIVE_DATA/runs/abl-s-nosynth/last.pt`` if it exists
+    6. ``$DEEPCURSIVE_DATA/runs/full-v2-s/last.pt`` if it exists
+    7. ``$DEEPCURSIVE_DATA/runs/full-v2-m/last.pt`` if it exists
+    8. ``$DEEPCURSIVE_DATA/runs/full-v2-s/last.pt`` (default path)
     """
     if checkpoint is not None:
         return Path(checkpoint).expanduser()
@@ -137,6 +141,9 @@ def resolve_checkpoint_path(checkpoint: str | Path | None = None) -> Path:
     best = root / BEST_CHECKPOINT_REL
     if best.is_file():
         return best
+    hub = root / HUB_CHECKPOINT_REL
+    if hub.is_file() and (hub.parent / "config.json").is_file():
+        return hub
     preferred = root / PREFERRED_CHECKPOINT_REL
     if preferred.is_file():
         return preferred
@@ -722,8 +729,13 @@ class ModelEngine:
             from ..model.train import load_checkpoint_model, pick_device
 
             ckpt_path = resolve_checkpoint_path(checkpoint)
+            if ckpt_path.is_dir() and (ckpt_path / "model.safetensors").is_file():
+                ckpt_path = ckpt_path / "model.safetensors"
             if not ckpt_path.is_file():
-                raise FileNotFoundError(f"formula model checkpoint not found: {ckpt_path}")
+                raise FileNotFoundError(
+                    f"formula model checkpoint not found: {ckpt_path} "
+                    "(run 'deepcursive download-models' to fetch it from Hugging Face)"
+                )
             torch_device = pick_device(resolved_device)
             loaded_model, loaded_codec, loaded_vocab, _ = load_checkpoint_model(ckpt_path, device=torch_device)
             self.checkpoint_path = ckpt_path

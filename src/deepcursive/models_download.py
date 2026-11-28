@@ -1,9 +1,15 @@
-"""Download model weights and style packs from a private GitHub Release or URL.
+"""Download model weights (Hugging Face) and style packs (GitHub Release or URL).
 
 Subcommand:
-    deepcursive download-models [--model s-nosynth|m] [--symbols] [--with-zebornito] [--dest DIR]
+    deepcursive download-models [--model m-nosynth|s-nosynth|m] [--symbols] [--with-zebornito] [--dest DIR]
 
-Sources (in order of precedence):
+Formula model ``m-nosynth`` (the default model) comes from the public Hugging
+Face repo ``mbanban/deepcursive-formula-m`` at a pinned revision, and every
+file is checked against a SHA-256 digest hard-coded below. Set
+``$DEEPCURSIVE_HF_ENDPOINT`` to a mirror URL or a local directory to override
+the endpoint.
+
+Release archives (symbols, styles, legacy checkpoints) come from, in order of precedence:
 1. ``--base-url`` or ``$DEEPCURSIVE_RELEASE_URL`` (``https://``, ``http://``,
    ``file://``, or a local directory path)
 2. Private GitHub Release of ``matejban/deepcursive`` (tag ``mcp-beta`` by
@@ -115,14 +121,54 @@ ASSETS: dict[str, ReleaseAsset] = {
     ),
 }
 
-MODEL_CHOICES: tuple[str, ...] = ("s-nosynth", "m")
+@dataclass(frozen=True)
+class HubModel:
+    """A formula model published on the Hugging Face Hub at a pinned revision."""
+
+    key: str
+    repo: str
+    revision: str
+    prefix: str
+    files: tuple[tuple[str, str], ...]  # (filename, sha256)
+    marker: str
+    description: str
+    license_name: str
+    license_note: str
+
+    @property
+    def filename(self) -> str:
+        return f"{self.repo}@{self.revision[:7]}"
+
+
+ENV_HF_ENDPOINT = "DEEPCURSIVE_HF_ENDPOINT"
+DEFAULT_HF_ENDPOINT = "https://huggingface.co"
+
+HUB_MODELS: dict[str, HubModel] = {
+    "m-nosynth": HubModel(
+        key="m-nosynth",
+        repo="mbanban/deepcursive-formula-m",
+        revision="d037b4436acc38f7294e2d36b63b74a1dcf80036",
+        prefix="models/formula-m-nosynth",
+        files=(
+            ("config.json", "e5caa73a4e90f6696836550423a721834db62ca1aebcdcf7e81c93747c8138ec"),
+            ("model.safetensors", "92e8a9ef8fae1ef3037c150979e69ace2488fdb74c3e2ff403c1cbe342ef52a2"),
+        ),
+        marker="models/formula-m-nosynth/model.safetensors",
+        description="Formula model M without synthetic data (best: CER 0.029), from Hugging Face",
+        license_name="CC BY-NC-SA 4.0",
+        license_note="Trained on Google MathWriting; non-commercial use only.",
+    ),
+}
+
+DEFAULT_MODEL = "m-nosynth"
+MODEL_CHOICES: tuple[str, ...] = ("m-nosynth", "s-nosynth", "m")
 
 
 @dataclass(frozen=True)
 class DownloadResult:
     """Outcome for a single requested release asset."""
 
-    asset: ReleaseAsset
+    asset: ReleaseAsset | HubModel
     status: str  # "downloaded", "already_present", "would_download"
     target_dir: Path
     size_bytes: int
@@ -614,11 +660,64 @@ def download_assets(
     return results
 
 
+def download_hub_model(
+    key: str,
+    *,
+    dest: Path | None = None,
+    endpoint: str | None = None,
+    force: bool = False,
+    dry_run: bool = False,
+    verify_checksums: bool = True,
+) -> DownloadResult:
+    """Download one pinned Hugging Face model into ``<dest>/<prefix>/``.
+
+    Files are fetched into a temporary directory, checked against the pinned
+    SHA-256 digests, and only then moved into place, so a failed or corrupted
+    download never leaves a half-written model behind.
+    """
+    if key not in HUB_MODELS:
+        raise ValueError(f"unknown hub model {key!r}; expected one of {sorted(HUB_MODELS)}")
+    model = HUB_MODELS[key]
+    dest_root = Path(dest).expanduser() if dest is not None else data_dir()
+    target_dir = dest_root / model.prefix
+    if not force and all((target_dir / name).is_file() for name, _ in model.files):
+        return DownloadResult(model, "already_present", target_dir, dir_size_bytes(target_dir))
+    if dry_run:
+        return DownloadResult(model, "would_download", target_dir, 0)
+
+    base = (endpoint or os.environ.get(ENV_HF_ENDPOINT, "").strip() or DEFAULT_HF_ENDPOINT).rstrip("/")
+    local = _resolve_local_base(base)
+    if local is None:
+        parsed = urllib.parse.urlparse(base)
+        if parsed.scheme != "https" and (parsed.hostname or "") not in ("localhost", "127.0.0.1"):
+            raise DownloadError(f"refusing non-HTTPS Hugging Face endpoint: {base}")
+        base = f"{base}/{model.repo}/resolve/{model.revision}"
+
+    dest_root.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="deepcursive-hf-", dir=dest_root) as tmp:
+        tmp_dir = Path(tmp)
+        for name, expected in model.files:
+            part = tmp_dir / name
+            _download_from_base_url(base, name, part)
+            if verify_checksums:
+                actual = sha256_file(part)
+                if actual != expected:
+                    raise ChecksumError(
+                        f"SHA-256 mismatch for {model.repo}/{name}: expected {expected}, got {actual}"
+                    )
+        target_dir.mkdir(parents=True, exist_ok=True)
+        for name, _ in model.files:
+            os.replace(tmp_dir / name, target_dir / name)
+    return DownloadResult(
+        model, "downloaded", target_dir, dir_size_bytes(target_dir), checksum_verified=verify_checksums
+    )
+
+
 def resolve_requested_assets(args: argparse.Namespace) -> list[str]:
     """Compute the ordered list of asset keys requested by CLI arguments."""
     keys: list[str] = []
     if getattr(args, "all", False):
-        keys.extend(["generic-symbols", "zebornito", "s-nosynth", "m"])
+        keys.extend(["generic-symbols", "zebornito", DEFAULT_MODEL])
     if getattr(args, "symbols", False):
         keys.append("generic-symbols")
     model = getattr(args, "model", None)
@@ -627,7 +726,7 @@ def resolve_requested_assets(args: argparse.Namespace) -> list[str]:
     if getattr(args, "with_zebornito", False):
         keys.append("zebornito")
     if not keys:
-        keys.append("s-nosynth")
+        keys.append(DEFAULT_MODEL)
     return list(dict.fromkeys(keys))
 
 
@@ -635,13 +734,16 @@ def add_cli_command(sub) -> None:
     """Register ``deepcursive download-models`` on the top-level subparser."""
     p = sub.add_parser(
         "download-models",
-        help="download model weights and style packs from the private GitHub Release or URL",
+        help="download formula model weights (Hugging Face) and style packs (GitHub Release or URL)",
     )
     p.add_argument(
         "--model",
         choices=MODEL_CHOICES,
         default=None,
-        help="formula model checkpoint to download (default: s-nosynth when no other pack is chosen)",
+        help=(
+            f"formula model to download (default: {DEFAULT_MODEL} from Hugging Face when no other pack "
+            "is chosen; s-nosynth and m are legacy Release archives)"
+        ),
     )
     p.add_argument(
         "--symbols",
@@ -656,7 +758,10 @@ def add_cli_command(sub) -> None:
     p.add_argument(
         "--all",
         action="store_true",
-        help="download generic symbols, style 'zebornito', and both formula models (s-nosynth and m)",
+        help=(
+            f"download generic symbols, style 'zebornito', and formula model {DEFAULT_MODEL} "
+            f"(Hugging Face; offline: set ${ENV_HF_ENDPOINT} to a directory with its files)"
+        ),
     )
     p.add_argument(
         "--dest",
@@ -704,6 +809,10 @@ def add_cli_command(sub) -> None:
 def run_cli_download_models(args: argparse.Namespace) -> int:
     """Execute ``deepcursive download-models``."""
     if getattr(args, "list", False):
+        print("Formula models on Hugging Face:")
+        for model in HUB_MODELS.values():
+            print(f"  {model.key:<16} {model.filename:<38} [{model.license_name}]")
+            print(f"      -> <data>/{model.prefix}/  ({model.description})")
         print("Available DeepCursive release assets:")
         for asset in ASSETS.values():
             print(f"  {asset.key:<16} {asset.filename:<38} [{asset.license_name}]")
@@ -718,17 +827,37 @@ def run_cli_download_models(args: argparse.Namespace) -> int:
     source_desc = base_url if base_url else f"GitHub Release {repo}@{tag} (via gh)"
     verify_checksums = not bool(getattr(args, "no_verify", False))
 
+    hub_keys = [k for k in keys if k in HUB_MODELS]
+    release_keys = [k for k in keys if k not in HUB_MODELS]
+    if not release_keys:
+        source_desc = f"Hugging Face ({os.environ.get(ENV_HF_ENDPOINT, '').strip() or DEFAULT_HF_ENDPOINT})"
+    elif hub_keys:
+        source_desc += " + Hugging Face"
     try:
-        results = download_assets(
-            keys,
-            dest=dest,
-            repo=repo,
-            tag=tag,
-            base_url=base_url,
-            force=bool(args.force),
-            dry_run=bool(args.dry_run),
-            verify_checksums=verify_checksums,
-        )
+        results = []
+        if release_keys:
+            results.extend(
+                download_assets(
+                    release_keys,
+                    dest=dest,
+                    repo=repo,
+                    tag=tag,
+                    base_url=base_url,
+                    force=bool(args.force),
+                    dry_run=bool(args.dry_run),
+                    verify_checksums=verify_checksums,
+                )
+            )
+        for key in hub_keys:
+            results.append(
+                download_hub_model(
+                    key,
+                    dest=dest,
+                    force=bool(args.force),
+                    dry_run=bool(args.dry_run),
+                    verify_checksums=verify_checksums,
+                )
+            )
     except ChecksumError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return EXIT_CHECKSUM_ERROR
@@ -753,13 +882,14 @@ def run_cli_download_models(args: argparse.Namespace) -> int:
     if total_bytes > 0:
         print(f"installed size (selected assets): {format_size(total_bytes)}")
 
-    # Helpful hint when model 'm' was downloaded alongside 's-nosynth'.
-    if "m" in keys and not args.dry_run:
-        m_ckpt = dest / ASSETS["m"].marker
-        s_ckpt = dest / ASSETS["s-nosynth"].marker
-        if m_ckpt.is_file() and s_ckpt.is_file():
+    # Legacy Release checkpoints are only used when the default model is absent.
+    legacy = [k for k in keys if k in ("s-nosynth", "m")]
+    if legacy and not args.dry_run:
+        hub_marker = dest / HUB_MODELS[DEFAULT_MODEL].marker
+        if hub_marker.is_file():
+            ckpt = dest / ASSETS[legacy[-1]].marker
             print(
-                f"note: s-nosynth is selected by default; to use model M set "
-                f"DEEPCURSIVE_FORMULA_CHECKPOINT={m_ckpt}"
+                f"note: {DEFAULT_MODEL} is used by default when present; to use {legacy[-1]} set "
+                f"DEEPCURSIVE_FORMULA_CHECKPOINT={ckpt}"
             )
     return 0

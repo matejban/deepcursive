@@ -253,6 +253,18 @@
       "width": 1200,
       "source_images": ["~/dojo/98 Prilozi/deepcursive/trening-dosad.png"],
       "images": ["trening-model-formula.png"]
+    },
+    {
+      "id": "napredak-modela",
+      "section": "j",
+      "title": "Napredak modela formula i teksta kroz generacije",
+      "description": "Validacijski gubitak, CER i ExpRate po generaciji, benchmark pokrivenosti, kompromis personalizacije teksta i ista formula kroz pet generacija modela; crta scripts/make_progress_charts.py iz lokalnih izvještaja.",
+      "command": "PYTHONPATH=src .venv/bin/python scripts/make_progress_charts.py",
+      "mode": "static",
+      "grayscale": false,
+      "width": 1200,
+      "source_images": ["docs/gallery/progress/01-validacijski-gubitak.png", "docs/gallery/progress/02-citljivost-po-modelu.png", "docs/gallery/progress/03-pokrivenost-benchmark.png", "docs/gallery/progress/04-personalizacija-teksta.png", "docs/gallery/progress/05-isti-izraz-kroz-generacije.png"],
+      "images": ["progress/01-validacijski-gubitak.png", "progress/02-citljivost-po-modelu.png", "progress/03-pokrivenost-benchmark.png", "progress/04-personalizacija-teksta.png", "progress/05-isti-izraz-kroz-generacije.png"]
     }
   ]
 }

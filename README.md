@@ -1,6 +1,7 @@
 # DeepCursive
 
 [![tests](https://github.com/matejban/deepcursive/actions/workflows/tests.yml/badge.svg)](https://github.com/matejban/deepcursive/actions/workflows/tests.yml)
+[![Hugging Face](https://img.shields.io/badge/%F0%9F%A4%97%20model-deepcursive--formula--m-yellow)](https://huggingface.co/mbanban/deepcursive-formula-m)
 
 Pretvara Markdown i LaTeX bilješke u rukom pisane bilješke s formulama — kao vektorski PDF (samo potezi olovke, bez fontova i slika) ili uredivu reMarkable `.rmdoc` bilježnicu. Isti ulaz i isto sjeme (`--seed`) uvijek daju bajt-identičan PDF.
 
@@ -107,9 +108,12 @@ Isti niz šest formula iz `examples/formule.md`: lijevo s generičkim simbolima 
 
 ### f) Neuronski model formula (`--engine model`)
 
-Istraživački smjer u kojem cijelu formulu piše neuronski model potez po potez, a svaku generiranu formulu provjerava prepoznavač TexTeller (ako nijedan od 8 uzoraka ne prođe provjeru, automatski preuzima `mathtext`). Svih šest formula u [formule-model.pdf](docs/gallery/formule-model.pdf) napisao je model:
+Istraživački smjer u kojem cijelu formulu piše neuronski model potez po potez, a svaku generiranu formulu provjerava prepoznavač TexTeller (ako nijedan od 8 uzoraka ne prođe provjeru, automatski preuzima `mathtext`). Svih šest formula u [formule-model.pdf](docs/gallery/formule-model.pdf) napisao je model.
+
+Zadani model je **M bez sintetike** (27,4 mil. parametara, 60.000 koraka, samo ljudski rukopis iz MathWritinga): CER `0,029` na 1.000 formula u jednom pokušaju, što je bolje od ljudskog rukopisa kroz istog suca (`0,038`). Težine su javno na Hugging Faceu, [mbanban/deepcursive-formula-m](https://huggingface.co/mbanban/deepcursive-formula-m) (safetensors, CC BY-NC-SA 4.0); `download-models` ih skida s fiksne revizije i provjerava SHA-256:
 
 ```bash
+.venv/bin/deepcursive download-models            # ~110 MB u data/models/formula-m-nosynth/
 .venv/bin/deepcursive render examples/formule.md -o docs/gallery/formule-model.pdf --engine model --seed 1 --verbose
 ```
 
@@ -174,8 +178,27 @@ Kroz **Claude Code** ili **Claude Desktop** (MCP) cijeli tijek ide razgovorom:
 | --- | ---: | ---: |
 | Naš raspored + generički simboli | `0,021` | `71,8 %` |
 | Naš raspored + znakovi u stilu pisca (iz jednog retka) | `0,024` | `74,4 %` |
+| Neuronski model formula (M bez sintetike, zadani) | `0,029` | `49,6 %` |
 | Neuronski model formula (S bez sintetike) | `0,038` | `47,7 %` |
 | Ljudski rukopis (MathWriting) | `0,038` | — |
+
+#### Napredak modela formula kroz generacije
+
+Svi brojevi dolaze iz istih izvještaja: 1.000 formula iz MathWritinga, sudac TexTeller. Grafove je nacrtao `scripts/make_progress_charts.py` iz lokalnih izvještaja treninga i evaluacije, koji nisu u repou.
+
+![Ista formula kroz generacije modela](docs/gallery/progress/05-isti-izraz-kroz-generacije.png)
+
+*Ista formula s istim sjemenom kroz pet generacija modela. Sjeme je prvo od 0–9 za koje nijedan model nije dao raspadnut izlaz; ni zadnji model nije bez greške u svakom pokušaju, zato `--engine model` bira između više uzoraka.*
+
+| Čitljivost po generaciji | Benchmark pokrivenosti |
+| :---: | :---: |
+| ![CER i ExpRate po generaciji modela](docs/gallery/progress/02-citljivost-po-modelu.png) | ![Benchmark pokrivenosti po sustavu](docs/gallery/progress/03-pokrivenost-benchmark.png) |
+| M bez sintetike jedini je bolji od ljudskog rukopisa i po CER-u i po ExpRateu. | Raspored + znakovi u stilu pisca piše 74,4 % formula benchmarka; sami modeli 42–50 %. |
+
+| Validacijski gubitak | Vezani tekst: čitljivost ili sličnost stila |
+| :---: | :---: |
+| ![Validacijski gubitak glavnih treninga](docs/gallery/progress/01-validacijski-gubitak.png) | ![Kompromis personalizacije teksta](docs/gallery/progress/04-personalizacija-teksta.png) |
+| Gubici završe blizu (3,28–3,32), a CER se razlikuje i do 2,5 puta: gubitak sam ne govori koliko je rukopis čitljiv. | Svako dotreniranje na rukopisu pisca podiže sličnost stila (0,56 → 0,74), ali kvari čitljivost (CER 0,005 → 0,21). Zato je pisanje bez treniranja zadano. |
 
 #### Graf probnih treninga neuronskog modela formula
 
@@ -203,13 +226,14 @@ git clone git@github.com:matejban/deepcursive.git && cd deepcursive
 
 - Osnovni `./scripts/setup.sh` preko GitHub CLI-ja (`gh auth login`, oznaka Releasea `mcp-beta`, ili preko `DEEPCURSIVE_RELEASE_URL`) preuzima gotovu banku generičkih simbola (~1,1 MB, CC BY-NC-SA 4.0) i stil **`zebornito`** (~0,5 MB, isključuje se s `--no-zebornito`).
 - Svaka arhiva iz Releasea provjerava se prema `SHA256SUMS.txt` (bez valjanog potpisa preuzimanje staje, osim uz izričito `--no-verify`).
+- Model formula (`--with-model`) skida se s Hugging Facea i treba samo pristup `huggingface.co` (bez `gh`); izvan mreže postavi `DEEPCURSIVE_HF_ENDPOINT` na mapu s `config.json` i `model.safetensors`.
 - Ako `download-models` ne uspije (npr. `gh` nije prijavljen, Release ne postoji ili SHA-256 ne odgovara), `setup.sh` ispiše razlog i stane — nikad tiho ne kreće skidati 2,9 GB MathWritinga. Izgradnja generičkih simbola iz javnog Google MathWritinga ide samo uz izričito `./scripts/setup.sh --from-mathwriting`.
 - Skripta je idempotentna, ne traži `sudo` i ne briše postojeće datoteke u `data/`. Provjera bez izmjena: `./scripts/setup.sh --dry-run`.
 
 ### Dodatne komponente
 
 ```bash
-# Neuronski model formula (s-nosynth ~105 MB, ili --model m ~301 MB) + sudac TexTeller (.venv-eval):
+# Neuronski model formula (M bez sintetike, ~110 MB s Hugging Facea) + sudac TexTeller (.venv-eval):
 ./scripts/setup.sh --with-model
 
 # Znakovi formula u vlastitom rukopisu iz jednog retka (Scrawler-open, preuzima se s izvora):
@@ -254,7 +278,7 @@ Dostupni MCP alati su `napisi`, `popis_stilova`, `dodaj_stil`, `stanje_stila` i 
 ## Licence
 
 - **Kod u ovom repozitoriju:** **MIT** ([LICENSE](LICENSE)).
-- **Banka generičkih simbola i težine modela formula:** izvedene iz Google MathWritinga — **CC BY-NC-SA 4.0** (samo nekomercijalna uporaba uz navođenje izvora).
+- **Banka generičkih simbola i težine modela formula:** izvedene iz Google MathWritinga — **CC BY-NC-SA 4.0** (samo nekomercijalna uporaba uz navođenje izvora). Težine modela formula objavljene su na [Hugging Faceu](https://huggingface.co/mbanban/deepcursive-formula-m), ne u ovom repou.
 - **Scrawler-open:** ne isporučuje se u ovom repou ni u Release arhivama; skida se s izvora naredbom `./scripts/setup.sh --with-scrawler` (kod Apache-2.0, dvojezične težine i BRUSH samo za **nekomercijalno istraživanje**).
 - **Stil `zebornito`:** osobni rukopis autora (Matej Ban) s prijepisima, podijeljen uz izričito dopuštenje autora.
 - **Primjeri u galeriji (`docs/gallery/`):** PDF-ovi, `.rmdoc` i slike nastali su navedenim modelima i skupovima podataka, pa i za njih vrijedi **nekomercijalna uporaba** (CC BY-NC-SA 4.0).
