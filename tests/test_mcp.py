@@ -10,6 +10,7 @@ import unicodedata
 import zipfile
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from deepcursive import cli, mcp_tools, render
@@ -131,6 +132,29 @@ def test_napisi_validates_settings(tmp_path, fake_default_bank):
         mcp_tools.napisi(SAMPLE_MD, postavke={"format": "docx"}, output_dir=tmp_path)
     with pytest.raises(ValueError, match="unknown setting"):
         mcp_tools.napisi(SAMPLE_MD, postavke={"nepoznato": 1}, output_dir=tmp_path)
+
+
+def test_napisi_refuses_style_and_scrawler_ref_outside_sandbox(tmp_path, fake_default_bank):
+    allowed = tmp_path / "workspace"
+    allowed.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "text_style.json").write_text("{}", encoding="utf-8")
+    ref_outside = outside / "ref.npy"
+    np.save(ref_outside, np.zeros((3, 3), dtype=np.float32))
+
+    for bad_style in ("../outside", "../../etc", str(outside), "a/b", "..", ".hidden", "x..y"):
+        with pytest.raises(ValueError, match="not a style name"):
+            mcp_tools.napisi(SAMPLE_MD, stil=bad_style, output_dir=allowed, allowed_dirs=[allowed])
+
+    with pytest.raises(ValueError, match="outside allowed directories"):
+        mcp_tools.napisi(SAMPLE_MD, scrawler_ref=str(ref_outside), output_dir=allowed, allowed_dirs=[allowed])
+    with pytest.raises(ValueError, match="outside allowed directories"):
+        mcp_tools.napisi(SAMPLE_MD, postavke={"scrawler_ref": str(outside)}, output_dir=allowed, allowed_dirs=[allowed])
+    with pytest.raises(ValueError, match="path traversal"):
+        mcp_tools.napisi(SAMPLE_MD, scrawler_ref="../outside/ref.npy", output_dir=allowed, allowed_dirs=[allowed])
+    with pytest.raises(ValueError, match="outside allowed directories"):
+        mcp_tools.napisi(SAMPLE_MD, scrawler_ref="~/ref.npy", output_dir=allowed, allowed_dirs=[allowed])
 
 
 def test_napisi_blocks_path_traversal_and_outside_dirs(tmp_path, fake_default_bank):
@@ -518,9 +542,9 @@ def test_popis_stilova_and_dodaj_stil_stub(tmp_path, monkeypatch, synthetic_bank
     assert stilovi[0]["simboli"] == len(synthetic_bank.labels())
     assert stilovi[0]["varijante"] == len(synthetic_bank)
 
-    stub = mcp_tools.dodaj_stil("uzorak.pdf", "novi")
-    assert stub["podrzano"] is False
-    assert "nije još podržano" in stub["poruka"]
+    # dodaj_stil is now implemented (no longer a stub): missing file raises FileNotFoundError
+    with pytest.raises(FileNotFoundError, match="does not exist"):
+        mcp_tools.dodaj_stil("uzorak.pdf", "novi", allowed_dirs=[tmp_path, Path.cwd()])
 
 
 def test_cli_mcp_fails_gracefully_when_sdk_missing(monkeypatch, capsys):
@@ -576,17 +600,23 @@ def test_mcp_stdio_server_end_to_end(tmp_path, synthetic_bank):
 
                 tools_res = await session.list_tools()
                 tool_names = {t.name for t in tools_res.tools}
-                assert {"napisi", "popis_stilova", "dodaj_stil"} <= tool_names
+                assert {"napisi", "popis_stilova", "dodaj_stil", "stanje_stila", "stanje"} <= tool_names
+
+                status_res = await session.call_tool("stanje", {})
+                assert not getattr(status_res, "isError", False)
+                status_text = "\n".join(getattr(c, "text", "") for c in status_res.content)
+                assert "synth" in status_text
 
                 styles_res = await session.call_tool("popis_stilova", {})
                 assert not getattr(styles_res, "isError", False)
                 styles_text = "\n".join(getattr(c, "text", "") for c in styles_res.content)
                 assert "synth" in styles_text
 
-                stub_res = await session.call_tool("dodaj_stil", {"datoteka": "a.pdf", "ime": "b"})
-                assert not getattr(stub_res, "isError", False)
-                stub_text = "\n".join(getattr(c, "text", "") for c in stub_res.content)
-                assert "nije još podržano" in stub_text
+                # Invalid dodaj_stil returns clear MCP error message instead of crashing
+                err_res = await session.call_tool("dodaj_stil", {"datoteka": "a.pdf", "ime": "b"})
+                assert getattr(err_res, "is_error", getattr(err_res, "isError", False))
+                err_text = "\n".join(getattr(c, "text", "") for c in err_res.content)
+                assert "does not exist" in err_text or "greska" in err_text
 
                 render_res = await session.call_tool(
                     "napisi",
@@ -597,9 +627,361 @@ def test_mcp_stdio_server_end_to_end(tmp_path, synthetic_bank):
                         "izlaz": "stdio_test.pdf",
                     },
                 )
-                assert not getattr(render_res, "isError", False)
+                assert not getattr(render_res, "is_error", getattr(render_res, "isError", False))
+                image_blocks = [c for c in render_res.content if getattr(c, "type", None) == "image"]
+                assert len(image_blocks) == 1
+                assert getattr(image_blocks[0], "mime_type", getattr(image_blocks[0], "mimeType", None)) == "image/png"
                 pdf_path = out_dir / "stdio_test.pdf"
                 assert pdf_path.is_file()
                 assert pdf_path.read_bytes().startswith(b"%PDF")
+                assert (out_dir / "stdio_test.md").is_file()
 
     asyncio.run(_run_client())
+
+
+# --------------------------------------------------------------------------
+# Extended tests for mcp-beta MCP tools, style import, status, & config
+# --------------------------------------------------------------------------
+
+
+def _write_sample_inkml(path: Path) -> Path:
+    """Write a minimal valid W3C InkML file containing one handwritten line."""
+    xml = """<?xml version="1.0" encoding="UTF-8"?>
+<ink xmlns="http://www.w3.org/2003/InkML">
+  <traceFormat>
+    <channel name="X" type="decimal"/>
+    <channel name="Y" type="decimal"/>
+  </traceFormat>
+  <trace id="t0">10 40, 18 32, 24 40, 30 35</trace>
+  <trace id="t1">38 30, 40 42, 48 36, 54 40</trace>
+  <trace id="t2">62 34, 68 41, 76 33, 84 40</trace>
+</ink>
+"""
+    path.write_text(xml, encoding="utf-8")
+    return path
+
+
+def _write_sample_pdf(path: Path) -> Path:
+    """Write a minimal vector PDF with handwritten-style strokes via write_pdf."""
+    import numpy as np
+
+    from deepcursive.pdf import Page, write_pdf
+
+    strokes = [
+        np.array([[40.0 + i * 18.0, 80.0], [45.0 + i * 18.0, 72.0], [52.0 + i * 18.0, 82.0]], dtype=np.float64)
+        for i in range(6)
+    ]
+    write_pdf(path, [Page(strokes)])
+    return path
+
+
+def test_napisi_saves_inline_source_and_builds_png_preview(tmp_path, fake_default_bank):
+    out_dir = tmp_path / "mcp_out"
+    payload, png_bytes = mcp_tools._napisi_with_preview(
+        SAMPLE_MD,
+        izgled="compact",
+        sjeme=3,
+        grid=True,
+        izlaz="biljeska.pdf",
+        output_dir=out_dir,
+        allowed_dirs=[tmp_path],
+    )
+    pdf_path = Path(payload["putanja"])
+    src_path = Path(payload["izvorna_datoteka"])
+    assert pdf_path == (out_dir / "biljeska.pdf").resolve()
+    assert src_path == (out_dir / "biljeska.md").resolve()
+    assert pdf_path.is_file()
+    assert src_path.read_text(encoding="utf-8") == SAMPLE_MD
+    assert png_bytes.startswith(b"\x89PNG\r\n\x1a\n")
+    assert 500 < len(png_bytes) < 500_000
+    assert payload["pregled_png_bajtovi"] == len(png_bytes)
+
+    # LaTeX inline input saves as .tex
+    tex_payload, _ = mcp_tools._napisi_with_preview(
+        SAMPLE_TEX,
+        izlaz="uvod.pdf",
+        output_dir=out_dir,
+        allowed_dirs=[tmp_path],
+    )
+    assert Path(tex_payload["izvorna_datoteka"]) == (out_dir / "uvod.tex").resolve()
+
+
+def test_napisi_fallbacks_for_unavailable_scrawler_model_and_cursive_text(
+    tmp_path, monkeypatch, fake_default_bank
+):
+    monkeypatch.setenv("DEEPCURSIVE_DATA", str(tmp_path / "empty_data"))
+    out_dir = tmp_path / "out"
+
+    res = mcp_tools.napisi(
+        SAMPLE_MD,
+        formule="model",
+        znakovi="scrawler",
+        tekst="model",
+        izlaz="fallbacks.pdf",
+        output_dir=out_dir,
+        allowed_dirs=[tmp_path],
+    )
+    assert Path(res["putanja"]).is_file()
+    assert res["formule"] == "mathtext"
+    assert res["znakovi"] == "bank"
+    joined_fb = "\n".join(res["rezerve"]).lower()
+    assert "scrawler" in joined_fb
+    assert "model" in joined_fb
+    assert "cursive" in joined_fb or "tekst" in joined_fb
+
+
+def test_dodaj_stil_from_inkml_pdf_npy_and_inline_strokes(tmp_path, monkeypatch, fake_default_bank):
+    import numpy as np
+
+    data_root = tmp_path / "data"
+    monkeypatch.setenv("DEEPCURSIVE_DATA", str(data_root))
+    workspace = tmp_path / "notes"
+    workspace.mkdir()
+
+    # 1. InkML notes file
+    inkml = _write_sample_inkml(workspace / "biljeske.inkml")
+    res_inkml = mcp_tools.dodaj_stil(datoteka=inkml, ime="ana", allowed_dirs=[workspace])
+    assert res_inkml["ok"] is True
+    assert res_inkml["ime"] == "ana"
+    assert res_inkml["redci"] >= 1
+    assert res_inkml["referentni_redci"] >= 1
+    assert (data_root / "styles" / "ana" / "text_style.json").is_file()
+    assert (data_root / "styles" / "ana" / "ref_primary.npy").is_file()
+    assert (data_root / "styles" / "ana" / "lines.jsonl").is_file()
+
+    # Duplicate without zamijeni/dodaj is rejected
+    with pytest.raises(Exception, match="already"):
+        mcp_tools.dodaj_stil(datoteka=inkml, ime="ana", allowed_dirs=[workspace])
+
+    # Append adds lines
+    res_append = mcp_tools.dodaj_stil(datoteka=inkml, ime="ana", dodaj=True, allowed_dirs=[workspace])
+    assert res_append["redci"] >= res_inkml["redci"]
+
+    # 2. Vector PDF (reMarkable-like)
+    pdf = _write_sample_pdf(workspace / "biljeske.pdf")
+    res_pdf = mcp_tools.dodaj_stil(datoteka=pdf, ime="marko", allowed_dirs=[workspace])
+    assert res_pdf["ok"] is True
+    assert res_pdf["redci"] >= 1
+    assert (data_root / "styles" / "marko" / "text_style.json").is_file()
+
+    # 3. Single sample line (.npy delta array)
+    deltas = np.array(
+        [[0.0, 0.0, 0.0], [0.2, -0.1, 0.0], [0.2, 0.1, 1.0], [0.3, 0.0, 0.0], [0.2, -0.1, 1.0]],
+        dtype=np.float32,
+    )
+    npy_path = workspace / "redak.npy"
+    np.save(npy_path, deltas)
+    res_npy = mcp_tools.dodaj_stil(datoteka=npy_path, ime="iva_npy", allowed_dirs=[workspace])
+    assert res_npy["ok"] is True
+    assert res_npy["referentni_redci"] == 1
+
+    # 4. Inline single sample line (uzorak_potezi)
+    res_inline = mcp_tools.dodaj_stil(
+        ime="petar_inline",
+        uzorak_potezi=[[[0.0, 0.0], [10.0, -5.0], [20.0, 0.0]], [[25.0, -4.0], [35.0, 1.0]]],
+        tekst_uzorka="primjer",
+        allowed_dirs=[workspace],
+    )
+    assert res_inline["ok"] is True
+    assert res_inline["referentni_redci"] == 1
+
+    # Listed in popis_stilova and inspected via stanje_stila
+    names = {s["ime"] for s in mcp_tools.popis_stilova()}
+    assert {"ana", "marko", "iva_npy", "petar_inline"} <= names
+
+    st = mcp_tools.stanje_stila("ana")
+    assert st["postoji"] is True
+    assert st["stil_teksta"]["postoji"] is True
+    assert st["znakovi_formula"]["status"] in ("unavailable", "pending_on_first_use", "ready")
+
+    # Rendering with a line/text-only style without Scrawler falls back cleanly to generic
+    out_dir = tmp_path / "render_out"
+    rendered = mcp_tools.napisi(SAMPLE_MD, stil="ana", output_dir=out_dir, allowed_dirs=[tmp_path])
+    assert Path(rendered["putanja"]).is_file()
+    assert rendered["stil"] == "generic"
+    assert any("ana" in r for r in rendered["rezerve"])
+
+
+def test_dodaj_stil_enforces_name_validation_and_path_sandbox(tmp_path, monkeypatch):
+    from deepcursive.styles import StyleError
+
+    monkeypatch.setenv("DEEPCURSIVE_DATA", str(tmp_path / "data"))
+    allowed = tmp_path / "allowed"
+    allowed.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    secret = _write_sample_inkml(outside / "secret.inkml")
+    ok_file = _write_sample_inkml(allowed / "ok.inkml")
+
+    # Invalid style names (slashes, traversal, reserved, empty)
+    for bad_name in ("", "generic", "../evil", "a/b", r"a\b", "bad name"):
+        with pytest.raises((ValueError, StyleError)):
+            mcp_tools.dodaj_stil(datoteka=ok_file, ime=bad_name, allowed_dirs=[allowed])
+
+    # Path traversal and outside directories blocked
+    with pytest.raises(ValueError, match="path traversal"):
+        mcp_tools.dodaj_stil(datoteka="../outside/secret.inkml", ime="test1", allowed_dirs=[allowed])
+    with pytest.raises(ValueError, match="outside allowed directories"):
+        mcp_tools.dodaj_stil(datoteka=secret, ime="test2", allowed_dirs=[allowed])
+
+    # Symlink escaping allowed directory blocked
+    link = allowed / "escape.inkml"
+    link.symlink_to(secret)
+    with pytest.raises(ValueError, match="outside allowed directories"):
+        mcp_tools.dodaj_stil(datoteka=link, ime="test3", allowed_dirs=[allowed])
+
+    # stanje_stila also rejects invalid style names
+    with pytest.raises((ValueError, StyleError)):
+        mcp_tools.stanje_stila("../etc")
+
+
+def test_stanje_reports_missing_optional_components_and_commands(tmp_path, monkeypatch):
+    monkeypatch.setenv("DEEPCURSIVE_DATA", str(tmp_path / "empty_data"))
+    monkeypatch.setattr("deepcursive.eval.judges.eval_env_available", lambda *a, **kw: False)
+
+    st = mcp_tools.stanje()
+    assert st["inacica"] == st["verzija"]
+    assert st["genericki_simboli"]["dostupno"] is False
+    assert st["komponente"]["model_formula"]["dostupno"] is False
+    assert st["komponente"]["sudac"]["dostupno"] is False
+    assert st["komponente"]["scrawler"]["dostupno"] is False
+    assert "--with-model" in st["komponente"]["model_formula"]["naredba"]
+    assert "--with-scrawler" in st["komponente"]["scrawler"]["naredba"]
+    missing_cmds = " ".join(item["naredba"] for item in st["nedostaje"])
+    assert "./scripts/setup.sh --with-model" in missing_cmds
+    assert "./scripts/setup.sh --with-scrawler --with-model" in missing_cmds
+
+
+def test_mcp_config_preview_and_merge_write_with_backup(tmp_path, monkeypatch, capsys):
+    from deepcursive import mcp_config
+
+    fake_data = tmp_path / "data"
+    fake_out = tmp_path / "outputs" / "mcp"
+    monkeypatch.setenv("DEEPCURSIVE_DATA", str(fake_data))
+
+    # Preview for claude-code (no files created)
+    cfg_code = tmp_path / "project" / ".mcp.json"
+    code = cli.main([
+        "mcp-config",
+        "--client",
+        "claude-code",
+        "--config-path",
+        str(cfg_code),
+        "--output-dir",
+        str(fake_out),
+    ])
+    assert code == 0
+    out_code = capsys.readouterr().out
+    assert not cfg_code.exists()
+    assert "claude mcp add deepcursive" in out_code
+    assert str(fake_data.resolve()) in out_code
+    assert str(fake_out.resolve()) in out_code
+    assert "No files were modified" in out_code
+
+    # Preview for claude-desktop shows macOS, Windows, Linux paths and touches nothing
+    cfg_desk = tmp_path / "claude" / "claude_desktop_config.json"
+    code = cli.main([
+        "mcp-config",
+        "--client",
+        "claude-desktop",
+        "--config-path",
+        str(cfg_desk),
+        "--output-dir",
+        str(fake_out),
+    ])
+    assert code == 0
+    out_desk = capsys.readouterr().out
+    assert not cfg_desk.exists()
+    assert "Library/Application Support/Claude/claude_desktop_config.json" in out_desk
+    assert r"%APPDATA%\Claude\claude_desktop_config.json" in out_desk
+    assert ".config/Claude/claude_desktop_config.json" in out_desk
+
+    # --write merges into an existing file, preserving unrelated keys/servers and making a backup
+    cfg_desk.parent.mkdir(parents=True, exist_ok=True)
+    original = {
+        "theme": "dark",
+        "mcpServers": {
+            "other-server": {"command": "/usr/local/bin/other", "args": ["serve"]},
+        },
+    }
+    cfg_desk.write_text(json.dumps(original, indent=2) + "\n", encoding="utf-8")
+
+    code = cli.main([
+        "mcp-config",
+        "--client",
+        "claude-desktop",
+        "--write",
+        "--config-path",
+        str(cfg_desk),
+        "--output-dir",
+        str(fake_out),
+    ])
+    assert code == 0
+    out_write = capsys.readouterr().out
+    assert "Backup saved to:" in out_write
+
+    merged = json.loads(cfg_desk.read_text(encoding="utf-8"))
+    assert merged["theme"] == "dark"
+    assert merged["mcpServers"]["other-server"] == original["mcpServers"]["other-server"]
+    assert "deepcursive" in merged["mcpServers"]
+    assert merged["mcpServers"]["deepcursive"]["env"]["DEEPCURSIVE_DATA"] == str(fake_data.resolve())
+
+    backups = list(cfg_desk.parent.glob("claude_desktop_config.json.bak.*"))
+    assert len(backups) == 1
+    assert json.loads(backups[0].read_text(encoding="utf-8")) == original
+
+    # Corrupt existing JSON is refused without modifying file
+    corrupt = tmp_path / "bad.json"
+    corrupt.write_text("{not valid json", encoding="utf-8")
+    code = cli.main(["mcp-config", "--client", "claude-code", "--write", "--config-path", str(corrupt)])
+    assert code == 1
+    assert corrupt.read_text(encoding="utf-8") == "{not valid json"
+
+    # Platform path helpers
+    home = Path("/Users/tester")
+    assert mcp_config.default_config_path("claude-desktop", platform="darwin", home=home) == (
+        home / "Library" / "Application Support" / "Claude" / "claude_desktop_config.json"
+    )
+    assert mcp_config.default_config_path(
+        "claude-desktop", platform="win32", home=home, env={"APPDATA": r"C:\Users\tester\AppData\Roaming"}
+    ) == Path(r"C:\Users\tester\AppData\Roaming") / "Claude" / "claude_desktop_config.json"
+    assert mcp_config.default_config_path("claude-desktop", platform="linux", home=home, env={}) == (
+        home / ".config" / "Claude" / "claude_desktop_config.json"
+    )
+
+
+def test_setup_with_mcp_flag_and_docs_present(tmp_path):
+    import shutil
+    import subprocess
+
+    repo = mcp_tools.REPO_ROOT
+    setup_sh = repo / "scripts" / "setup.sh"
+    setup_ps1 = repo / "scripts" / "setup.ps1"
+    skill = repo / ".claude" / "skills" / "napisi-rukom" / "SKILL.md"
+    readme = (repo / "README.md").read_text(encoding="utf-8")
+    mcp_doc = (repo / "docs" / "mcp.md").read_text(encoding="utf-8")
+
+    assert skill.is_file()
+    skill_text = skill.read_text(encoding="utf-8")
+    assert "name: napisi-rukom" in skill_text
+    assert "napisi" in skill_text
+
+    assert "## S Claudeom (MCP)" in readme
+    assert "--with-mcp" in readme
+    assert "mcp-config" in readme
+    assert "mcp-config" in mcp_doc
+    assert "stanje_stila" in mcp_doc
+    assert "-WithMcp" in setup_ps1.read_text(encoding="utf-8")
+
+    if shutil.which("bash") is not None:
+        proc = subprocess.run(
+            ["bash", str(setup_sh), "--dry-run", "--with-mcp", "--data-dir", str(tmp_path / "d")],
+            cwd=str(repo),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc.returncode == 0, proc.stderr
+        assert ".[mcp]" in proc.stdout
+        assert "mcp-config --client claude-code" in proc.stdout
+        assert "mcp-config --client claude-desktop" in proc.stdout

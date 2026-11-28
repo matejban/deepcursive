@@ -214,10 +214,11 @@ def _build_text_style(args: argparse.Namespace, rep) -> int:
 
 def _run_styles(args: argparse.Namespace) -> int:
     from .styles import GENERIC_DESCRIPTION, StyleError, build_generic_styles, list_styles, preview_styles
-    from .symbols import SymbolBankUnavailable, build_generic_bank, find_symbols_dir
+    from .symbols import SymbolBankUnavailable, build_generic_bank, find_symbols_dir, prebuilt_generic_bank_path
     from .textmodel import list_text_styles
 
-    if find_symbols_dir() is not None:
+    has_generic_source = find_symbols_dir() is not None or prebuilt_generic_bank_path() is not None
+    if has_generic_source:
         try:
             build_generic_bank()
             build_generic_styles()
@@ -247,7 +248,7 @@ def _run_styles(args: argparse.Namespace) -> int:
         print(f"{ts.name:<20} {'text':<9} {len(ts.ref_lines):>4} refs{ckpt_tag:<16}  {ts.path}")
     if "generic" not in names and find_symbols_dir() is not None:
         print(f"{'generic':<20} {'generic':<9} ({GENERIC_DESCRIPTION}; built from MathWriting on first use)")
-    if not styles and not text_styles and find_symbols_dir() is None:
+    if not styles and not text_styles and not has_generic_source:
         print("no styles installed (and no MathWriting data for the generic style)", file=sys.stderr)
     if written:
         print(f"wrote {len(written)} preview image(s) to {preview_dir}", file=sys.stderr)

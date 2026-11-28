@@ -46,11 +46,16 @@ class Judge(Protocol):
 def default_eval_python() -> Path:
     """Path to the isolated evaluation Python interpreter.
 
-    ``DEEPCURSIVE_EVAL_PYTHON`` overrides the default ``<repo>/.venv-eval/bin/python``.
+    ``DEEPCURSIVE_EVAL_PYTHON`` overrides the default ``<repo>/.venv-eval/bin/python``
+    (or ``.venv-eval/Scripts/python.exe`` on Windows).
     """
     env = os.environ.get("DEEPCURSIVE_EVAL_PYTHON")
     if env:
         return Path(env).expanduser()
+    if os.name == "nt":
+        win_py = REPO_ROOT / ".venv-eval" / "Scripts" / "python.exe"
+        if win_py.is_file():
+            return win_py
     return REPO_ROOT / ".venv-eval" / "bin" / "python"
 
 

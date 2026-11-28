@@ -1,0 +1,67 @@
+name: Prijava greške / povratna informacija (mcp-beta)
+description: Prijavi grešku, loš izgled stranice ili spor rad u DeepCursiveu.
+title: "[mcp-beta] "
+labels: ["bug", "mcp-beta"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Hvala na povratnoj informaciji! Molimo ispuni polja ispod i priloži generirani PDF (možeš ga povući izravno u komentar).
+  - type: textarea
+    id: description
+    attributes:
+      label: Što se dogodilo?
+      description: Kratko opiši problem (greška pri pokretanju, kriva formula, preklapanje teksta, pad programa...).
+      placeholder: Npr. na stranici 2 razlomak se preklapa s idućim retkom...
+    validations:
+      required: true
+  - type: input
+    id: command
+    attributes:
+      label: Pokrenuta naredba
+      description: Točna naredba koju si pokrenuo/la.
+      placeholder: .venv/bin/deepcursive render examples/primjer.md -o outputs/primjer.pdf --verbose
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operacijski sustav
+      options:
+        - macOS (Apple Silicon)
+        - macOS (Intel)
+        - Linux
+        - Windows (PowerShell / WSL)
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: CPU / GPU i verzija Pythona
+      description: Npr. M3 Pro (MPS), Ryzen 7 / RTX 4060 (CUDA), ili samo CPU; izlaz `python3 --version`.
+      placeholder: Apple M2 (CPU/MPS), Python 3.12.4
+    validations:
+      required: true
+  - type: input
+    id: runtime
+    attributes:
+      label: Vrijeme izvođenja
+      description: Koliko je trajalo renderiranje (npr. `time .venv/bin/deepcursive render ...`) i je li bilo prvo pokretanje ili iz predmemorije?
+      placeholder: 1.8 s (prvo pokretanje)
+    validations:
+      required: false
+  - type: textarea
+    id: verbose_output
+    attributes:
+      label: Ispis uz `--verbose` (i eventualne greške)
+      description: Kopiraj cijeli ispis sa stderr/stdout.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: attachments
+    attributes:
+      label: Prilozi (PDF i ulazni `.md`/`.tex`)
+      description: Povuci generirani PDF ovdje. Ako ulazni dokument nije privatan, priloži i njega ili minimalni primjer koji reproducira grešku.
+    validations:
+      required: false

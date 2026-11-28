@@ -1,268 +1,271 @@
 # DeepCursive
 
-Turn markdown or LaTeX lecture notes into **handwritten notes with formulas**,
-as a vector PDF for the reMarkable tablet.
+Pretvara Markdown i LaTeX bilješke u rukom pisane bilješke s formulama — kao vektorski PDF (samo potezi olovke, bez fontova i slika) ili uredivu reMarkable `.rmdoc` bilježnicu. Isti ulaz i isto sjeme (`--seed`) uvijek daju bajt-identičan PDF.
 
-This is the training-free proof of concept ("track A"):
+| Vlasnikov rukopis (`zebornito`) | LaTeX tablica i `align` | Vezani tekst *(uskoro u `main`)* |
+| :---: | :---: | :---: |
+| ![Primjer u stilu zebornito](docs/gallery/primjer-zebornito-p1.png) | ![LaTeX zadaća, str. 3](docs/gallery/zadaca-tex-p3.png) | ![Vezani tekst, str. 2](docs/gallery/vezani-tekst-primjer-p2.png) |
+| [PDF](docs/gallery/primjer-zebornito.pdf) | [PDF (14 str.)](docs/gallery/zadaca-tex.pdf) | [PDF (3 str.)](docs/gallery/vezani-tekst-primjer.pdf) |
 
-- **Formulas** are laid out by matplotlib *mathtext* (fontset `dejavusans`).
-  Every font glyph is replaced by a handwritten symbol from the isolated
-  symbols of Google's [MathWriting](https://github.com/google-research/google-research/tree/master/mathwriting)
-  dataset, scaled to the glyph box with a little random offset and rotation.
-  Fraction bars, overlines and the square-root sign are slightly wobbly
-  hand-drawn strokes.
-- **Text** is written letter by letter in print from the same symbols
-  (a–z, A–Z, digits, punctuation). Croatian `č ć š ž đ` (and capitals) are
-  composed from the base letter and a drawn mark.
-- **Output** is strokes only (no fonts, no images): a 445 × 594 pt page,
-  1.27 pt round pen, baselines on the 16.49 pt squared-paper grid, like a
-  reMarkable export. By default the text leans right and the page is airy
-  (see [Look](#look)); `--layout compact` gives the original dense print.
-
-A per-document seed fixes the "hand" (which variants of each symbol are used,
-chosen to be mutually similar) and all imperfections (baseline wave, slant,
-size/rotation jitter). The same seed gives a byte-identical PDF.
-
-## Quick start
-
-Requirements: Python ≥ 3.11 with `numpy` and `matplotlib` (`pytest` for the
-tests). The MathWriting dataset is needed for rendering (the generic hand is
-built from it on first use).
+### Tri naredbe za početak
 
 ```bash
-python -m venv .venv && .venv/bin/pip install -e ".[dev]"
-.venv/bin/python scripts/download_mathwriting.py      # ~2.9 GB into data/
-.venv/bin/render examples/primjer.md -o outputs/primjer-md.pdf --verbose
-.venv/bin/render examples/primjer.tex -o outputs/primjer-tex.pdf --seed 3 --grid
-.venv/bin/render examples/zadaca.tex -o outputs/zadaca.pdf --strict   # every construct
+git clone git@github.com:matejban/deepcursive.git && cd deepcursive
+./scripts/setup.sh
+.venv/bin/deepcursive render examples/primjer.md -o outputs/primjer.pdf --style zebornito --verbose
 ```
 
-`DEEPCURSIVE_DATA=/path/to/data` points to a dataset elsewhere (the directory
-that contains `mathwriting-2024/`). Without installing the package:
-`PYTHONPATH=src python -m deepcursive.cli render INPUT -o OUT.pdf`.
+---
 
-```
-render INPUT -o OUT.pdf|OUT.rmdoc [--rmdoc OUT.rmdoc] [--engine mathtext|model]
-                                  [--layout airy|compact] [--slant DEGREES]
-                                  [--style NAME] [--seed N] [--grid] [--verbose] [--strict]
-deepcursive render INPUT -o OUT.pdf|OUT.rmdoc ...
-```
+## Galerija primjera
 
-- `--layout` chooses the look (below); `--slant DEGREES` sets the lean of
-  the handwriting (0 = upright, between -30 and 30; default: the layout's).
+Svi primjeri ispod (osim statičkih pregleda grane koja još nije u `main` i grafa treninga) ponovljivo se grade naredbom `.venv/bin/python scripts/make_gallery.py` iz tablice [docs/gallery/manifest.json](docs/gallery/manifest.json). Svaki primjer ima točnu naredbu, sliku i gotov PDF ili `.rmdoc`.
 
-- `INPUT` is `.md` or `.tex` (chosen by extension).
-- `-o OUT.rmdoc` writes an editable reMarkable v6 notebook archive directly;
-  `--rmdoc OUT.rmdoc` writes one alongside the PDF. Both require the optional
-  `remarkable` extra (`pip install -e ".[remarkable]"`).
-- `--engine model` uses a neural formula engine when it is installed and
-  falls back to `mathtext` (with a warning) when it is not; formulas the model
-  refuses are done by mathtext.
-- `--grid` draws the squared paper faintly; `--verbose` reports pages, how
-  every glyph was produced (dataset symbol, substitute, composed, procedural,
-  font outline) and formulas that needed a fallback, plus every place where
-  content was not laid out as intended (page, reason, source text).
-- Nothing is dropped silently: whatever cannot be laid out faithfully
-  (unknown command, environment or option, formula the engine refuses,
-  `\input` file, figure, text the parser had to leave out) is written as its
-  source text, as its plain text or as a placeholder, and listed in the
-  report. A formula or table that only fits when scaled below the readable
-  minimum (72 % for formulas, 60 % for tables in the compact layout; see
-  [Look](#look)) is still written, scaled, and
-  reported as `scaled`. `--strict` exits with code 3 if anything was lost,
-  unknown, written as source text or scaled below the minimum (figure
-  placeholders alone do not fail it).
+### a) Markdown i LaTeX → stranica rukopisa
 
-### Look
-
-Two layout presets (`deepcursive.layout.LAYOUT_PRESETS`):
-
-| | `airy` (default) | `compact` |
-|---|---|---|
-| body text | 16 pt | 12.5 pt |
-| headings (levels 1–3) | 1.7 / 1.4 / 1.2 × text, as written | 1.55 / 1.25 / 1.05 × text, in capitals |
-| display formulas | 1.05 × text | 1.15 × text |
-| space between words | 0.75 em | 0.68 em |
-| ink clearance between lines | 6 pt, at least 2 rows per line | 2.6 pt, at least 1 row |
-| between blocks | one more blank row | — |
-| list items | a blank row between items | — |
-| footnotes | 0.72 × text | 0.82 × text |
-| slant | 8.5° | 0° (upright) |
-
-`airy` is closer to real lecture notes; `compact` is the original dense,
-upright print and matches earlier versions byte-for-byte for the same seed
-(`--layout compact`), except for tables with multi-line cells, footnotes
-with tall content (such as fractions), and tall tables split across pages
-with footnotes, where spacing now keeps ink from overlapping. `--layout
-compact --slant 8.5` is the dense layout with leaning text.
-
-The slant is part of the layout, not a post-processing step: every letter
-is sheared around its baseline before letters and words are spaced, so line
-breaking, table cells, footnotes, page breaks and the spacing of lines see
-the final ink. Inline formulas lean half as much as the text, display
-formulas stay upright. With a slant, the hand also prefers symbol variants
-that lean at least as much (a hand that leans more keeps its own lean).
-
-The readable minimum of `--strict` (72 % for formulas, 60 % for tables) is
-defined for the compact sizes; with bigger letters the same smallest letter
-size is allowed (e.g. display formulas in `airy` down to about 62 %).
-
-### Supported input
-
-Markdown: `#`/`##`/`###` and setext (`===`/`---`) headings, paragraphs,
-hard line breaks (two trailing spaces, `\`, `<br>`), `-`/`*`/`1.` lists (nested),
-inline `$...$` and `\(...\)`, display `$$...$$` and `\[...\]` (rows on `\\`
-are aligned at `&`), pipe tables (`| a | b |` with a `---` header row and
-`:---:` alignment), `**bold**` (heavier double stroke), `*italic*`
-(underlined), fenced code, `---`, `align`/`equation`… also without `$$`;
-`` `code` `` is written literally. An image on its own line becomes an
-empty frame with its alt text as the caption; images inside text and
-`~~strikethrough~~` are reported as not drawn.
-
-LaTeX:
-- Preamble: `\documentclass`, `\usepackage` and unknown preamble commands
-  are ignored; `\title`/`\author`/`\date` + `\maketitle` become a title block.
-- Macros: `\newcommand`, `\renewcommand`, `\providecommand` (with `#1..#9`
-  and an optional default argument), `\def` with undelimited parameters,
-  `\let`, `\DeclareMathOperator`; expanded in text and math before parsing.
-  A recursive macro is cut off, left out and reported.
-- Structure: numbered and starred `\section`/`\subsection`/`\subsubsection`,
-  `\paragraph`, `itemize`/`enumerate`/`description` (labels by depth as in
-  LaTeX, `[(a)]`-style and enumitem `label=`/`start=` options, math in
-  `\item[..]`), `quote`, `center`,
-  `verbatim`, theorem-like environments, `\footnote` (bottom of the page),
-  `\label`/`\ref`/`\eqref` (`(?)` and a report entry when unknown),
-  `\newpage`/`\clearpage`, `\vspace`/`\hspace`/`\noindent`, `\\`/`\newline`.
-- Text: `\textbf` (heavier stroke), `\textit`/`\emph`/`\underline`
-  (underlined), `\textsuperscript`/`\textsubscript`/`\fbox` (written as
-  formulas), accent commands (`\v{c}` → č, `\c{c}` → ç), `~`, `--`/`---`, quotes
-  ``` ``..'' ``` and `,,..''`, `\%`, `\&`, `\_`, `\#`, `\$`, `\dots`.
-- Tables: `tabular` (inside or outside `table`/`center`) with `l c r p{..} |`
-  columns, `\hline`, `\cline`, `\multicolumn`, text, inline math and
-  footnotes in cells, `\caption` (also in `longtable`). Rules are hand drawn,
-  column widths follow the content, a table wider than the text wraps its
-  `p`/text columns, then scales (reported when below 60 %), and a table is
-  not split across pages unless it is taller than a page.
-- Figures: `\includegraphics` becomes a hand-drawn empty frame with the file
-  name and the caption.
-- Display math: `\[..\]`, `equation`, `align`, `gather`, `multline`,
-  `eqnarray`, `split`/`aligned` inside them (starred forms too); rows on
-  `\\`, alignment at `&`, equation numbers and `\tag{..}` at the right
-  margin (a tag too wide to share the line goes under the formula). A
-  formula wider than the text is broken at top-level relations, then at
-  top-level `+`/`-` (never inside braces, fractions, roots or delimiters,
-  nor between a command and its arguments; continuation lines are indented
-  and start with the operator), and only then scaled; scaling below the
-  readable minimum is reported as `scaled`. Long inline formulas may break
-  across lines.
-
-Formulas: what matplotlib mathtext can lay out, plus MathWriting-style
-LaTeX (`\le`, `\ge`, `\ne`, `\mathcal`, `\\` as set minus, `\sqrt[]`) and
-matrices (`matrix`, `pmatrix`, `bmatrix`, `cases`, …), which are rebuilt from
-stacked fractions with evenly spaced rows; `\boxed` (hand-drawn box),
-`\cancel`/`\bcancel`/`\xcancel` (strike over the ink), `\underbrace`/
-`\overbrace` with labels, `\underline`, `\text`/`\mathrm`/`\operatorname`,
-`\dfrac`/`\tfrac`, `\limits`, spacing commands; `\displaystyle` is ignored. On all 15,674 labels of MathWriting's `valid` split the
-engine lays out 100 % (`python scripts/mathtext_support.py --limit 0`).
-
-## Your own handwriting
-
-The generic hand comes from many MathWriting writers. To write with your own
-symbols, fill in a template on the reMarkable once (about an hour) and build a
-*style pack* from it:
+Markdown s naslovima, listama, formulama i hrvatskim dijakriticima (`č ć š ž đ`) u zadanom generičkom rukopisu ([primjer-md.pdf](docs/gallery/primjer-md.pdf)):
 
 ```bash
-deepcursive template -o template.pdf          # also writes template.json
-# copy template.pdf to the tablet, write every symbol 8 times with the black
-# Fineliner, export as PDF
-deepcursive build-style filled.pdf --template template.json --name me
-deepcursive styles                            # installed packs
-render notes.md -o notes.pdf --style me --verbose
+.venv/bin/deepcursive render examples/primjer.md -o docs/gallery/primjer-md.pdf --seed 1 --verbose
 ```
 
-- **Template** (version 2): 14 pages of 445 × 594 pt, 178 symbols (letters,
-  digits, `č ć š ž đ`, punctuation, Greek, operators, relations, logic,
-  arrows, number sets, big operators) plus two optional rows for personal
-  habits (slashed zero, one with a flag), 1440 cells. Write with the black
-  **Fineliner**: the tablet exports it as stroked paths; some other pens come
-  out as filled outlines that build-style cannot read.
-  Every symbol has 8 cells with a faint baseline and x-height guide and a
-  small typeset label; look-alikes are named (`small L`, `capital i`,
-  `digit one`, `vertical bar`, `sum sign (big)` vs `capital Sigma`…). Rows
-  are in a fixed order of importance (from how often the symbols occur in
-  MathWriting labels and in Croatian text; no counts are shipped). `template.json` describes every cell (page, label, variant,
-  box, baseline, x-height) and the registration marks.
-- **build-style** reads the pen strokes of the export (opaque, not white:
-  highlighter and white pen are ignored), finds the registration marks
-  (corner and row squares, a page/template code with check bits at the
-  bottom), so scaled, turned (90/180/270°), reordered or missing pages are
-  handled, one damaged code mark is repaired, and a PDF from another
-  template or an older template version is refused. Every stroke goes to
-  the cell that holds most of its length (a stroke mostly outside the cells
-  is stray; a dot or accent written over the top border stays with its
-  letter); symbols are normalized exactly like the generic MathWriting
-  symbols. The pack goes to `<data>/styles/NAME/` (`bank.npz`, `meta.json`,
-  `report.json`, `variants.json`) and the report lists symbols found,
-  variants per symbol, empty cells, suspicious cells (ink at the border,
-  unusual stroke counts; cells with far too many strokes are left out) and
-  strokes outside every cell.
-- A thin pen may export below 0.8 pt: pass `--min-width` (e.g. `0.5`) to
-  `build-style` and `extract`; build-style never takes the template's own
-  0.25 pt lines, whatever the value.
-- **render --style NAME** uses the pack and falls back to the generic hand
-  per symbol; `--verbose` lists which glyphs came from where. Without the
-  MathWriting data only the pack is used.
+![Markdown primjer u generičkom rukopisu](docs/gallery/primjer-md-p1.png)
 
-Strokes of any reMarkable export (e.g. to collect writing samples):
+Cijela LaTeX zadaća od 14 stranica — naslovni blok i fusnota (str. 1), ručno crtana tablica i `align` jednadžbe s brojevima (str. 3) te lomljenje dugih formula i korisnički makroi (str. 9) ([zadaca-tex.pdf](docs/gallery/zadaca-tex.pdf)):
 
 ```bash
-deepcursive extract notes.pdf -o notes.strokes.json [--words]
+.venv/bin/deepcursive render examples/zadaca.tex -o docs/gallery/zadaca-tex.pdf --seed 1 --verbose
 ```
 
-Points are in PDF points, origin top-left, `y` down, in writing order with
-their width; template lines thinner than `--min-width` (0.8 pt), white and
-translucent strokes are dropped.
-`--words` adds groups of consecutive strokes that form words.
+| Str. 1: naslov i fusnota | Str. 3: tablica i `align` | Str. 9: duge formule i makroi |
+| :---: | :---: | :---: |
+| ![zadaca.tex str. 1](docs/gallery/zadaca-tex-p1.png) | ![zadaca.tex str. 3](docs/gallery/zadaca-tex-p3.png) | ![zadaca.tex str. 9](docs/gallery/zadaca-tex-p9.png) |
 
-A personal style pack contains your handwriting: keep it out of public
-repositories unless you mean to publish it.
+---
 
-## Python API
+### b) Vlasnikov rukopis `zebornito` (interno `tinf`)
 
-```python
-import numpy as np
-from deepcursive.engines.mathtext import MathtextEngine
-from deepcursive.pdf import Page, write_pdf
-
-engine = MathtextEngine()                     # generic hand from MathWriting
-ink = engine.render(r"\frac{a}{\sqrt{b}}", np.random.default_rng(0))
-# ink.strokes: list of (N, 2) arrays in em units, origin at the left end of
-# the baseline, y down; ink.width / ink.height / ink.depth give the box.
-
-size = 30.0                                    # points per em
-strokes = [s * size + (40.0, 100.0) for s in ink.strokes]   # baseline at y=100
-write_pdf("formula.pdf", [Page(strokes)])
-```
-
-Whole documents: `deepcursive.render.render_file("notes.md", "notes.pdf", seed=1)`
-or `render_document(parse(text, "markdown"))`, which returns the pages, the PDF
-bytes and a glyph coverage report.
-
-## Development
+Ista prva stranica `examples/primjer.md` napisana osobnim rukopisom vlasnika `zebornito`, koji je uključen u osnovni `setup.sh` ([primjer-zebornito.pdf](docs/gallery/primjer-zebornito.pdf)):
 
 ```bash
-.venv/bin/python -m pytest -q
+.venv/bin/deepcursive render examples/primjer.md -o docs/gallery/primjer-zebornito.pdf --style zebornito --seed 1 --verbose
 ```
 
-Unit tests use a tiny synthetic symbol bank and need no dataset; tests marked
-`@pytest.mark.data` run only when MathWriting is found.
+![primjer.md u stilu zebornito](docs/gallery/primjer-zebornito-p1.png)
+
+---
+
+### c) Izgled stranice i postavke (`airy`, `compact`, `--slant`, `--grid`)
+
+Izgled stranice bira se zastavicama `--layout`, `--slant` i `--grid`. Nagib ulazi izravno u raspored teksta, pa prijelomi redaka i razmaci prate stvarnu širinu tinte.
+
+```bash
+# Prozračno (zadano, nagib 8,5°) + kockasti papir:
+.venv/bin/deepcursive render examples/primjer.md -o docs/gallery/izgled-airy-grid.pdf --style zebornito --layout airy --grid --seed 1
+# Zbijeno, uspravno (0°), bez mreže:
+.venv/bin/deepcursive render examples/primjer.md -o docs/gallery/izgled-compact-uspravno.pdf --style zebornito --layout compact --slant 0 --seed 1
+# Izraženiji nagib (15°) + kockasti papir:
+.venv/bin/deepcursive render examples/primjer.md -o docs/gallery/izgled-nagib-grid.pdf --style zebornito --layout airy --slant 15 --grid --seed 1
+```
+
+| `airy` + `--grid` ([PDF](docs/gallery/izgled-airy-grid.pdf)) | `compact` + `--slant 0` ([PDF](docs/gallery/izgled-compact-uspravno.pdf)) | `airy` + `--slant 15` + `--grid` ([PDF](docs/gallery/izgled-nagib-grid.pdf)) |
+| :---: | :---: | :---: |
+| ![airy + grid](docs/gallery/izgled-airy-grid-p1.png) | ![compact + slant 0](docs/gallery/izgled-compact-uspravno-p1.png) | ![airy + slant 15 + grid](docs/gallery/izgled-nagib-grid-p1.png) |
+
+---
+
+### d) Pet generičkih rukopisa (`generic-1` … `generic-5`)
+
+Isti ulomak i formula entropije iz `examples/primjer.md` u pet ugrađenih generičkih rukopisa različitog nagiba i širine poteza: [generic-1.pdf](docs/gallery/generic-1.pdf), [generic-2.pdf](docs/gallery/generic-2.pdf), [generic-3.pdf](docs/gallery/generic-3.pdf), [generic-4.pdf](docs/gallery/generic-4.pdf), [generic-5.pdf](docs/gallery/generic-5.pdf).
+
+```bash
+for i in 1 2 3 4 5; do
+  .venv/bin/deepcursive render examples/primjer.md -o docs/gallery/generic-$i.pdf --style generic-$i --seed 1
+done
+```
+
+![Pet generičkih rukopisa jedan uz drugi](docs/gallery/generic-1-5-usporedba.png)
+
+---
+
+### e) Formule u vlastitom rukopisu iz jednog retka uzorka (`--glyph-source scrawler`)
+
+Isti niz šest formula iz `examples/formule.md`: lijevo s generičkim simbolima iz MathWritinga ([formule-genericki.pdf](docs/gallery/formule-genericki.pdf), [PNG](docs/gallery/formule-genericki-p1.png)), desno sa znakovima koje difuzijski model Scrawler generira iz samo jednog referentnog retka stila `zebornito`, uz provjeru svakog znaka prepoznavačem ([formule-scrawler.pdf](docs/gallery/formule-scrawler.pdf), [PNG](docs/gallery/formule-scrawler-p1.png)).
+
+```bash
+# Generički simboli (zadano):
+.venv/bin/deepcursive render examples/formule.md -o docs/gallery/formule-genericki.pdf --seed 1
+# Znakovi u rukopisu pisca iz jednog retka uzorka:
+.venv/bin/deepcursive render examples/formule.md -o docs/gallery/formule-scrawler.pdf --glyph-source scrawler --scrawler-ref zebornito --seed 1
+```
+
+![Usporedba generičkih i Scrawlerovih znakova](docs/gallery/formule-usporedba-scrawler.png)
+
+---
+
+### f) Neuronski model formula (`--engine model`)
+
+Istraživački smjer u kojem cijelu formulu piše neuronski model potez po potez, a svaku generiranu formulu provjerava prepoznavač TexTeller (ako nijedan od 8 uzoraka ne prođe provjeru, automatski preuzima `mathtext`). Svih šest formula u [formule-model.pdf](docs/gallery/formule-model.pdf) napisao je model:
+
+```bash
+.venv/bin/deepcursive render examples/formule.md -o docs/gallery/formule-model.pdf --engine model --seed 1 --verbose
+```
+
+![Formule napisane neuronskim modelom](docs/gallery/formule-model-p1.png)
+
+---
+
+### g) Vezani tekst (`--text-engine model`) — *uskoro u `main`*
+
+Grana `feat/text-render` još nije spojena u `main`. Ispod je postojeća stranica iz te grane za `examples/primjer.md` ([vezani-tekst-primjer.pdf](docs/gallery/vezani-tekst-primjer.pdf)) s vezanim pisanim tekstom u stilu `zebornito` i hrvatskim dijakriticima:
+
+```bash
+# Uskoro u main (grana feat/text-render):
+.venv/bin/deepcursive render examples/primjer.md -o outputs/vezani-primjer.pdf --style zebornito --text-engine model --grid
+```
+
+| `examples/primjer.md`, str. 2 ([PDF](docs/gallery/vezani-tekst-primjer.pdf)) |
+| :---: |
+| ![Vezani tekst primjer str. 2](docs/gallery/vezani-tekst-primjer-p2.png) |
+
+---
+
+### h) Izvoz za reMarkable (`.rmdoc`, uredivi potezi)
+
+Izravni izvoz u reMarkable v6 bilježnicu ([primjer-remarkable.rmdoc](docs/gallery/primjer-remarkable.rmdoc)) sprema prave vektorske poteze olovke *Fineliner* koji se na tabletu mogu brisati, pomicati i uređivati. Slika ispod nastala je čitanjem poteza natrag iz same `.rmdoc` arhive:
+
+```bash
+.venv/bin/deepcursive render examples/primjer.md -o docs/gallery/primjer-remarkable.rmdoc --style zebornito --grid --seed 1
+```
+
+![Stranica rekonstruirana iz .rmdoc arhive](docs/gallery/primjer-remarkable-p1.png)
+
+---
+
+### i) Dodavanje vlastitog rukopisa i rad kroz Claude (MCP)
+
+Vlastiti rukopis dodaje se jednom naredbom iz postojećih bilježaka (reMarkable PDF, `.rm`, `.rmdoc`, InkML ili Xournal++ `.xopp`):
+
+```bash
+.venv/bin/deepcursive style add moje-biljeske.pdf --name moj-stil
+.venv/bin/deepcursive styles
+.venv/bin/deepcursive render examples/primjer.md -o outputs/moj.pdf --glyph-source scrawler --scrawler-ref moj-stil
+```
+
+Za potpunu banku svih 178 simbola bez neuronskog generatora postoji i predložak (`deepcursive template` + `deepcursive build-style`, opisano u [docs/reference.md](docs/reference.md#your-own-handwriting)).
+
+Kroz **Claude Code** ili **Claude Desktop** (MCP) cijeli tijek ide razgovorom:
+
+> **Korisnik:** Provjeri stanje DeepCursivea i koje stilove rukopisa imam.
+> **Claude** *(poziva `stanje` i `popis_stilova`)*: Instalirana je generička banka simbola i stil `zebornito`; Scrawler i model formula dostupni su lokalno.
+>
+> **Korisnik:** Dodaj moj rukopis iz `biljeske.pdf` pod imenom `ana`, pa mi napiši ove bilješke u PDF na kockastom papiru i pokaži prvu stranicu.
+> **Claude** *(poziva `dodaj_stil` pa `napisi`)*: Spremljen stil `ana` (izdvojeni referentni redci), generiran `outputs/mcp/biljeske.pdf` (2 str.) — prikazuje PNG pregled prve stranice izravno u razgovoru.
+
+---
+
+### j) Brojke, graf treninga i ograničenja
+
+#### Čitljivost formula (isti sudac TexTeller, istih 1.000 formula iz MathWritinga) i benchmark izvan MathWritinga
+
+| Sustav | CER na 1.000 formula (niže je bolje) | Benchmark izvan MathWritinga (više je bolje) |
+| --- | ---: | ---: |
+| Naš raspored + generički simboli | `0,021` | `71,8 %` |
+| Naš raspored + znakovi u stilu pisca (iz jednog retka) | `0,024` | `74,4 %` |
+| Neuronski model formula (S bez sintetike) | `0,038` | `47,7 %` |
+| Ljudski rukopis (MathWriting) | `0,038` | — |
+
+#### Graf probnih treninga neuronskog modela formula
+
+![Krivulje gubitka i čitljivosti treninga modela formula](docs/gallery/trening-model-formula.png)
+
+#### Ograničenja
+
+- **Brzina:** osnovni renderer (`mathtext`) traje 1–2 s po dokumentu. `--engine model` (8 uzoraka + provjera sucem TexTeller) na CPU-u traje nekoliko sekundi po formuli, a ponovno pokretanje koristi predmemoriju u `data/cache/`. `--glyph-source scrawler` prvi put generira i sucem provjerava znakove za stil (~20–60 s), nakon čega se čitaju iz predmemorije.
+- **Uređaji (CPU / MPS / CUDA):** `--engine model` zadano radi na CPU-u (`--device cpu|mps|cuda` ili `DEEPCURSIVE_FORMULA_DEVICE`); na Apple Silicon MPS-u i NVIDIA CUDA-i generiranje i Scrawler su znatno brži, dok sudac TexTeller u `.venv-eval` koristi ONNX Runtime.
+- **Što još ne radi:** vezani tekst (`--text-engine model`) još nije spojen u `main`; dugačke i složene formule u `--engine model` češće padaju na `mathtext` rezervu (najteža razina benchmarka ~22 %); slike iz `\includegraphics` crtaju se kao ručni prazni okviri s nazivom i opisom; PowerShell skripta `scripts/setup.ps1` još nije provjerena na Windows stroju.
+
+---
+
+## mcp-beta: Instalacija
+
+Paket **mcp-beta** pokriva instalaciju, preuzimanje težina i stilova iz GitHub Releasea `mcp-beta` te lokalnu uporabu kroz Claude (MCP). Radi na macOS-u i Linuxu (Python ≥ 3.11); za Windows postoji eksperimentalna, neprovjerena skripta `scripts\setup.ps1`.
+
+### Osnovna instalacija
+
+```bash
+git clone git@github.com:matejban/deepcursive.git && cd deepcursive
+./scripts/setup.sh
+.venv/bin/deepcursive render examples/primjer.md -o outputs/primjer.pdf --style zebornito --verbose
+```
+
+- Osnovni `./scripts/setup.sh` preko GitHub CLI-ja (`gh auth login`, oznaka Releasea `mcp-beta`, ili preko `DEEPCURSIVE_RELEASE_URL`) preuzima gotovu banku generičkih simbola (~1,1 MB, CC BY-NC-SA 4.0) i stil **`zebornito`** (~0,5 MB, isključuje se s `--no-zebornito`).
+- Svaka arhiva iz Releasea provjerava se prema `SHA256SUMS.txt` (bez valjanog potpisa preuzimanje staje, osim uz izričito `--no-verify`).
+- Ako `download-models` ne uspije (npr. `gh` nije prijavljen, Release ne postoji ili SHA-256 ne odgovara), `setup.sh` ispiše razlog i stane — nikad tiho ne kreće skidati 2,9 GB MathWritinga. Izgradnja generičkih simbola iz javnog Google MathWritinga ide samo uz izričito `./scripts/setup.sh --from-mathwriting`.
+- Skripta je idempotentna, ne traži `sudo` i ne briše postojeće datoteke u `data/`. Provjera bez izmjena: `./scripts/setup.sh --dry-run`.
+
+### Dodatne komponente
+
+```bash
+# Neuronski model formula (s-nosynth ~105 MB, ili --model m ~301 MB) + sudac TexTeller (.venv-eval):
+./scripts/setup.sh --with-model
+
+# Znakovi formula u vlastitom rukopisu iz jednog retka (Scrawler-open, preuzima se s izvora):
+./scripts/setup.sh --with-scrawler
+
+# Izvoz u reMarkable .rmdoc (rmscene):
+./scripts/setup.sh --with-remarkable
+
+# Lokalni MCP poslužitelj za Claude:
+./scripts/setup.sh --with-mcp
+```
+
+Sve zastavice mogu se kombinirati u jednom pozivu (npr. `./scripts/setup.sh --with-mcp --with-scrawler --with-model`).
+
+### Prijava greške
+
+Za prijavu problema otvori Issue pomoću predloška `.github/ISSUE_TEMPLATE/bug_report.yml` i priloži generirani PDF, cijeli ispis uz `--verbose`, OS/CPU/GPU, verziju Pythona i vrijeme izvođenja.
+
+---
+
+## S Claudeom (MCP)
+
+DeepCursive radi lokalno kao MCP poslužitelj za **Claude Code** i **Claude Desktop** isključivo preko lokalnog `stdio` toka — ništa ne šalje na mrežu. Bez dodatnih modela i bez Scrawlera sve radi s generičkim rukopisom i stilom `zebornito`.
+
+```bash
+git clone git@github.com:matejban/deepcursive.git && cd deepcursive
+./scripts/setup.sh --with-mcp
+
+# Claude Code (upisuje .mcp.json u klon):
+.venv/bin/deepcursive mcp-config --client claude-code --write
+
+# Claude Desktop (spaja unos u claude_desktop_config.json uz sigurnosnu kopiju; potom ponovno pokreni Claude Desktop):
+.venv/bin/deepcursive mcp-config --client claude-desktop --write
+```
+
+Bez `--write`, `deepcursive mcp-config` samo ispisuje gotovu konfiguraciju i putanju bez izmjena na disku. Na Windowsu koristi `.\scripts\setup.ps1 -WithMcp` (eksperimentalno).
+
+Dostupni MCP alati su `napisi`, `popis_stilova`, `dodaj_stil`, `stanje_stila` i `stanje`. Potpuni opis argumenata, povratnih polja i sigurnosnog ograničenja putanja nalazi se u [docs/mcp.md](docs/mcp.md).
+
+---
 
 ## Licence
 
-The code in this repository is licensed under the **MIT Licence** (see
-`LICENSE`). Symbol packs and model weights derived from Google's MathWriting
-dataset are **not** covered by the MIT Licence and are not shipped in this
-repository; the generic pack is built from the downloaded dataset on first
-use. They may only be used and shared under **CC BY-NC-SA 4.0**, with
-attribution to Google's MathWriting, for non-commercial purposes. A personal
-style pack built from your own filled-in template belongs to its writer.
+- **Kod u ovom repozitoriju:** **MIT** ([LICENSE](LICENSE)).
+- **Banka generičkih simbola i težine modela formula:** izvedene iz Google MathWritinga — **CC BY-NC-SA 4.0** (samo nekomercijalna uporaba uz navođenje izvora).
+- **Scrawler-open:** ne isporučuje se u ovom repou ni u Release arhivama; skida se s izvora naredbom `./scripts/setup.sh --with-scrawler` (kod Apache-2.0, dvojezične težine i BRUSH samo za **nekomercijalno istraživanje**).
+- **Stil `zebornito`:** osobni rukopis autora (Matej Ban) s prijepisima, podijeljen uz izričito dopuštenje autora.
+- **Primjeri u galeriji (`docs/gallery/`):** PDF-ovi, `.rmdoc` i slike nastali su navedenim modelima i skupovima podataka, pa i za njih vrijedi **nekomercijalna uporaba** (CC BY-NC-SA 4.0).
+
+---
+
+## Tehnička dokumentacija
+
+Cijela tehnička referenca (sve CLI zastavice, tablica izgleda `airy`/`compact`, podržani Markdown i LaTeX konstrukti, predložak za vlastiti rukopis `template`/`build-style`, Python API i pokretanje testova) premještena je u [docs/reference.md](docs/reference.md).
+
+Dodatna dokumentacija:
+- [docs/mcp.md](docs/mcp.md) — MCP poslužitelj (`deepcursive mcp`, `mcp-config`, alati i sigurnost putanja)
+- [docs/remarkable-format.md](docs/remarkable-format.md) — reMarkable v6 `.rm` / `.rmdoc` format
+- [docs/ink-formats.md](docs/ink-formats.md) — podržani ulazni formati digitalne tinte
+- [docs/eval-judges.md](docs/eval-judges.md) — prepoznavači formula i evaluacija čitljivosti
+- [docs/v2-text.md](docs/v2-text.md) — vezani tekst (tehničke bilješke)

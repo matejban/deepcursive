@@ -6,7 +6,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from . import cli_style, mcp_tools
+from . import cli_style, mcp_config, mcp_tools, models_download
 from .engines.registry import ENGINE_NAMES
 from .layout import DEFAULT_LAYOUT, LAYOUT_PRESETS, layout_preset
 
@@ -211,11 +211,17 @@ def main(argv: list[str] | None = None) -> int:
     _add_render_args(sub.add_parser("render", help="render notes as a handwritten vector PDF"))
     cli_style.add_commands(sub)
     mcp_tools.add_cli_command(sub)
+    mcp_config.add_cli_command(sub)
+    models_download.add_cli_command(sub)
     args = parser.parse_args(argv)
     if args.command == "render":
         return _run_render(args)
     if args.command == "mcp":
         return mcp_tools.run_cli_mcp(args)
+    if args.command == "mcp-config":
+        return mcp_config.run_cli_mcp_config(args)
+    if args.command == "download-models":
+        return models_download.run_cli_download_models(args)
     if args.command in cli_style.COMMANDS:
         return cli_style.COMMANDS[args.command](args)
     parser.error(f"unknown command {args.command!r}")

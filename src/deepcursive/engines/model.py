@@ -71,6 +71,7 @@ DEFAULT_DEVICE = "cpu"
 DEFAULT_SAMPLES = 8
 DEFAULT_CHECKPOINT_REL = Path("runs") / "full-v2-s" / "last.pt"
 PREFERRED_CHECKPOINT_REL = Path("runs") / "abl-s-nosynth" / "last.pt"
+FALLBACK_M_CHECKPOINT_REL = Path("runs") / "full-v2-m" / "last.pt"
 DEFAULT_CACHE_REL = Path("cache") / "formula-model"
 
 # Dynamic ink token cap: min(max_ink_len, INK_TOKENS_PER_LATEX * L + INK_TOKENS_BASE).
@@ -119,7 +120,9 @@ def resolve_checkpoint_path(checkpoint: str | Path | None = None) -> Path:
     1. explicit ``checkpoint`` argument
     2. ``DEEPCURSIVE_FORMULA_CHECKPOINT`` environment variable
     3. ``$DEEPCURSIVE_DATA/runs/abl-s-nosynth/last.pt`` if it exists
-    4. ``$DEEPCURSIVE_DATA/runs/full-v2-s/last.pt``
+    4. ``$DEEPCURSIVE_DATA/runs/full-v2-s/last.pt`` if it exists
+    5. ``$DEEPCURSIVE_DATA/runs/full-v2-m/last.pt`` if it exists
+    6. ``$DEEPCURSIVE_DATA/runs/full-v2-s/last.pt`` (default path)
     """
     if checkpoint is not None:
         return Path(checkpoint).expanduser()
@@ -130,7 +133,13 @@ def resolve_checkpoint_path(checkpoint: str | Path | None = None) -> Path:
     preferred = root / PREFERRED_CHECKPOINT_REL
     if preferred.is_file():
         return preferred
-    return root / DEFAULT_CHECKPOINT_REL
+    default = root / DEFAULT_CHECKPOINT_REL
+    if default.is_file():
+        return default
+    fallback_m = root / FALLBACK_M_CHECKPOINT_REL
+    if fallback_m.is_file():
+        return fallback_m
+    return default
 
 
 def resolve_device(device: str | None = None) -> str:

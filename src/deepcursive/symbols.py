@@ -353,17 +353,33 @@ class SymbolBankUnavailable(RuntimeError):
     """No MathWriting symbols were found under the data directory."""
 
 
+def prebuilt_generic_bank_path() -> Path | None:
+    """Return ``<data>/styles/generic/bank.npz`` if a pre-built generic bank exists."""
+    candidate = style_dir("generic") / "bank.npz"
+    return candidate if candidate.is_file() else None
+
+
 def build_generic_bank(symbols_dir: Path | None = None, *, force: bool = False) -> SymbolBank:
     """Load the generic bank, (re)building its cache when the source changed.
 
     The cache lives in ``<data>/styles/generic`` (full dataset) or
-    ``<data>/styles/generic-excerpt`` (100-symbol excerpt).
+    ``<data>/styles/generic-excerpt`` (100-symbol excerpt). When no raw
+    MathWriting directory is present, a pre-built ``<data>/styles/generic/bank.npz``
+    (e.g. from ``deepcursive download-models --symbols``) is loaded directly.
     """
-    symbols_dir = Path(symbols_dir) if symbols_dir is not None else find_symbols_dir()
+    explicit_source = symbols_dir is not None
+    symbols_dir = Path(symbols_dir) if explicit_source else find_symbols_dir()
     if symbols_dir is None:
+        if not force:
+            prebuilt = prebuilt_generic_bank_path()
+            if prebuilt is not None:
+                try:
+                    return SymbolBank.load(prebuilt, name="generic")
+                except (ValueError, OSError, KeyError):
+                    pass
         raise SymbolBankUnavailable(
-            "MathWriting symbols not found; run scripts/download_mathwriting.py "
-            f"(looked under {data_dir()})"
+            "MathWriting symbols not found; run 'deepcursive download-models --symbols' "
+            f"or 'scripts/download_mathwriting.py' (looked under {data_dir()})"
         )
     name = "generic-excerpt" if symbols_dir.parent.name == EXCERPT_DIRNAME else "generic"
     cache = style_dir(name)
