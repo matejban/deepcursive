@@ -8,9 +8,8 @@ executed on Windows yet. Please report any Windows-specific issues via GitHub Is
 
 Creates .venv, installs deepcursive in editable mode, and prepares local data:
   - Default (basic): generic symbol bank (~1.1 MB) + owner handwriting style pack
-    'zebornito' (~0.5 MB) from the private GitHub Release (tag 'mcp-beta' by
-    default; override with $env:DEEPCURSIVE_RELEASE_TAG) via 'gh' or
-    $env:DEEPCURSIVE_RELEASE_URL. On download failure, prints the real reason and
+    'zebornito' (~0.5 MB) from Hugging Face (mbanban/deepcursive-assets, pinned)
+    or $env:DEEPCURSIVE_RELEASE_URL. On download failure, prints the real reason and
     stops instead of silently downloading 2.9 GB MathWriting (use -FromMathwriting
     explicitly or confirm interactively; SHA-256 failures never fall back).
   - -NoZebornito:    skip owner handwriting style pack 'zebornito'.
@@ -251,7 +250,7 @@ if ((-not $Force) -and (Test-Path $GenericBank)) {
                 Write-Host "error: failed to download the pre-built generic symbol pack (exit code $dlRc)."
                 Write-Host "How to proceed:"
                 $relTag = if ([string]::IsNullOrWhiteSpace($env:DEEPCURSIVE_RELEASE_TAG)) { "mcp-beta" } else { $env:DEEPCURSIVE_RELEASE_TAG }
-                Write-Host "  - Fix the error above (e.g. install GitHub CLI and run 'gh auth login', verify release tag '$relTag', or set `$env:DEEPCURSIVE_RELEASE_URL)."
+                Write-Host "  - Fix the error above (check access to huggingface.co, or set `$env:DEEPCURSIVE_RELEASE_URL to a folder/URL with the archives and SHA256SUMS.txt)."
                 Write-Host "  - Or explicitly build generic symbols from public Google MathWriting (~2.9 GB): .\scripts\setup.ps1 -FromMathwriting"
                 $isInteractive = [Environment]::UserInteractive -and (-not [Console]::IsInputRedirected)
                 if ($isInteractive) {
@@ -288,7 +287,7 @@ if (-not $includeZebornito) {
     Write-Host "[style] Owner handwriting style 'zebornito': skipped (-NoZebornito)"
 } elseif ($FromMathwriting -or $MathwritingExcerpt -or $usedMathwritingFallback) {
     Write-Host "[style] Owner handwriting style 'zebornito': skipped (MathWriting-only mode)"
-    $warnings.Add("Skipped style 'zebornito' because MathWriting-only mode was used. Run '.venv\Scripts\deepcursive.exe download-models --with-zebornito' when Release access is available.")
+    $warnings.Add("Skipped style 'zebornito' because MathWriting-only mode was used. Run '.venv\Scripts\deepcursive.exe download-models --with-zebornito' when huggingface.co is reachable.")
 } elseif ((-not $Force) -and (Test-Path $ZebBank)) {
     Write-Host "[style] Owner handwriting style 'zebornito': already present ($ZebBank)"
     $actions.Add("style 'zebornito': already present ($(Get-SizeHuman (Join-Path $DataDir 'styles\zebornito')))")

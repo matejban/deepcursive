@@ -198,7 +198,7 @@ Svi brojevi dolaze iz istih izvještaja: 1.000 formula iz MathWritinga, sudac Te
 | Validacijski gubitak | Vezani tekst: čitljivost ili sličnost stila |
 | :---: | :---: |
 | ![Validacijski gubitak glavnih treninga](docs/gallery/progress/01-validacijski-gubitak.png) | ![Kompromis personalizacije teksta](docs/gallery/progress/04-personalizacija-teksta.png) |
-| Gubici završe blizu (3,28–3,32), a CER se razlikuje i do 2,5 puta: gubitak sam ne govori koliko je rukopis čitljiv. | Svako dotreniranje na rukopisu pisca podiže sličnost stila (0,56 → 0,74), ali kvari čitljivost (CER 0,005 → 0,21). Zato je pisanje bez treniranja zadano. |
+| Gubici završe blizu (3,28–3,32), a CER se razlikuje i do 2,5 puta: gubitak sam ne govori koliko je rukopis čitljiv. | Što se model više dotrenira na rukopisu pisca, sličnost raste (56 % → 74 %), a čitljivost pada (99,5 % → 79 % točnih znakova). Zato je pisanje bez treniranja zadano. |
 
 #### Graf probnih treninga neuronskog modela formula
 
@@ -214,7 +214,7 @@ Svi brojevi dolaze iz istih izvještaja: 1.000 formula iz MathWritinga, sudac Te
 
 ## mcp-beta: Instalacija
 
-Paket **mcp-beta** pokriva instalaciju, preuzimanje težina i stilova iz GitHub Releasea `mcp-beta` te lokalnu uporabu kroz Claude (MCP). Radi na macOS-u i Linuxu (Python ≥ 3.11); za Windows postoji eksperimentalna, neprovjerena skripta `scripts\setup.ps1`.
+Paket **mcp-beta** pokriva instalaciju, preuzimanje težina i stilova s Hugging Facea te lokalnu uporabu kroz Claude (MCP). Radi na macOS-u i Linuxu (Python ≥ 3.11); za Windows postoji eksperimentalna, neprovjerena skripta `scripts\setup.ps1`.
 
 ### Osnovna instalacija
 
@@ -224,10 +224,10 @@ git clone git@github.com:matejban/deepcursive.git && cd deepcursive
 .venv/bin/deepcursive render examples/primjer.md -o outputs/primjer.pdf --style zebornito --verbose
 ```
 
-- Osnovni `./scripts/setup.sh` preko GitHub CLI-ja (`gh auth login`, oznaka Releasea `mcp-beta`, ili preko `DEEPCURSIVE_RELEASE_URL`) preuzima gotovu banku generičkih simbola (~1,1 MB, CC BY-NC-SA 4.0) i stil **`zebornito`** (~0,5 MB, isključuje se s `--no-zebornito`).
-- Svaka arhiva iz Releasea provjerava se prema `SHA256SUMS.txt` (bez valjanog potpisa preuzimanje staje, osim uz izričito `--no-verify`).
+- Osnovni `./scripts/setup.sh` s Hugging Facea ([mbanban/deepcursive-assets](https://huggingface.co/mbanban/deepcursive-assets), fiksna revizija; bez prijave i bez `gh`) preuzima gotovu banku generičkih simbola (~1,1 MB, CC BY-NC-SA 4.0) i stil **`zebornito`** (~0,5 MB, isključuje se s `--no-zebornito`). Drugi izvor: `DEEPCURSIVE_RELEASE_URL` (mapa ili URL s arhivama).
+- Svaka arhiva provjerava se prema `SHA256SUMS.txt` (bez valjanog potpisa preuzimanje staje, osim uz izričito `--no-verify`).
 - Model formula (`--with-model`) skida se s Hugging Facea i treba samo pristup `huggingface.co` (bez `gh`); izvan mreže postavi `DEEPCURSIVE_HF_ENDPOINT` na mapu s `config.json` i `model.safetensors`.
-- Ako `download-models` ne uspije (npr. `gh` nije prijavljen, Release ne postoji ili SHA-256 ne odgovara), `setup.sh` ispiše razlog i stane — nikad tiho ne kreće skidati 2,9 GB MathWritinga. Izgradnja generičkih simbola iz javnog Google MathWritinga ide samo uz izričito `./scripts/setup.sh --from-mathwriting`.
+- Ako `download-models` ne uspije (npr. nema pristupa `huggingface.co` ili SHA-256 ne odgovara), `setup.sh` ispiše razlog i stane — nikad tiho ne kreće skidati 2,9 GB MathWritinga. Izgradnja generičkih simbola iz javnog Google MathWritinga ide samo uz izričito `./scripts/setup.sh --from-mathwriting`.
 - Skripta je idempotentna, ne traži `sudo` i ne briše postojeće datoteke u `data/`. Provjera bez izmjena: `./scripts/setup.sh --dry-run`.
 
 ### Dodatne komponente

@@ -3,7 +3,7 @@
 #
 # Creates .venv, installs deepcursive in editable mode, and prepares data:
 #   - basic (default): generic handwritten symbol bank (~1.1 MB) + owner style
-#     pack 'zebornito' (~0.5 MB) from the private GitHub Release via 'gh' or
+#     pack 'zebornito' (~0.5 MB) from Hugging Face (mbanban/deepcursive-assets) or
 #     $DEEPCURSIVE_RELEASE_URL (disable 'zebornito' with --no-zebornito;
 #     build generic symbols from public MathWriting ~2.9 GB only with explicit
 #     --from-mathwriting or interactive confirmation)
@@ -42,7 +42,7 @@ and never deletes existing files in data/.
 Options:
   (no flags)              Basic setup: .venv + editable install + generic symbol bank
                           (~1.1 MB) + owner handwriting style 'zebornito' (~0.5 MB)
-                          downloaded from the private GitHub Release (stops with the
+                          downloaded from Hugging Face (stops with the
                           real error if unavailable instead of silently downloading
                           2.9 GB MathWriting)
   --no-zebornito          Skip owner handwriting style pack 'zebornito'
@@ -50,7 +50,8 @@ Options:
                           and create .venv-eval (TexTeller verification judge)
   --model m-nosynth|s-nosynth|m
                           Formula model for --with-model (default: m-nosynth,
-                          from Hugging Face; s-nosynth and m are legacy Release archives)
+                          from Hugging Face; s-nosynth and m are legacy archives that need
+                          DEEPCURSIVE_RELEASE_URL or DEEPCURSIVE_RELEASE_REPO/TAG)
   --with-scrawler         Also install PyTorch + huggingface_hub, clone
                           Levos06/Scrawler-open into <data>/ext/Scrawler-open,
                           download its --bilingual weights, and run 'npm ci' in
@@ -58,7 +59,7 @@ Options:
   --with-remarkable       Also install 'rmscene' for reMarkable .rmdoc export
   --with-mcp              Also install the 'mcp' SDK in .venv for Claude Code / Claude Desktop
   --from-mathwriting      Build generic symbols from public MathWriting (~2.9 GB)
-                          instead of downloading from the private Release
+                          instead of downloading the pre-built pack
   --mathwriting-excerpt   Use tiny MathWriting excerpt (~1 MB, partial coverage)
   --data-dir DIR          Data directory (default: $DEEPCURSIVE_DATA or <repo>/data)
   --python PATH           Python >= 3.11 interpreter for .venv
@@ -69,9 +70,10 @@ Options:
 
 Environment variables:
   DEEPCURSIVE_DATA          Override data directory (default: <repo>/data)
-  DEEPCURSIVE_RELEASE_URL   Override release download source (URL or local folder)
-  DEEPCURSIVE_RELEASE_TAG   Override GitHub Release tag (default: mcp-beta)
-  DEEPCURSIVE_RELEASE_REPO  Override GitHub repo (default: matejban/deepcursive)
+  DEEPCURSIVE_RELEASE_URL   Override style-pack source (URL or local folder; default: Hugging Face)
+  DEEPCURSIVE_RELEASE_TAG   Use a GitHub Release via 'gh' instead (setting this or the repo switches to gh)
+  DEEPCURSIVE_RELEASE_REPO  GitHub repo for that Release (default: matejban/deepcursive)
+  DEEPCURSIVE_HF_ENDPOINT   Mirror URL or local folder for the formula model (default: huggingface.co)
 EOF
 }
 
@@ -367,9 +369,8 @@ else
         echo "" >&2
         echo "error: failed to download the pre-built generic symbol pack (exit code $DL_RC)." >&2
         echo "How to proceed:" >&2
-        echo "  - Fix the error shown above (e.g. install GitHub CLI and run 'gh auth login'" >&2
-        echo "    with access to ${DEEPCURSIVE_RELEASE_REPO:-matejban/deepcursive}, verify release tag" >&2
-        echo "    '${DEEPCURSIVE_RELEASE_TAG:-mcp-beta}', or set DEEPCURSIVE_RELEASE_URL)." >&2
+        echo "  - Fix the error shown above (check access to huggingface.co, or set" >&2
+        echo "    DEEPCURSIVE_RELEASE_URL to a folder/URL with the archives and SHA256SUMS.txt)." >&2
         echo "  - Or explicitly build generic symbols from public Google MathWriting (~2.9 GB):" >&2
         echo "      ./scripts/setup.sh --from-mathwriting" >&2
         echo "    (or ./scripts/setup.sh --mathwriting-excerpt for the ~1 MB excerpt)." >&2
@@ -410,7 +411,7 @@ if [[ "$INCLUDE_ZEBORNITO" -eq 0 ]]; then
   echo "[style] Owner handwriting style 'zebornito': skipped (--no-zebornito)"
 elif [[ "$FROM_MATHWRITING" -eq 1 || "$MATHWRITING_EXCERPT" -eq 1 || "$USED_MATHWRITING_FALLBACK" -eq 1 ]]; then
   echo "[style] Owner handwriting style 'zebornito': skipped (MathWriting-only mode)"
-  WARNINGS+=("Skipped style 'zebornito' because MathWriting-only mode was used. Run '.venv/bin/deepcursive download-models --with-zebornito' when Release access is available.")
+  WARNINGS+=("Skipped style 'zebornito' because MathWriting-only mode was used. Run '.venv/bin/deepcursive download-models --with-zebornito' when huggingface.co is reachable.")
 elif [[ "$FORCE" -eq 0 && -f "$ZEB_BANK" ]]; then
   echo "[style] Owner handwriting style 'zebornito': already present ($ZEB_BANK)"
   record_action "style 'zebornito': already present ($(size_of "$DATA_DIR/styles/zebornito"))"

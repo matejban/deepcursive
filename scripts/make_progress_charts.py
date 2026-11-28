@@ -261,36 +261,59 @@ def chart_personalization():
         ("learn-full-lr2e-5-early", 1000, "cijeli model\nkorak 1000", (-8, 12)),
         ("learn-full-lr2e-5-norep", 500, "bez replaya\nkorak 500", (8, 8)),
     ]
-    fig, ax = plt.subplots(figsize=(W, 5.2))
+    # Jasnija verzija: obje osi u %, "bolje" je gore-desno, po jedna istaknuta tocka po metodi.
+    def pct(cer, cos):
+        return (1.0 - cer) * 100.0, cos * 100.0
+
+    fig, ax = plt.subplots(figsize=(W, 5.9))
+    ax.set_xlim(72, 101)
+    ax.set_ylim(54, 77)
+    # ciljni kut: citljivo kao bez treniranja i slicno kao najjace dotreniranje
+    ax.add_patch(plt.Rectangle((97, 72), 4, 5, color="#0F766E", alpha=0.10, zorder=0, lw=0))
+    ax.text(100.6, 76.4, "cilj:\nčitljivo i\nnalik rukopisu", ha="right", va="top", fontsize=8.5,
+            color="#0F766E", fontweight="bold")
+    # sve kontrolne tocke, blijedo
     for name, pts in series.items():
-        label, col = styles[name]
-        pts = sorted(pts)
-        xs = [p[1] for p in pts]
-        ys = [p[2] for p in pts]
-        ax.plot(xs, ys, color=col, lw=1.2, alpha=0.4, zorder=2)
-        ax.scatter(xs, ys, color=col, s=22, zorder=3, label=label)
-    for name, step, text, off in marks:
-        _, col = styles[name]
-        p = next(p for p in series[name] if p[0] == step)
-        ax.scatter([p[1]], [p[2]], color=col, s=80, edgecolor="white", lw=1.5, zorder=5)
-        ax.annotate(text, (p[1], p[2]), xytext=off, textcoords="offset points", fontsize=8.5,
-                    ha="right" if off[0] < 0 else "left", va="bottom" if off[1] > 0 else "top", color=INK,
-                    bbox=dict(fc="white", ec="none", pad=1, alpha=0.75))
-    ax.scatter([zero[0]], [zero[1]], color=INK, s=110, marker="D", zorder=6, edgecolor="white", lw=1.5)
-    ax.annotate("zero-shot\n(bez personalizacije)", zero, xytext=(10, -6), textcoords="offset points",
-                fontsize=9, fontweight="bold", va="top")
-    # strelica trade-offa
-    ax.annotate("", xy=(0.206, 0.740), xytext=(zero[0] + 0.01, zero[1] + 0.012),
-                arrowprops=dict(arrowstyle="-|>", color=INK, lw=1.6, shrinkA=6, shrinkB=10,
-                                connectionstyle="arc3,rad=-0.22"), zorder=4)
-    ax.text(0.06, 0.718, "više nalikuje rukopisu,\nali slabije čitljivo", fontsize=8.5, color=MUTED, ha="left", rotation=0)
-    ax.set_xlim(-0.01, 0.29)
-    ax.set_ylim(0.55, 0.77)
-    ax.set_xlabel("CER teksta (niže je čitljivije)")
-    ax.set_ylabel("sličnost stila (kosinus, više je bliže rukopisu)")
-    ax.set_title("Personalizacija teksta: čitljivost naspram stila")
-    ax.legend(loc="lower right", fontsize=8.5, title="metoda (svaka točka = kontrolna točka)", title_fontsize=8)
-    fig.tight_layout()
+        xs, ys = zip(*(pct(p[1], p[2]) for p in pts))
+        ax.scatter(xs, ys, color=C_AUX, s=14, alpha=0.45, zorder=2, lw=0)
+    ax.scatter([], [], color=C_AUX, s=14, alpha=0.6, label="ostale kontrolne točke treninga")
+    # istaknute tocke: kratka objasnjenja
+    picks = [
+        (None, None, "bez treniranja (zadano)", INK, "D", (-12, 0)),
+        ("learn-emb-lr1e-4", 250, "lagano: uči se samo\nvektor stila", "#2F4B9A", "o", (10, -2)),
+        ("learn-adapter-lr1e-4", 750, "srednje: mali adapter", "#0F766E", "o", (10, -4)),
+        ("learn-full-lr2e-5-early", 1000, "jako: dotreniran\ncijeli model", "#D9480F", "o", (10, -6)),
+    ]
+    pts_xy = []
+    for name, step, text, col, mk, off in picks:
+        if name is None:
+            cer, cos = zero
+        else:
+            q = next(q for q in series[name] if q[0] == step)
+            cer, cos = q[1], q[2]
+        x, y = pct(cer, cos)
+        pts_xy.append((x, y))
+        ax.scatter([x], [y], color=col, s=120 if mk == "D" else 95, marker=mk, edgecolor="white", lw=1.5, zorder=5)
+        ax.annotate(f"{text}\n{x:.1f} % čitljivo · {y:.0f} % slično", (x, y), xytext=off,
+                    textcoords="offset points", fontsize=8.5, color=INK,
+                    ha="right" if off[0] < 0 else "left", va="center",
+                    bbox=dict(fc="white", ec="none", pad=1.5, alpha=0.85), zorder=6)
+    # put kompromisa
+    xs, ys = zip(*pts_xy)
+    ax.plot(xs, ys, color=INK, lw=1.2, ls="--", alpha=0.5, zorder=3)
+    ax.annotate("", xy=pts_xy[-1], xytext=pts_xy[0],
+                arrowprops=dict(arrowstyle="-|>", color=MUTED, lw=0, alpha=0))
+
+    ax.set_xlabel("čitljivost: % znakova koje prepoznavač točno pročita  (desno = bolje)")
+    ax.set_ylabel("sličnost tvom rukopisu, %  (gore = bolje)")
+    ax.set_title("Pisanje teksta tvojim rukopisom: čitljivost ili sličnost", pad=30)
+    ax.text(0, 1.02, "Što se model više uči na tvom rukopisu, stil mu je sličniji, ali sve češće griješi slova.\n"
+            "Nijedna metoda ne ulazi u zeleni kut, zato je zadano pisanje bez treniranja.",
+            transform=ax.transAxes, fontsize=9, color=MUTED, va="bottom")
+    ax.legend(loc="lower left", fontsize=8)
+    fig.text(0.01, 0.01, "Scrawler, isti testni retci. Sličnost = kosinus stilskih vektora; čitljivost = 1 − CER.",
+             fontsize=7.5, color=MUTED)
+    fig.tight_layout(rect=(0, 0.03, 1, 1))
     save(fig, "04-personalizacija-teksta.png")
     return zero, series
 

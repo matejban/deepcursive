@@ -36,10 +36,16 @@ from deepcursive.models_download import (
 from deepcursive.symbols import SymbolBank, build_generic_bank
 
 
+from deepcursive.models_download import DEFAULT_ASSETS_URL as _REAL_ASSETS_URL  # noqa: E402
+
+
 @pytest.fixture(autouse=True)
 def _offline_hub(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Point the Hugging Face endpoint at an empty local dir so no test reaches the network."""
     monkeypatch.setenv("DEEPCURSIVE_HF_ENDPOINT", str(tmp_path / "no-hub"))
+    monkeypatch.setattr("deepcursive.models_download.DEFAULT_ASSETS_URL", str(tmp_path / "no-assets"))
+    for name in ("DEEPCURSIVE_RELEASE_URL", "DEEPCURSIVE_RELEASE_REPO", "DEEPCURSIVE_RELEASE_TAG"):
+        monkeypatch.delenv(name, raising=False)
 
 
 def _make_tar_gz(path: Path, files: dict[str, bytes]) -> str:
@@ -126,7 +132,7 @@ def test_download_models_cli_list(capsys):
 
 def test_download_models_dry_run_touches_nothing(tmp_path: Path, capsys):
     dest = tmp_path / "empty-data"
-    rc = cli.main(["download-models", "--model", "s-nosynth", "--dest", str(dest), "--dry-run"])
+    rc = cli.main(["download-models", "--model", "s-nosynth", "--dest", str(dest), "--dry-run", "--repo", "matejban/deepcursive"])
     assert rc == 0
     assert not dest.exists()
     out = capsys.readouterr().out
@@ -464,7 +470,9 @@ def test_download_via_mocked_gh_cli(
 def test_download_fails_cleanly_without_gh(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys):
     monkeypatch.delenv(ENV_RELEASE_URL, raising=False)
     monkeypatch.setattr("shutil.which", lambda _: None)
-    rc = cli.main(["download-models", "--model", "s-nosynth", "--dest", str(tmp_path / "data")])
+    rc = cli.main(
+        ["download-models", "--model", "s-nosynth", "--dest", str(tmp_path / "data"), "--repo", "matejban/deepcursive"]
+    )
     assert rc == 1
     err = capsys.readouterr().err
     assert "gh" in err
@@ -546,3 +554,27 @@ def test_hub_model_pins_revision_and_digests():
     assert len(model.revision) == 40
     assert {name for name, _ in model.files} == {"config.json", "model.safetensors"}
     assert all(len(digest) == 64 for _, digest in model.files)
+
+
+def test_style_packs_default_to_pinned_hub_assets(tmp_path: Path, synthetic_bank: SymbolBank, monkeypatch: pytest.MonkeyPatch, capsys):
+    from deepcursive import models_download as md
+
+    assert _REAL_ASSETS_URL.startswith("https://huggingface.co/mbanban/deepcursive-assets/resolve/")
+    assert len(_REAL_ASSETS_URL.rsplit("/", 1)[1]) == 40, "assets must be pinned to a commit"
+    mirror = tmp_path / "assets"
+    _populate_fake_release(mirror, synthetic_bank)
+    monkeypatch.setattr(md, "DEFAULT_ASSETS_URL", str(mirror))
+    monkeypatch.setattr("shutil.which", lambda _: None)  # gh must not be needed
+    dest = tmp_path / "data"
+    rc = cli.main(["download-models", "--symbols", "--with-zebornito", "--dest", str(dest)])
+    assert rc == 0, capsys.readouterr().err
+    assert (dest / "styles" / "generic" / "bank.npz").is_file()
+    assert (dest / "styles" / "zebornito" / "bank.npz").is_file()
+
+
+def test_legacy_models_fail_clearly_without_explicit_source(tmp_path: Path, capsys):
+    rc = cli.main(["download-models", "--symbols", "--model", "s-nosynth", "--dest", str(tmp_path / "data")])
+    assert rc == 1
+    err = capsys.readouterr().err
+    assert "not on Hugging Face" in err and "--repo" in err
+    assert not (tmp_path / "data").exists()

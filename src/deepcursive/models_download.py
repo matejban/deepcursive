@@ -12,9 +12,11 @@ the endpoint.
 Release archives (symbols, styles, legacy checkpoints) come from, in order of precedence:
 1. ``--base-url`` or ``$DEEPCURSIVE_RELEASE_URL`` (``https://``, ``http://``,
    ``file://``, or a local directory path)
-2. Private GitHub Release of ``matejban/deepcursive`` (tag ``mcp-beta`` by
-   default, overridable via ``--repo``/``$DEEPCURSIVE_RELEASE_REPO`` and
-   ``--tag``/``$DEEPCURSIVE_RELEASE_TAG``) downloaded via the ``gh`` CLI.
+2. A GitHub Release via the ``gh`` CLI, only when ``--repo``/``--tag`` (or
+   ``$DEEPCURSIVE_RELEASE_REPO``/``$DEEPCURSIVE_RELEASE_TAG``) is given explicitly
+3. Default: the public Hugging Face repo ``mbanban/deepcursive-assets`` at a
+   pinned revision (``DEFAULT_ASSETS_URL``; the generic symbols and style
+   ``zebornito``; legacy ``s-nosynth``/``m`` archives are not there)
 
 SHA-256 verification against ``SHA256SUMS.txt`` is mandatory by default; a
 missing checksum file, missing entry, or digest mismatch fails unless
@@ -50,6 +52,10 @@ ENV_RELEASE_URL = "DEEPCURSIVE_RELEASE_URL"
 ENV_RELEASE_REPO = "DEEPCURSIVE_RELEASE_REPO"
 ENV_RELEASE_TAG = "DEEPCURSIVE_RELEASE_TAG"
 CHECKSUMS_FILENAME = "SHA256SUMS.txt"
+# Public, pinned (commit) source for the style-pack archives and their SHA256SUMS.txt.
+DEFAULT_ASSETS_URL = (
+    "https://huggingface.co/mbanban/deepcursive-assets/resolve/79b3e7c0d73058503efa12047e194b42ce8d157b"
+)
 EXIT_CHECKSUM_ERROR = 3
 _CHUNK_BYTES = 1 << 20
 _AUTH_ALLOWED_HOSTS = frozenset(
@@ -734,7 +740,7 @@ def add_cli_command(sub) -> None:
     """Register ``deepcursive download-models`` on the top-level subparser."""
     p = sub.add_parser(
         "download-models",
-        help="download formula model weights (Hugging Face) and style packs (GitHub Release or URL)",
+        help="download formula model weights and style packs (Hugging Face by default)",
     )
     p.add_argument(
         "--model",
@@ -822,8 +828,21 @@ def run_cli_download_models(args: argparse.Namespace) -> int:
     keys = resolve_requested_assets(args)
     dest = args.dest.expanduser() if args.dest is not None else data_dir()
     base_url = args.base_url or os.environ.get(ENV_RELEASE_URL, "").strip() or None
-    repo = args.repo or os.environ.get(ENV_RELEASE_REPO, "").strip() or DEFAULT_REPO
-    tag = args.tag or os.environ.get(ENV_RELEASE_TAG, "").strip() or DEFAULT_TAG
+    explicit_repo = args.repo or os.environ.get(ENV_RELEASE_REPO, "").strip() or None
+    explicit_tag = args.tag or os.environ.get(ENV_RELEASE_TAG, "").strip() or None
+    repo = explicit_repo or DEFAULT_REPO
+    tag = explicit_tag or DEFAULT_TAG
+    if base_url is None and explicit_repo is None and explicit_tag is None:
+        base_url = DEFAULT_ASSETS_URL
+        legacy = [k for k in keys if k in ("s-nosynth", "m")]
+        if legacy:
+            print(
+                f"error: legacy model archive(s) {legacy} are not on Hugging Face; use the default model "
+                f"({DEFAULT_MODEL}), or pass --base-url / --repo / --tag (or $DEEPCURSIVE_RELEASE_URL) "
+                "to fetch them from your own Release",
+                file=sys.stderr,
+            )
+            return 1
     source_desc = base_url if base_url else f"GitHub Release {repo}@{tag} (via gh)"
     verify_checksums = not bool(getattr(args, "no_verify", False))
 
