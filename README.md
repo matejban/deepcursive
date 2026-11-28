@@ -1,5 +1,7 @@
 # DeepCursive
 
+[![tests](https://github.com/matejban/deepcursive/actions/workflows/tests.yml/badge.svg)](https://github.com/matejban/deepcursive/actions/workflows/tests.yml)
+
 Pretvara Markdown i LaTeX bilješke u rukom pisane bilješke s formulama — kao vektorski PDF (samo potezi olovke, bez fontova i slika) ili uredivu reMarkable `.rmdoc` bilježnicu. Isti ulaz i isto sjeme (`--seed`) uvijek daju bajt-identičan PDF.
 
 | Vlasnikov rukopis (`zebornito`) | LaTeX tablica i `align` | Vezani tekst *(uskoro u `main`)* |

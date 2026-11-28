@@ -638,6 +638,7 @@ def _scrawler_capability() -> dict[str, Any]:
 def _formula_model_capability() -> dict[str, Any]:
     env_key = "DEEPCURSIVE_FORMULA_CHECKPOINT"
     candidates = (
+        ("m-nosynth", Path("runs") / "full-v2-m-nosynth" / "last.pt"),
         ("s-nosynth", Path("runs") / "abl-s-nosynth" / "last.pt"),
         ("s", Path("runs") / "full-v2-s" / "last.pt"),
         ("m", Path("runs") / "full-v2-m" / "last.pt"),

@@ -399,6 +399,18 @@ def test_checkpoint_precedence_prefers_abl_s_nosynth_when_present(monkeypatch, t
     abl.write_bytes(b"abl")
     assert resolve_checkpoint_path() == abl
 
+    # M without synthetic data (best measured) beats everything else
+    m_nosynth = data_root / "runs" / "full-v2-m-nosynth" / "last.pt"
+    m_nosynth.parent.mkdir(parents=True, exist_ok=True)
+    m_nosynth.write_bytes(b"m")
+    assert resolve_checkpoint_path() == m_nosynth
+
+    # An explicit env var still wins
+    monkeypatch.setenv(ENV_CHECKPOINT, str(full))
+    assert resolve_checkpoint_path() == full
+    monkeypatch.delenv(ENV_CHECKPOINT)
+    m_nosynth.unlink()
+
     # Only abl-s-nosynth exists -> selects abl-s-nosynth
     full.unlink()
     assert resolve_checkpoint_path() == abl

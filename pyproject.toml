@@ -17,7 +17,7 @@ dependencies = [
 
 [project.optional-dependencies]
 model = ["torch>=2.4"]
-remarkable = ["rmscene>=0.6"]
+remarkable = ["rmscene>=0.6,<0.7"]  # 0.7+ change landscape .rm handling (tests/test_inkio.py)
 mcp = ["mcp>=1.0"]
 dev = ["pytest>=8"]
 

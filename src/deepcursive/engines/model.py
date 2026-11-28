@@ -70,6 +70,9 @@ ENV_DEVICE = "DEEPCURSIVE_FORMULA_DEVICE"
 DEFAULT_DEVICE = "cpu"
 DEFAULT_SAMPLES = 8
 DEFAULT_CHECKPOINT_REL = Path("runs") / "full-v2-s" / "last.pt"
+# Best measured model first (1,000 MathWriting formulas, TexTeller judge):
+# M without synthetic data CER 0.029 / 0 unfinished, S without synthetic 0.038.
+BEST_CHECKPOINT_REL = Path("runs") / "full-v2-m-nosynth" / "last.pt"
 PREFERRED_CHECKPOINT_REL = Path("runs") / "abl-s-nosynth" / "last.pt"
 FALLBACK_M_CHECKPOINT_REL = Path("runs") / "full-v2-m" / "last.pt"
 DEFAULT_CACHE_REL = Path("cache") / "formula-model"
@@ -119,10 +122,11 @@ def resolve_checkpoint_path(checkpoint: str | Path | None = None) -> Path:
     Order of precedence:
     1. explicit ``checkpoint`` argument
     2. ``DEEPCURSIVE_FORMULA_CHECKPOINT`` environment variable
-    3. ``$DEEPCURSIVE_DATA/runs/abl-s-nosynth/last.pt`` if it exists
-    4. ``$DEEPCURSIVE_DATA/runs/full-v2-s/last.pt`` if it exists
-    5. ``$DEEPCURSIVE_DATA/runs/full-v2-m/last.pt`` if it exists
-    6. ``$DEEPCURSIVE_DATA/runs/full-v2-s/last.pt`` (default path)
+    3. ``$DEEPCURSIVE_DATA/runs/full-v2-m-nosynth/last.pt`` if it exists (best)
+    4. ``$DEEPCURSIVE_DATA/runs/abl-s-nosynth/last.pt`` if it exists
+    5. ``$DEEPCURSIVE_DATA/runs/full-v2-s/last.pt`` if it exists
+    6. ``$DEEPCURSIVE_DATA/runs/full-v2-m/last.pt`` if it exists
+    7. ``$DEEPCURSIVE_DATA/runs/full-v2-s/last.pt`` (default path)
     """
     if checkpoint is not None:
         return Path(checkpoint).expanduser()
@@ -130,6 +134,9 @@ def resolve_checkpoint_path(checkpoint: str | Path | None = None) -> Path:
     if env:
         return Path(env).expanduser()
     root = data_dir()
+    best = root / BEST_CHECKPOINT_REL
+    if best.is_file():
+        return best
     preferred = root / PREFERRED_CHECKPOINT_REL
     if preferred.is_file():
         return preferred
