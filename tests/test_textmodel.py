@@ -1238,3 +1238,342 @@ def test_finetune_all_lines_is_orthogonal_to_kinds_and_documented_in_cli(tmp_pat
     assert "kinds=[prose, code]" in out2 and "clean_prose_filter=off" in out2
     assert "kept=3" in out2
 
+
+
+# --- snap_alignment_to_pen_lifts: the released model's alignment convention -----------------
+
+
+def _pen(n: int, lifts) -> np.ndarray:
+    p = np.zeros(n)
+    p[list(lifts)] = 1.0
+    return p
+
+
+def _check_valid(durs, n, length):
+    assert len(durs) == length
+    assert sum(durs) == n
+    assert min(durs) >= 1
+
+
+def test_snap_space_gets_first_point_of_next_word():
+    from deepcursive.textmodel.training import snap_alignment_to_pen_lifts
+
+    # "ab cd": word 1 = points 0..9 (lift at 9), word 2 = points 10..19 (lift at 19).
+    # CTC gave the space 3 points taken from both words: a=5, b=4 (0..8), ' '=3 (9..11), c=4, d=4.
+    n = 20
+    pen = _pen(n, [9, 19])
+    x = np.r_[np.arange(10) * 0.04, 1.2 + np.arange(10) * 0.04]
+    durs = snap_alignment_to_pen_lifts([5, 4, 3, 4, 4], "ab cd", pen, x)
+    _check_valid(durs, n, 5)
+    bounds = np.r_[0, np.cumsum(durs)]
+    assert durs[2] == 1
+    assert bounds[2] == 10  # the space point is the first point after the lift
+    assert pen[bounds[2] - 1] == 1  # 'b' ends on the lift
+    assert bounds[3] == 11  # 'c' starts right after the space point
+    assert durs[0] == 5 and durs[1] == 5
+
+
+def test_snap_space_picks_lift_with_largest_rightward_jump():
+    from deepcursive.textmodel.training import snap_alignment_to_pen_lifts
+
+    # 'b' has an inner lift (point 6, small jump back for a second stroke); the word gap lift is at 9.
+    n = 20
+    pen = _pen(n, [6, 9, 19])
+    x = np.r_[np.arange(7) * 0.04, 0.2 + np.arange(3) * 0.04, 1.3 + np.arange(10) * 0.04]
+    durs = snap_alignment_to_pen_lifts([4, 3, 4, 5, 4], "ab cd", pen, x)
+    bounds = np.r_[0, np.cumsum(durs)]
+    _check_valid(durs, n, 5)
+    assert durs[2] == 1 and bounds[2] == 10
+
+
+def test_snap_space_never_takes_a_backward_lift_inside_a_letter():
+    from deepcursive.textmodel.training import snap_alignment_to_pen_lifts
+
+    # "at b": 'a' 0..4, 't' 5..9 with the bar as a second stroke (lift at 7, the next point jumps
+    # back), no pen lift between the words. The space must not land inside the 't'.
+    n = 20
+    pen = _pen(n, [7, 19])
+    x = np.r_[np.arange(5) * 0.05, 0.25, 0.3, 0.35, 0.2, 0.3, 0.6 + np.arange(10) * 0.05]
+    durs = snap_alignment_to_pen_lifts([5, 5, 1, 9], "at b", pen, x)
+    _check_valid(durs, n, 4)
+    assert durs == [5, 5, 1, 9]  # fallback to the CTC boundary with a 1-point space
+    # NaN or equal x at the lift is no word gap either
+    x[8] = x[7]
+    assert snap_alignment_to_pen_lifts([5, 5, 1, 9], "at b", pen, x) == [5, 5, 1, 9]
+
+
+def test_snap_space_rejects_nan_and_prefers_jump_past_the_word():
+    from deepcursive.textmodel.training import snap_alignment_to_pen_lifts
+
+    n = 20
+    pen = _pen(n, [9, 19])
+    x = np.r_[np.arange(10) * 0.04, 1.2 + np.arange(10) * 0.04]
+    x_nan = x.copy()
+    x_nan[9] = np.nan
+    durs = snap_alignment_to_pen_lifts([5, 4, 3, 4, 4], "ab cd", pen, x_nan)
+    _check_valid(durs, n, 5)
+    assert durs[2] == 1 and sum(durs[:2]) != 10  # NaN jump is not a word gap: CTC fallback
+    # "it b": the dot of the i (lift 3) jumps right by more than the word gap lift (7), but
+    # lands left of the t-bar's end... only the lift whose next point is right of the word counts.
+    pen = _pen(12, [3, 7, 11])
+    x = np.r_[0.0, 0.1, 0.2, 0.3, 0.64, 0.7, 0.8, 0.9, 1.0, 1.1, 1.2, 1.3]
+    x[4:8] = [0.1, 0.35, 0.45, 0.55]
+    x[8:] = [0.9, 1.0, 1.1, 1.2]
+    durs = snap_alignment_to_pen_lifts([3, 5, 1, 3], "it b", pen, x)
+    _check_valid(durs, 12, 4)
+    assert sum(durs[:2]) == 8  # the gap lift 7 (next point 0.9 > everything so far)
+
+
+def test_snap_random_invariants_with_nan_backward_and_missing_x():
+    from deepcursive.textmodel.training import snap_alignment_to_pen_lifts
+
+    rng = np.random.default_rng(7)
+    for _ in range(1500):
+        L = int(rng.integers(1, 14))
+        text = "".join(rng.choice(list("at b i"), size=L))
+        durs = [int(d) for d in rng.integers(1, 6, size=L)]
+        n = sum(durs)
+        pen = (rng.random(n) < 0.3).astype(float)
+        x = np.cumsum(rng.normal(0.0, 0.3, size=n))
+        if rng.random() < 0.3:
+            x[rng.integers(0, n)] = np.nan
+        out = snap_alignment_to_pen_lifts(durs, text, pen, None if rng.random() < 0.3 else x)
+        _check_valid(out, n, L)
+
+
+def test_snap_space_without_x_uses_lift_closest_to_ctc_start():
+    from deepcursive.textmodel.training import snap_alignment_to_pen_lifts
+
+    n = 20
+    pen = _pen(n, [3, 9, 19])
+    durs = snap_alignment_to_pen_lifts([5, 4, 3, 4, 4], "ab cd", pen)
+    bounds = np.r_[0, np.cumsum(durs)]
+    _check_valid(durs, n, 5)
+    assert durs[2] == 1 and bounds[2] == 10
+
+
+def test_snap_space_without_any_lift_still_gets_one_point_at_ctc_start():
+    from deepcursive.textmodel.training import snap_alignment_to_pen_lifts
+
+    n = 20
+    pen = _pen(n, [19])  # connected writing across the gap: no lift
+    durs = snap_alignment_to_pen_lifts([5, 4, 3, 4, 4], "ab cd", pen)
+    _check_valid(durs, n, 5)
+    assert durs == [5, 4, 1, 6, 4]
+
+
+def test_snap_space_falls_back_when_next_char_would_lose_all_points():
+    from deepcursive.textmodel.training import snap_alignment_to_pen_lifts
+
+    # The only lift is at the very end of 'c' (point 13): using it would leave 'c' empty.
+    n = 16
+    pen = _pen(n, [14, 15])
+    durs = snap_alignment_to_pen_lifts([5, 4, 3, 3, 1], "ab cd", pen)
+    _check_valid(durs, n, 5)
+    assert durs[2] == 1
+    assert np.cumsum(durs)[1] == 9  # the space sits at its CTC start
+
+
+def test_snap_two_spaces_in_a_row_get_one_point_each():
+    from deepcursive.textmodel.training import snap_alignment_to_pen_lifts
+
+    n = 20
+    pen = _pen(n, [9, 19])
+    x = np.r_[np.arange(10) * 0.04, 1.2 + np.arange(10) * 0.04]
+    durs = snap_alignment_to_pen_lifts([5, 3, 2, 2, 4, 4], "ab  cd", pen, x)
+    _check_valid(durs, n, 6)
+    bounds = np.r_[0, np.cumsum(durs)]
+    assert durs[2] == 1 and durs[3] == 1
+    assert bounds[2] == 10 and bounds[4] == 12
+
+
+def test_snap_space_at_start_and_end_of_line():
+    from deepcursive.textmodel.training import snap_alignment_to_pen_lifts
+
+    n = 12
+    pen = _pen(n, [5, 11])
+    durs = snap_alignment_to_pen_lifts([3, 4, 5], " ab", pen)
+    _check_valid(durs, n, 3)
+    assert durs[0] == 1
+
+    durs = snap_alignment_to_pen_lifts([5, 4, 3], "ab ", pen)
+    _check_valid(durs, n, 3)
+    assert durs[2] == 1
+
+    durs = snap_alignment_to_pen_lifts([4, 3, 5], "a  ", pen)
+    _check_valid(durs, n, 3)
+    assert durs[1:] == [1, 1]
+
+    assert snap_alignment_to_pen_lifts([2, 3], "  ", _pen(5, [4])) == [2, 3]
+
+
+def test_snap_letter_boundary_moves_onto_nearby_lift():
+    from deepcursive.textmodel.training import snap_alignment_to_pen_lifts
+
+    # "ab": 'a' is points 0..11 with a lift at 11; CTC put the boundary 2 points late (14).
+    n = 24
+    pen = _pen(n, [11, 23])
+    durs = snap_alignment_to_pen_lifts([14, 10], "ab", pen)
+    assert durs == [12, 12]
+    # ... and 2 points early.
+    assert snap_alignment_to_pen_lifts([10, 14], "ab", pen) == [12, 12]
+
+
+def test_snap_letter_boundary_ignores_lift_outside_window():
+    from deepcursive.textmodel.training import snap_alignment_to_pen_lifts
+
+    n = 30
+    pen = _pen(n, [9, 29])
+    # The lift is 6 points from the boundary (window 4): unchanged.
+    assert snap_alignment_to_pen_lifts([16, 14], "ab", pen) == [16, 14]
+    # A wider window reaches it when both letters are long enough (a third of 18 is 6).
+    assert snap_alignment_to_pen_lifts([18, 18], "ab", _pen(36, [11, 35]), window=6) == [12, 24]
+
+
+def test_snap_window_is_capped_by_a_third_of_the_shorter_letter():
+    from deepcursive.textmodel.training import snap_alignment_to_pen_lifts
+
+    # 'i' is 6 points long: the window is 6 // 3 = 2, so a lift 3 points away is not used.
+    n = 26
+    pen = _pen(n, [16, 25])
+    assert snap_alignment_to_pen_lifts([14, 6, 6], "nim", pen) == [14, 6, 6]
+    # Very short letters (1-2 points) never move.
+    pen2 = _pen(8, [3, 7])
+    assert snap_alignment_to_pen_lifts([2, 1, 2, 3], "abcd", pen2) == [2, 1, 2, 3]
+
+
+def test_snap_preserves_sum_and_minimum_on_random_inputs():
+    from deepcursive.textmodel.training import snap_alignment_to_pen_lifts
+
+    rng = np.random.default_rng(0)
+    alphabet = "ab cdef ghij "
+    for _ in range(400):
+        L = int(rng.integers(1, 12))
+        text = "".join(rng.choice(list(alphabet), size=L))
+        durs = [int(d) for d in rng.integers(1, 7, size=L)]
+        n = sum(durs)
+        pen = (rng.random(n) < 0.25).astype(float)
+        pen[-1] = 1.0
+        x = np.cumsum(rng.normal(0.03, 0.3, size=n))
+        out = snap_alignment_to_pen_lifts(durs, text, pen, x if rng.random() < 0.7 else None)
+        _check_valid(out, n, L)
+        for k, c in enumerate(text):
+            if c == " " and text.strip():
+                assert out[k] == 1
+
+
+def test_snap_rejects_inconsistent_input():
+    from deepcursive.textmodel.training import snap_alignment_to_pen_lifts
+
+    with pytest.raises(ValueError):
+        snap_alignment_to_pen_lifts([3, 3], "abc", _pen(6, [5]))
+    with pytest.raises(ValueError):
+        snap_alignment_to_pen_lifts([3, 2], "ab", _pen(6, [5]))
+    assert snap_alignment_to_pen_lifts([], "", _pen(0, [])) == []
+
+
+def test_prepare_samples_alignment_option(tmp_path, monkeypatch):
+    import sys
+
+    from deepcursive.textmodel.training import prepare_samples
+
+    s_dir = _write_fake_scrawler_pkg(tmp_path / "fake_scrawler")
+    monkeypatch.syspath_prepend(str(s_dir))
+    for name in [k for k in sys.modules if k == "scrawler" or k.startswith("scrawler.")]:
+        monkeypatch.delitem(sys.modules, name)
+    from scrawler.site_model import SiteModel
+
+    model = SiteModel()
+    line = TextLine(strokes=_sample_strokes(), text="ab cd", id="l1")
+    for alignment in ("scrawler", "ctc"):
+        (sample,) = prepare_samples([line], model, reorder_diacritics=False, alignment=alignment)
+        assert sum(sample.durations) == len(sample.deltas)
+        assert min(sample.durations) >= 1
+    (snapped,) = prepare_samples([line], model, reorder_diacritics=False)
+    assert snapped.durations[2] == 1
+    with pytest.raises(ValueError):
+        prepare_samples([line], model, alignment="nope")
+
+
+def test_prepare_samples_ctc_does_not_snap(tmp_path, monkeypatch):
+    import sys
+
+    from deepcursive.textmodel import training
+
+    s_dir = _write_fake_scrawler_pkg(tmp_path / "fake_scrawler")
+    monkeypatch.syspath_prepend(str(s_dir))
+    for name in [k for k in sys.modules if k == "scrawler" or k.startswith("scrawler.")]:
+        monkeypatch.delitem(sys.modules, name)
+    from scrawler.site_model import SiteModel
+
+    model = SiteModel()
+    line = TextLine(strokes=_sample_strokes(), text="ab cd", id="l1")
+    calls = []
+    real = training.snap_alignment_to_pen_lifts
+    monkeypatch.setattr(training, "snap_alignment_to_pen_lifts", lambda *a, **k: calls.append(1) or real(*a, **k))
+    training.prepare_samples([line], model, reorder_diacritics=False, alignment="ctc")
+    assert not calls
+    training.prepare_samples([line], model, reorder_diacritics=False, alignment="scrawler")
+    assert calls
+
+
+def test_cpu_if_mps_copies_only_mps_modules_and_caches():
+    import types
+
+    import torch
+
+    from deepcursive.textmodel.training import _cpu_if_mps
+
+    plain = torch.nn.Linear(2, 2)
+    assert _cpu_if_mps(plain) is plain  # cpu module stays itself
+    assert _cpu_if_mps(torch.nn.Identity()) is not None  # no parameters: returned as is
+
+    class FakeMps(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.lin = torch.nn.Linear(2, 2)
+
+        def parameters(self, recurse=True):
+            return iter([types.SimpleNamespace(device=torch.device("mps"))])
+
+    m = FakeMps()
+    cpu = _cpu_if_mps(m)
+    assert cpu is not m and not cpu.training
+    assert _cpu_if_mps(m) is cpu  # cached
+
+
+def test_finetune_resume_refuses_alignment_mismatch(data_tmp, tmp_path):
+    import torch
+    from deepcursive.textmodel.training import FinetuneConfig, finetune_scrawler
+
+    s_dir = _write_fake_scrawler_pkg(tmp_path / "fake_scrawler")
+    lines = [TextLine(strokes=_sample_strokes(), text="Primjer kratkog teksta", id="l1", writer_id="w1")]
+    out_dir = tmp_path / "style_out"
+    kw = dict(style_name="w1", steps=1, batch_size=1, grad_accum=1, planner_steps=1, sample_every=0,
+              save_every=1, seed=1, device="cpu")
+    finetune_scrawler(lines, FinetuneConfig(alignment="ctc", **kw), scrawler_dir=s_dir, resume=False, output_dir=out_dir)
+    kw["steps"] = 2
+    with pytest.raises(ValueError, match="alignment"):
+        finetune_scrawler(lines, FinetuneConfig(alignment="scrawler", **kw), scrawler_dir=s_dir,
+                          resume=True, output_dir=out_dir)
+    # a checkpoint without the key is a pre-alignment (CTC) run
+    state = torch.load(str(out_dir / "train_state.pt"), map_location="cpu", weights_only=False)
+    state["config"].pop("alignment", None)
+    torch.save(state, str(out_dir / "train_state.pt"))
+    with pytest.raises(ValueError, match="alignment"):
+        finetune_scrawler(lines, FinetuneConfig(alignment="scrawler", **kw), scrawler_dir=s_dir,
+                          resume=True, output_dir=out_dir)
+    finetune_scrawler(lines, FinetuneConfig(alignment="ctc", **kw), scrawler_dir=s_dir, resume=True, output_dir=out_dir)
+
+
+def test_finetune_script_alignment_flag():
+    import importlib.util
+
+    script_path = Path(__file__).resolve().parents[1] / "scripts" / "finetune_text.py"
+    spec = importlib.util.spec_from_file_location("finetune_text_align", script_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    base = ["--name", "w", "--lines", "x.json"]
+    assert mod.build_parser().parse_args(base).alignment == "scrawler"
+    assert mod.build_parser().parse_args([*base, "--alignment", "ctc"]).alignment == "ctc"

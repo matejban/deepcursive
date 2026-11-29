@@ -107,6 +107,13 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--train-mode", choices=("full", "adapter", "embeddings"), default="full", help="which parameters to update")
     ap.add_argument("--no-expand-hr", action="store_true", help="do not expand vocabulary with Croatian diacritics")
     ap.add_argument("--no-reorder-diacritics", action="store_true", help="do not reorder delayed diacritic strokes")
+    ap.add_argument(
+        "--alignment",
+        choices=("scrawler", "ctc"),
+        default="scrawler",
+        help="per-character alignment of training lines: 'scrawler' snaps CTC boundaries to pen lifts "
+        "(one point per space, as the released model's planner expects); 'ctc' is the raw CTC alignment",
+    )
     ap.add_argument("--planner-steps", type=int, default=0, help="optional Planner duration fine-tuning steps")
 
     # Checkpointing, logging, snapshots
@@ -184,13 +191,14 @@ def main(argv: list[str] | None = None) -> int:
         seed=args.seed,
         device=args.device,
         reorder_diacritics=not args.no_reorder_diacritics,
+        alignment=args.alignment,
         sample_sentences=DEFAULT_SAMPLE_SENTENCES,
     )
 
     print(
         f"Fine-tuning '{cfg.style_name}' on {len(target_lines)} target lines "
         f"(+{len(replay_lines)} replay lines, ratio={cfg.replay_ratio:.2f}) | "
-        f"mode={cfg.train_mode} steps={cfg.steps} device={cfg.device} resume={args.resume}",
+        f"mode={cfg.train_mode} alignment={cfg.alignment} steps={cfg.steps} device={cfg.device} resume={args.resume}",
         flush=True,
     )
     summary = finetune_scrawler(

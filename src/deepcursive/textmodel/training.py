@@ -23,6 +23,7 @@ import math
 import pickle
 import random
 import time
+import weakref
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -189,6 +190,209 @@ def ctc_forced_align(log_probs: np.ndarray, token_ids: Sequence[int], blank_id: 
     return [int(c) for c in counts]
 
 
+ALIGNMENTS: tuple[str, ...] = ("scrawler", "ctc")
+SNAP_WINDOW = 4
+
+
+def snap_alignment_to_pen_lifts(
+    durations: Sequence[int],
+    text: str,
+    pen_up: Sequence[float] | np.ndarray,
+    x: Sequence[float] | np.ndarray | None = None,
+    *,
+    window: int = SNAP_WINDOW,
+) -> list[int]:
+    """Move CTC character boundaries to the convention of the released Scrawler model.
+
+    Measured on lines the released model writes (where the planner's per-character point
+    counts are known exactly):
+
+    - A space always gets exactly one point, and that point is the FIRST point of the next
+      word: the point before it is the pen lift that ends the previous word.
+    - When the pen lifts at the end of a character, the lift is the character's last point.
+
+    CTC forced alignment instead gives a space about three points taken from the ink of its
+    neighbours and puts letter boundaries a few points away from the lifts. This function
+    rewrites the boundaries (pure numpy, no model needed):
+
+    1. Every run of spaces gets one point per space, starting at the point after the pen
+       lift that separates the words. Among the lifts inside the spans of the character
+       before the run, the run itself and the character after it, the one with the largest
+       rightward jump ``x[j + 1] - x[j]`` is chosen, preferring those whose next point lies
+       right of everything written so far in the word; lifts that are not a finite jump to the
+       right (the bar of a ``t``, the dot of an ``i``) are never taken (without ``x``: the lift
+       closest to the run's CTC start). The previous character ends on the lift and the next character starts
+       right after the space point(s). If there is no usable lift (or the next character
+       would lose all its points), the spaces still get one point each at their CTC start.
+    2. A boundary between two non-space characters moves to the nearest lift if the lift is
+       within ``min(window, shorter neighbour // 3)`` points of it, so the lift becomes the
+       last point of the left character.
+
+    ``pen_up[i]`` is 1 on the last point of a stroke (Scrawler's ``(dx, dy, pen_up)``
+    convention). The result sums to ``len(pen_up)`` and every duration is at least 1.
+    """
+    durs = [int(d) for d in durations]
+    pen = np.asarray(pen_up, dtype=np.float64).reshape(-1) > 0.5
+    n = len(pen)
+    L = len(text)
+    if L != len(durs):
+        raise ValueError(f"{len(durs)} durations for {L} characters")
+    if L == 0:
+        return []
+    if sum(durs) != n or min(durs) < 1:
+        raise ValueError("durations must be >= 1 and sum to the number of points")
+    xs = None if x is None else np.asarray(x, dtype=np.float64).reshape(-1)
+    if xs is not None and len(xs) != n:
+        raise ValueError("x must have one value per point")
+
+    # bounds[k] is the first point of character k; bounds[L] == n.
+    bounds = [0]
+    for d in durs:
+        bounds.append(bounds[-1] + d)
+
+    # 1. Runs of spaces.
+    k = 0
+    while k < L:
+        if text[k] != " ":
+            k += 1
+            continue
+        m = k
+        while m + 1 < L and text[m + 1] == " ":
+            m += 1
+        r = m - k + 1  # spaces in the run: characters k..m
+        has_prev, has_next = k > 0, m + 1 < L
+        if not has_prev and not has_next:
+            break  # the text is only spaces: nothing to move
+        placed = False
+        if has_prev and has_next:
+            lo = bounds[k - 1]  # previous character keeps >= 1 point: lift j >= lo
+            hi = bounds[m + 2]  # next character keeps >= 1 point: j + r + 1 <= hi - 1
+            best, best_key = None, None
+            for j in range(lo, hi - r - 1):
+                if not pen[j]:
+                    continue
+                if xs is not None:
+                    dx = xs[j + 1] - xs[j]
+                    if not (np.isfinite(dx) and dx > 0.0):
+                        continue  # a backward or undefined jump is inside a letter, not a word gap
+                    seen = xs[lo : j + 1]
+                    seen = seen[np.isfinite(seen)]
+                    fresh = 1.0 if seen.size == 0 or xs[j + 1] > seen.max() else 0.0
+                    key = (fresh, dx, -abs(j + 1 - bounds[k]))
+                else:
+                    key = (-abs(j + 1 - bounds[k]),)
+                if best_key is None or key > best_key:
+                    best, best_key = j, key
+            if best is not None:
+                for i in range(r):
+                    bounds[k + i] = best + 1 + i
+                bounds[m + 1] = best + 1 + r
+                placed = True
+        if not placed:
+            if has_next:
+                # One point per space from the run's CTC start; the next character takes the rest.
+                start = bounds[k]
+            else:
+                # Run at the end of the line: the last r points; the previous character takes the rest.
+                start = n - r
+            for i in range(r):
+                bounds[k + i] = start + i
+            bounds[m + 1] = start + r
+        k = m + 1
+
+    # 2. Boundaries between two non-space characters.
+    for k in range(1, L):
+        if text[k - 1] == " " or text[k] == " ":
+            continue
+        b = bounds[k]
+        if pen[b - 1]:
+            continue  # already ends on a lift
+        left, right = b - bounds[k - 1], bounds[k + 1] - b
+        w = min(int(window), min(left, right) // 3)
+        if w <= 0:
+            continue
+        best = None
+        for off in range(1, w + 1):
+            for nb in (b - off, b + off):  # equal distance: prefer the earlier lift
+                if bounds[k - 1] < nb < bounds[k + 1] and pen[nb - 1]:
+                    best = nb
+                    break
+            if best is not None:
+                break
+        if best is not None:
+            bounds[k] = best
+
+    out = [bounds[i + 1] - bounds[i] for i in range(L)]
+    if sum(out) != n or min(out) < 1:  # defensive: never hand out a broken alignment
+        raise AssertionError(f"snap produced invalid durations {out}")
+    return out
+
+
+_CPU_RECOGNISERS: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
+
+
+def _cpu_if_mps(module):
+    """A frozen CPU copy of ``module`` when it lives on MPS, else ``module`` itself.
+
+    The recogniser's LSTM leaks about 35 MB of MPS driver memory per distinct line length,
+    so aligning a few thousand lines on MPS runs out of memory before training starts.
+    """
+    try:
+        dev = next(module.parameters()).device
+    except (StopIteration, AttributeError):
+        return module
+    if dev.type != "mps":
+        return module
+    cpu = _CPU_RECOGNISERS.get(module)
+    if cpu is None:
+        cpu = copy.deepcopy(module).to("cpu").eval()
+        _CPU_RECOGNISERS[module] = cpu
+    return cpu
+
+
+def align_line(
+    site_model,
+    deltas: np.ndarray,
+    text: str,
+    *,
+    alignment: str = "scrawler",
+    recogniser=None,
+) -> list[int]:
+    """Per-character point counts for ``text`` written as ``deltas`` (``(N, 3)``, line height 1).
+
+    ``alignment="ctc"``: CTC Viterbi forced alignment with the model's recogniser.
+    ``alignment="scrawler"``: the same, then :func:`snap_alignment_to_pen_lifts` (the convention of
+    the released model's planner). ``text`` must only contain tokens of ``site_model.stoi``.
+    """
+    import torch
+    import torch.nn.functional as F
+
+    if alignment not in ALIGNMENTS:
+        raise ValueError(f"alignment must be one of {ALIGNMENTS}, got {alignment!r}")
+    deltas = np.asarray(deltas, dtype=np.float32)
+    rec = _cpu_if_mps(recogniser if recogniser is not None else site_model.recognisers["any"])
+    first_param = next(rec.parameters(), None)
+    device = first_param.device if first_param is not None else torch.device("cpu")
+    # Fold HR diacritics to ASCII base letters for ckpt_ctc6 forced alignment.
+    folded_text = ascii_fold_text(text)
+    ctc_ids = [site_model.stoi.get(c, site_model.stoi.get(" ", 1)) for c in folded_text]
+    with torch.no_grad():
+        feat = np.stack(
+            [deltas[:, 0] * 20.0, deltas[:, 1] * 20.0, deltas[:, 2], np.cumsum(deltas[:, 1])],
+            axis=1,
+        ).astype(np.float32)
+        logits = rec(torch.from_numpy(feat[None]).to(device))[0]
+        log_probs = F.log_softmax(logits.float(), dim=-1).cpu().numpy()
+    durations = ctc_forced_align(log_probs, ctc_ids, blank_id=0)
+    if sum(durations) != len(deltas) or len(durations) != len(text):
+        durations = proportional_durations(len(deltas), len(text))
+    if alignment == "scrawler" and len(deltas) >= len(text):
+        durations = snap_alignment_to_pen_lifts(
+            durations, text, deltas[:, 2], np.cumsum(deltas[:, 0])
+        )
+    return durations
+
+
 def load_brush_replay_dir(
     brush_dir: Path | str,
     *,
@@ -284,6 +488,7 @@ class FinetuneConfig:
     device: str = "cpu"
     reorder_diacritics: bool = True
     max_points: int = MAX_POINTS
+    alignment: str = "scrawler"  # "scrawler" (CTC snapped to the released model's convention) | "ctc"
     sample_sentences: tuple[str, ...] = DEFAULT_SAMPLE_SENTENCES
 
 
@@ -383,13 +588,19 @@ def prepare_samples(
     is_replay: bool = False,
     reorder_diacritics: bool = True,
     max_points: int = MAX_POINTS,
+    alignment: str = "scrawler",
 ) -> list[PreparedSample]:
-    """Convert raw ``TextLine`` items into aligned, normalized training samples."""
+    """Convert raw ``TextLine`` items into aligned, normalized training samples.
+
+    ``alignment`` selects how per-character point counts are found (see :func:`align_line`):
+    ``"scrawler"`` (default) snaps the CTC alignment to the released model's convention,
+    ``"ctc"`` keeps the raw CTC forced alignment (the behaviour before the snap was added).
+    """
     import torch
-    import torch.nn.functional as F
     from scrawler.style_encoder import style_vector
 
-    device = next(site_model.net.parameters()).device
+    if alignment not in ALIGNMENTS:
+        raise ValueError(f"alignment must be one of {ALIGNMENTS}, got {alignment!r}")
     recogniser = site_model.recognisers["any"]
     samples: list[PreparedSample] = []
 
@@ -417,18 +628,8 @@ def prepare_samples(
             continue
 
         char_ids = [site_model.stoi[c] for c in clean_text]
-        # Fold HR diacritics to ASCII base letters for ckpt_ctc6 forced alignment.
-        folded_text = ascii_fold_text(clean_text)
-        ctc_ids = [site_model.stoi.get(c, site_model.stoi.get(" ", 1)) for c in folded_text]
-
+        durations = align_line(site_model, deltas, clean_text, alignment=alignment, recogniser=recogniser)
         with torch.no_grad():
-            feat = np.stack(
-                [deltas[:, 0] * 20.0, deltas[:, 1] * 20.0, deltas[:, 2], np.cumsum(deltas[:, 1])],
-                axis=1,
-            ).astype(np.float32)
-            logits = recogniser(torch.from_numpy(feat[None]).to(device))[0]
-            log_probs = F.log_softmax(logits, dim=-1).cpu().numpy()
-            durations = ctc_forced_align(log_probs, ctc_ids, blank_id=0)
             semb = style_vector(site_model.style_net, deltas)[0].cpu().numpy().astype(np.float32)
 
         if sum(durations) != len(deltas):
@@ -649,6 +850,7 @@ def finetune_scrawler(
         is_replay=False,
         reorder_diacritics=config.reorder_diacritics,
         max_points=config.max_points,
+        alignment=config.alignment,
     )
     if not target_samples:
         raise ValueError("no valid aligned training samples produced from target_lines")
@@ -661,6 +863,7 @@ def finetune_scrawler(
             is_replay=True,
             reorder_diacritics=False,
             max_points=config.max_points,
+            alignment=config.alignment,
         )
     prep_s = time.perf_counter() - t_prep
 
@@ -708,6 +911,12 @@ def finetune_scrawler(
         saved = torch.load(str(train_state_path), map_location=device, weights_only=False)
         if list(saved.get("itos", [])) != list(site_model.itos):
             raise ValueError("cannot resume: vocabulary mismatch between checkpoint and current config")
+        saved_alignment = (saved.get("config") or {}).get("alignment", "ctc")
+        if saved_alignment != config.alignment:
+            raise ValueError(
+                f"cannot resume: checkpoint was trained with alignment={saved_alignment!r}, "
+                f"requested alignment={config.alignment!r}"
+            )
         site_model.net.load_state_dict(saved["model"])
         ema_state = {k: v.cpu().clone() for k, v in saved["ema"].items()}
         optimizer.load_state_dict(saved["optimizer"])
