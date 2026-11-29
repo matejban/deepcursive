@@ -792,6 +792,7 @@ def finetune_scrawler(
     scrawler_dir: Path | str | None = None,
     resume: bool = False,
     output_dir: Path | str | None = None,
+    update_style: bool = True,
 ) -> dict:
     """Fine-tune Scrawler-open ``bilingual`` on ``target_lines`` (plus optional ``replay_lines``).
 
@@ -987,13 +988,14 @@ def finetune_scrawler(
         tmp_state.replace(train_state_path)
 
         # 3. Update text_style.json so `write_line(..., style_name)` picks up the checkpoint automatically.
-        save_text_style(
-            name=config.style_name,
-            ref_lines=refs,
-            diacritic_marks=non_empty_marks or None,
-            checkpoint=ckpt_out_path,
-            overwrite=True,
-        )
+        if update_style:
+            save_text_style(
+                name=config.style_name,
+                ref_lines=refs,
+                diacritic_marks=non_empty_marks or None,
+                checkpoint=ckpt_out_path,
+                overwrite=True,
+            )
 
     site_model.net.train()
     step_times: list[float] = []

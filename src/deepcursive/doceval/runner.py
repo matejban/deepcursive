@@ -429,9 +429,17 @@ def _make_writer(
     bank: SymbolBank | None,
     warn: Callable[[str], None] | None,
     glyph_source: Any | None = None,
+    *,
+    allow_text_only: bool = False,
 ) -> GlyphWriter | None:
     if style != "generic":
-        return load_style(style, seed=seed, warn=warn, glyph_source=glyph_source)
+        return load_style(
+            style,
+            seed=seed,
+            warn=warn,
+            glyph_source=glyph_source,
+            allow_text_only=allow_text_only,
+        )
     if glyph_source is not None:
         from ..symbols import default_bank
 
@@ -482,8 +490,11 @@ def evaluate_document(
     )
 
     seed_reports: list[SeedReport] = []
+    allow_text_only = text_engine == "model"
     for seed in use_seeds:
-        writer1 = _make_writer(style, seed, bank, quiet_warn, glyph_source=glyph_source)
+        writer1 = _make_writer(
+            style, seed, bank, quiet_warn, glyph_source=glyph_source, allow_text_only=allow_text_only
+        )
         t0 = time.perf_counter()
         res1 = render_document(
             doc,
@@ -497,7 +508,9 @@ def evaluate_document(
         )
         elapsed = time.perf_counter() - t0
 
-        writer2 = _make_writer(style, seed, bank, quiet_warn, glyph_source=glyph_source)
+        writer2 = _make_writer(
+            style, seed, bank, quiet_warn, glyph_source=glyph_source, allow_text_only=allow_text_only
+        )
         res2 = render_document(
             doc,
             engine=engine,

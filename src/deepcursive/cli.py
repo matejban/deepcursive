@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 from . import cli_style, mcp_config, mcp_tools, models_download
+from .textmodel import learn as cli_learn
 from .engines.registry import ENGINE_NAMES
 from .layout import DEFAULT_LAYOUT, LAYOUT_PRESETS, layout_preset
 
@@ -143,13 +144,15 @@ def _run_render(args: argparse.Namespace) -> int:
                 )
 
     writer = None
+    text_engine = getattr(args, "text_engine", "glyphs")
     if args.style != "generic":
         from .styles import StyleError, load_style
 
         try:
             writer = load_style(args.style, seed=args.seed,
                                 warn=lambda msg: print(f"warning: {msg}", file=sys.stderr),
-                                glyph_source=glyph_source_obj)
+                                glyph_source=glyph_source_obj,
+                                allow_text_only=(text_engine == "model"))
         except StyleError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 2
@@ -246,12 +249,15 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
     _add_render_args(sub.add_parser("render", help="render notes as a handwritten vector PDF"))
     cli_style.add_commands(sub)
+    cli_learn.add_cli_command(sub)
     mcp_tools.add_cli_command(sub)
     mcp_config.add_cli_command(sub)
     models_download.add_cli_command(sub)
     args = parser.parse_args(argv)
     if args.command == "render":
         return _run_render(args)
+    if args.command == "learn":
+        return cli_learn.run_cli_learn(args)
     if args.command == "mcp":
         return mcp_tools.run_cli_mcp(args)
     if args.command == "mcp-config":

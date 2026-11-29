@@ -18,7 +18,10 @@ style directory. A text style stores:
 from __future__ import annotations
 
 import json
+import os
 import re
+import shutil
+import tempfile
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -48,6 +51,16 @@ def validate_style_name(name: str) -> str:
             f"invalid style name {name!r} (use letters, digits, '_', '-', '.')"
         )
     return name
+
+
+def check_style_overwrite(name: str, *, overwrite: bool = False) -> Path:
+    """Validate ``name`` and raise :class:`TextStyleError` if the style exists without ``overwrite``."""
+    validate_style_name(name)
+    target = style_dir(name)
+    meta_path = target / "text_style.json"
+    if meta_path.exists() and not overwrite:
+        raise TextStyleError(f"text style '{name}' already exists at {target} (pass --force to replace)")
+    return target
 
 
 @dataclass
@@ -165,43 +178,48 @@ def save_text_style(
     *,
     diacritic_marks: Mapping[str, Sequence[Stroke]] | None = None,
     checkpoint: Path | str | None = None,
+    stage_checkpoint: Path | str | None = None,
+    extra_meta: Mapping[str, object] | None = None,
+    extra_files: Mapping[str, Path] | None = None,
     sources: Sequence[str] = (),
     primary_index: int = 0,
     step: float = DEFAULT_STEP,
     overwrite: bool = False,
 ) -> TextStyle:
-    """Persist a text style under ``$DEEPCURSIVE_DATA/styles/<name>/``."""
-    validate_style_name(name)
+    """Persist a text style atomically under ``$DEEPCURSIVE_DATA/styles/<name>/``.
+
+    All style files (including an optional staged ``text_ckpt.pt`` and ``extra_meta``)
+    are written into a sibling temporary directory first and committed via rename/replace
+    so a failure never leaves a new checkpoint paired with stale metadata.
+    """
+    if checkpoint is not None and stage_checkpoint is not None:
+        raise ValueError("pass either checkpoint or stage_checkpoint, not both")
+
+    target = check_style_overwrite(name, overwrite=overwrite)
     valid_refs = [ln for ln in ref_lines if ln.strokes]
     if not valid_refs:
         raise TextStyleError("at least one non-empty reference line is required")
 
-    target = style_dir(name)
-    meta_path = target / "text_style.json"
-    if meta_path.exists() and not overwrite:
-        raise TextStyleError(f"text style '{name}' already exists at {target} (pass --force to replace)")
-
-    target.mkdir(parents=True, exist_ok=True)
-    refs_path = target / "ref_lines.jsonl"
-    _write_ref_lines_jsonl(refs_path, valid_refs)
+    stage_ckpt_src: Path | None = None
+    if stage_checkpoint is not None:
+        stage_ckpt_src = Path(stage_checkpoint)
+        if not stage_ckpt_src.is_file():
+            raise TextStyleError(f"staged checkpoint not found: {stage_ckpt_src}")
 
     p_idx = min(max(primary_index, 0), len(valid_refs) - 1)
     primary_deltas = strokes_to_deltas(valid_refs[p_idx].strokes, step=step, height_norm=True)
-    np.save(target / "ref_primary.npy", primary_deltas)
 
     marks_dict: dict[str, list[Stroke]] = {}
     if diacritic_marks:
         for k, v in diacritic_marks.items():
             marks_dict[k] = [np.asarray(s, dtype=np.float32)[:, :2] for s in v if len(s) > 0]
-        serial = {k: [np.round(s, 4).tolist() for s in v] for k, v in marks_dict.items()}
-        (target / "diacritics.json").write_text(
-            json.dumps(serial, ensure_ascii=False, indent=2) + "\n",
-            encoding="utf-8",
-        )
 
     ckpt_rel: str | None = None
     ckpt_path: Path | None = None
-    if checkpoint is not None:
+    if stage_ckpt_src is not None:
+        ckpt_rel = "text_ckpt.pt"
+        ckpt_path = target / "text_ckpt.pt"
+    elif checkpoint is not None:
         ckpt_path = Path(checkpoint)
         try:
             ckpt_rel = str(ckpt_path.relative_to(target))
@@ -209,7 +227,7 @@ def save_text_style(
             ckpt_rel = str(ckpt_path)
 
     src_list = list(dict.fromkeys(list(sources) + [ln.source for ln in valid_refs if ln.source]))
-    meta = {
+    meta: dict[str, object] = {
         "version": TEXT_STYLE_VERSION,
         "name": name,
         "kind": "text",
@@ -223,7 +241,72 @@ def save_text_style(
         "checkpoint": ckpt_rel,
         "diacritic_counts": {k: len(v) for k, v in marks_dict.items()},
     }
-    meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    if extra_meta:
+        for mk, mv in extra_meta.items():
+            meta[str(mk)] = mv
+    meta_json = json.dumps(meta, ensure_ascii=False, indent=2) + "\n"
+
+    target.parent.mkdir(parents=True, exist_ok=True)
+    stage = Path(tempfile.mkdtemp(prefix=f".{name}.tmp-", dir=target.parent))
+    try:
+        _write_ref_lines_jsonl(stage / "ref_lines.jsonl", valid_refs)
+        np.save(stage / "ref_primary.npy", primary_deltas)
+        if marks_dict:
+            serial = {k: [np.round(s, 4).tolist() for s in v] for k, v in marks_dict.items()}
+            (stage / "diacritics.json").write_text(
+                json.dumps(serial, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+        if stage_ckpt_src is not None:
+            shutil.copy2(stage_ckpt_src, stage / "text_ckpt.pt")
+        if extra_files:
+            for fname, src_f in extra_files.items():
+                src_p = Path(src_f)
+                if not src_p.is_file():
+                    continue
+                dst_existing = target / fname
+                if dst_existing.exists() and src_p.resolve() == dst_existing.resolve():
+                    continue
+                shutil.copy2(src_p, stage / fname)
+        (stage / "text_style.json").write_text(meta_json, encoding="utf-8")
+
+        if not target.exists():
+            stage.rename(target)
+        else:
+            # Re-verify overwrite guard right before committing into an existing directory.
+            if (target / "text_style.json").exists() and not overwrite:
+                raise TextStyleError(
+                    f"text style '{name}' already exists at {target} (pass --force to replace)"
+                )
+            staged_files = sorted(
+                (p for p in stage.iterdir() if p.is_file()),
+                key=lambda p: (p.name == "text_style.json", p.name),
+            )
+            backup_dir = stage / ".backup"
+            backup_dir.mkdir(exist_ok=True)
+            replaced: list[tuple[Path, Path | None]] = []
+            try:
+                for src in staged_files:
+                    dst = target / src.name
+                    bak: Path | None = None
+                    if dst.exists():
+                        bak = backup_dir / src.name
+                        try:
+                            os.link(dst, bak)
+                        except OSError:
+                            shutil.copy2(dst, bak)
+                    os.replace(src, dst)
+                    replaced.append((dst, bak))
+            except BaseException:
+                for dst, bak in reversed(replaced):
+                    if bak is not None and bak.exists():
+                        os.replace(bak, dst)
+                    elif dst.exists():
+                        dst.unlink(missing_ok=True)
+                raise
+    finally:
+        if stage.exists():
+            shutil.rmtree(stage, ignore_errors=True)
 
     return TextStyle(
         name=name,

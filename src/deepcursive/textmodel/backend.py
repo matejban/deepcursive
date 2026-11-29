@@ -259,12 +259,18 @@ def enable_mps_fallback_for_process(device: str = DEFAULT_TEXT_DEVICE) -> bool:
 
 
 def resolve_text_device(device: str = DEFAULT_TEXT_DEVICE) -> str:
-    """Resolve ``--text-device`` (``auto``, ``mps``, ``cpu``) to an active PyTorch device.
+    """Resolve ``--text-device`` (``auto``, ``mps``, ``cpu``, or ``cuda``) to an active PyTorch device.
 
     When ``device`` may use MPS (``"auto"`` on macOS or ``"mps"``), sets
     ``PYTORCH_ENABLE_MPS_FALLBACK=1`` for the process before importing PyTorch
     so Scrawler's packed bidirectional GRU ops can fall back when needed.
     """
+    if device == "cuda":
+        import torch
+
+        if torch.cuda.is_available():
+            return "cuda"
+        raise RuntimeError("PyTorch CUDA device requested (--device cuda) but CUDA is unavailable")
     if device not in TEXT_DEVICE_CHOICES:
         raise ValueError(f"text device must be one of {TEXT_DEVICE_CHOICES}, got {device!r}")
     if device == "cpu":

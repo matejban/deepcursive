@@ -1623,6 +1623,7 @@ def load_style(
     jitter: Jitter | None = None,
     warn=None,
     glyph_source=None,
+    allow_text_only: bool = False,
 ) -> StyleWriter | None:
     """Writer for style ``name`` (``None`` for the generic style).
 
@@ -1630,13 +1631,23 @@ def load_style(
     supported) and otherwise from the generic bank when MathWriting data is
     available; otherwise only the pack is used (with a warning) and missing
     glyphs fall back to composition / procedural shapes / font outlines.
+    When ``allow_text_only`` is ``True`` (e.g. ``--text-engine model``) or
+    ``glyph_source`` is provided, a text-only style directory containing
+    ``text_style.json`` without ``bank.npz`` is accepted and falls back to the
+    generic bank / glyph source for non-cursive glyphs.
     """
     if name in (None, "", GENERIC):
         return None
     try:
         personal = load_pack(name)
     except StyleError:
-        if glyph_source is not None and (style_dir(name) / "text_style.json").is_file():
+        if (
+            (glyph_source is not None or allow_text_only)
+            and _NAME_RE.match(name or "")
+            and name not in RESERVED
+            and not (style_dir(name) / "bank.npz").is_file()
+            and (style_dir(name) / "text_style.json").is_file()
+        ):
             personal = SymbolBank({}, name=name)
         else:
             raise
