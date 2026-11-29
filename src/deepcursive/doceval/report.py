@@ -11,7 +11,9 @@ from .metrics import APPEARANCE_KEYS, InkOverlapPair, MarginViolation, OverlapEv
 from .runner import DocumentReport, EvalSuiteReport, MetricCheck, SeedReport
 
 
-def _clean_float(value: float, digits: int = 4) -> float | None:
+def _clean_float(value: float | None, digits: int = 4) -> float | None:
+    if value is None:
+        return None
     if math.isnan(value) or math.isinf(value):
         return None
     return round(float(value), digits)
@@ -72,6 +74,57 @@ def _check_to_dict(check: MetricCheck) -> dict[str, Any]:
     }
 
 
+def _formula_group(sr: SeedReport) -> dict[str, Any]:
+    fr = sr.formula_readability
+    if fr is None or fr.status != "measured":
+        note = fr.note if fr is not None and fr.note else next((u.note for u in sr.unmeasured if u.group == 2), "")
+        return {"status": "not_measured", "label": "nije mjereno", "note": note}
+    return {
+        "status": "measured",
+        "label": "izmjereno",
+        "judge": fr.judge,
+        "formulas_on_page": fr.formulas_on_page,
+        "judged": fr.judged,
+        "too_short": fr.too_short,
+        "raw": fr.raw,
+        "ref_tokens": fr.ref_tokens,
+        "edits": fr.edits,
+        "cer": _clean_float(fr.cer),
+        "mean_cer": _clean_float(fr.mean_cer),
+        "exprate": _clean_float(fr.exprate),
+        "samples": [
+            {"page": x.page, "latex": x.latex, "prediction": x.prediction, "ref_tokens": x.ref_tokens,
+             "edits": x.edits, "cer": _clean_float(x.cer), "exact": x.exact, "raw": x.raw}
+            for x in fr.samples
+        ],
+    }
+
+
+def _text_group(sr: SeedReport) -> dict[str, Any]:
+    tr = sr.text_readability
+    if tr is None or tr.status != "measured":
+        note = tr.note if tr is not None and tr.note else next((u.note for u in sr.unmeasured if u.group == 3), "")
+        return {"status": "not_measured", "label": "nije mjereno", "note": note}
+    return {
+        "status": "measured",
+        "label": "izmjereno",
+        "reader": tr.reader,
+        "runs": tr.runs,
+        "ref_chars": tr.ref_chars,
+        "edits": tr.edits,
+        "cer": _clean_float(tr.cer),
+        "mean_cer": _clean_float(tr.mean_cer),
+        "diacritics": tr.diacritics,
+        "diacritic_errors": tr.diacritic_errors,
+        "diacritic_error_rate": _clean_float(tr.diacritic_error_rate),
+        "samples": [
+            {"page": x.page, "text": x.text, "prediction": x.prediction, "cer": _clean_float(x.cer),
+             "diacritics": x.diacritics, "diacritic_errors": x.diacritic_errors}
+            for x in tr.samples
+        ],
+    }
+
+
 def _seed_to_dict(sr: SeedReport) -> dict[str, Any]:
     c = sr.content
     m = sr.layout.margins
@@ -109,16 +162,8 @@ def _seed_to_dict(sr: SeedReport) -> dict[str, Any]:
                 "table_cells_diff": c.table_cells_diff,
                 "issue_samples": list(c.issue_samples),
             },
-            "2_formula_readability": {
-                "status": "not_measured",
-                "label": "nije mjereno",
-                "note": next((u.note for u in sr.unmeasured if u.group == 2), ""),
-            },
-            "3_text_readability": {
-                "status": "not_measured",
-                "label": "nije mjereno",
-                "note": next((u.note for u in sr.unmeasured if u.group == 3), ""),
-            },
+            "2_formula_readability": _formula_group(sr),
+            "3_text_readability": _text_group(sr),
             "4_layout": {
                 "margins": {
                     "page_edge_violations": m.page_edge_violations,
@@ -214,6 +259,7 @@ def report_to_dict(suite: EvalSuiteReport) -> dict[str, Any]:
         "targets_path": suite.targets_path,
         "reference_stats_path": suite.reference_stats_path,
         "require_all": suite.require_all,
+        "missing_groups": list(suite.missing_groups),
         "skipped": [
             {
                 "name": s.name,
@@ -299,6 +345,24 @@ def _render_seed_md(sr: SeedReport) -> list[str]:
         )
     lines.append("")
 
+    fr = sr.formula_readability
+    if fr is not None and fr.status == "measured" and fr.samples:
+        worst = sorted(fr.samples, key=lambda x: (-x.edits, x.page))[:5]
+        if worst[0].edits > 0:
+            lines.append("**Najlošije pročitane formule (skupina 2):**")
+            for x in worst:
+                if x.edits == 0:
+                    break
+                lines.append(f"- str. {x.page}: `{x.latex}` → `{x.prediction}` ({x.edits}/{x.ref_tokens})")
+            lines.append("")
+    tr = sr.text_readability
+    if tr is not None and tr.status == "measured" and tr.samples:
+        worst_t = sorted(tr.samples, key=lambda x: (-x.cer, x.page))[:5]
+        lines.append("**Najlošije pročitani retci teksta (skupina 3):**")
+        for x in worst_t:
+            lines.append(f"- str. {x.page}: „{x.text}” → „{x.prediction}” (CER {x.cer:.2f})")
+        lines.append("")
+
     if sr.layout.ink_overlaps.worst_pairs:
         worst_parts = [
             f"str. {p.page} ({p.kind_a}/{p.kind_b}, {p.distance_pt:.2f} pt)"
@@ -376,6 +440,12 @@ def render_markdown(suite: EvalSuiteReport) -> str:
         f"- Izlazni kod: `{suite.exit_code}`",
         "",
     ]
+
+    if suite.missing_groups:
+        lines.append("## Nemjerene skupine (PAD zbog `--require-all`)")
+        lines.append("")
+        lines.extend(f"- {m}" for m in suite.missing_groups)
+        lines.append("")
 
     if suite.skipped:
         hdr = "## Nedostajući lokalni dokumenti (PAD zbog `--require-all`)" if suite.require_all else "## Preskočeni lokalni dokumenti"

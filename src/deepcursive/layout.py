@@ -25,7 +25,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from . import handdrawn
+from . import handdrawn, inkprobe
 from .document import (
     CodeBlock,
     DisplayMath,
@@ -334,6 +334,8 @@ class InkSetter:
             dx, dy = 0.032 * size, -0.018 * size
             off = np.array([dx, dy], dtype=np.float32)
             box = InkBox(box.strokes + [s + off for s in box.strokes], box.width + dx, box.ascent, box.descent)
+        if inkprobe.active() is not None and box.strokes:
+            box = InkBox(inkprobe.tag_strokes(box.strokes, "word", text), box.width, box.ascent, box.descent)
         return box
 
     def _word(self, text: str, size: float) -> InkBox:
@@ -414,6 +416,15 @@ class InkSetter:
 
     def formula(self, latex: str, size: float, *, inline: bool) -> InkBox:
         """A formula as ink; source text when no engine can lay it out."""
+        refused = len(self.unsupported)
+        box = self._formula(latex, size, inline=inline)
+        if inkprobe.active() is not None and box.strokes:
+            raw = len(self.unsupported) > refused
+            box = InkBox(inkprobe.tag_strokes(box.strokes, "formula", latex, raw=raw),
+                         box.width, box.ascent, box.descent)
+        return box
+
+    def _formula(self, latex: str, size: float, *, inline: bool) -> InkBox:
         try:
             return formula_box(self._render(self.engine, latex, inline), size)
         except UnsupportedFormula:
@@ -1070,7 +1081,7 @@ class PageBuilder:
         for s in strokes:
             dx = s[:, 0] - x0
             dy = slope * dx + amp * np.sin(2.0 * np.pi * dx / period + phase)
-            out.append(np.stack([s[:, 0], s[:, 1] + dy.astype(np.float32)], axis=1))
+            out.append(inkprobe.carry(np.stack([s[:, 0], s[:, 1] + dy.astype(np.float32)], axis=1), s))
         dy_start = float(amp * math.sin(phase))
         return out, dy_start, slope
 

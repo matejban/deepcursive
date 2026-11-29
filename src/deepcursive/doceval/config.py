@@ -230,6 +230,16 @@ class EvalTargets:
     max_seconds_per_page: float = 2.0
     # Phase 2/3 unmeasured group notes
     unmeasured_groups: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # Group 2 (formula readability on the page): judge, min_tokens, max_regression,
+    # target_cer, baseline_config and per-document/per-seed baselines.
+    formula_readability: dict[str, Any] = field(default_factory=dict)
+    # Group 3 (text readability per line): reader, status ("info" | "hard"),
+    # calibration numbers, max_regression and baselines per text engine.
+    text_readability: dict[str, Any] = field(default_factory=dict)
+    # Group 5 reference (pages of the owner's notes): page numbers and
+    # median/range/min/max per appearance statistic; used when no
+    # --reference-stats file is given.
+    appearance_reference: dict[str, Any] | None = None
 
 
 def _section(mapping: dict[str, Any], key: str) -> dict[str, Any]:
@@ -289,7 +299,41 @@ def load_targets(path: str | Path | None = None) -> EvalTargets:
         require_byte_identical=bool(h("reproducibility.byte_identical").get("equals", True)),
         max_seconds_per_page=float(s("speed.seconds_per_page").get("max", 2.0)),
         unmeasured_groups={k: dict(v) for k, v in unmeasured.items() if isinstance(v, dict)},
+        formula_readability=_section(data, "formula_readability"),
+        text_readability=_section(data, "text_readability"),
+        appearance_reference=_section(data, "appearance_reference") or None,
     )
+
+
+def readability_baseline(
+    cfg: dict[str, Any],
+    doc_name: str,
+    seed: int,
+    *,
+    config_key: str | None = None,
+) -> float | None:
+    """Baseline value for ``doc_name`` and ``seed`` from a Group 2/3 config section.
+
+    Keyed by document *name* only (no content recognition): a renamed copy has
+    no baseline and therefore no hard threshold.
+
+    ``cfg["baselines"]`` maps document name -> seed -> value; when
+    ``config_key`` is given the baselines are nested one level deeper under
+    it (e.g. the text engine). Seed keys may be ints (PyYAML) or strings
+    (built-in parser).
+    """
+    base = cfg.get("baselines")
+    if not isinstance(base, dict):
+        return None
+    if config_key is not None:
+        base = base.get(config_key)
+        if not isinstance(base, dict):
+            return None
+    per_doc = base.get(doc_name)
+    if not isinstance(per_doc, dict):
+        return None
+    val = per_doc.get(seed, per_doc.get(str(seed)))
+    return None if val is None else float(val)
 
 
 @dataclass(frozen=True)
@@ -363,3 +407,31 @@ def load_local_manifest(
             dm = load_doc_manifest(dm_path)
             entries.extend(dm.documents)
     return entries
+
+
+def resolve_reference_source(
+    targets: EvalTargets,
+    *,
+    data_root: Path | None = None,
+    manifest_path: str | Path | None = None,
+) -> Path | None:
+    """Locate the local file behind ``appearance_reference.source`` (a neutral name).
+
+    The name is looked up in the untracked ``$DEEPCURSIVE_DATA/eval-docs.yaml``
+    mapping (the same one used for personal documents); paths there are relative
+    to the data directory. Returns ``None`` if there is no reference, no mapping,
+    no matching entry, or the file is missing.
+    """
+    ref = targets.appearance_reference
+    name = str(ref.get("source", "")).strip() if ref else ""
+    if not name:
+        return None
+    root = data_root if data_root is not None else data_dir()
+    mpath = Path(manifest_path) if manifest_path is not None else root / DEFAULT_DATA_MANIFEST
+    if not mpath.is_file():
+        return None
+    for entry in load_doc_manifest(mpath).documents:
+        if entry.name == name:
+            full = root / entry.rel_path
+            return full if full.is_file() else None
+    return None

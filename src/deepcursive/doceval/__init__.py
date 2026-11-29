@@ -13,6 +13,7 @@ from .config import (
     load_targets,
     load_yaml,
     parse_yaml_text,
+    resolve_reference_source,
 )
 from .metrics import (
     APPEARANCE_KEYS,
@@ -88,6 +89,7 @@ __all__ = [
     "UnmeasuredGroup",
     "compare_with_reference",
     "compute_reference_stats",
+    "resolve_reference_source",
     "content_from_result",
     "document_appearance_stats",
     "evaluate_document",

@@ -5,6 +5,13 @@ Usage:
     python scripts/eval.py <document> [--targets eval/targets.yaml]
         [--out outputs/eval-doc/<name>] [--seeds 0 1] [--style NAME]
         [--reference-stats PATH.json] [--require-all]
+        [--formula-judge auto|texteller|none] [--text-reader none|vision|qwen|vision+qwen]
+
+Group 2 (formula readability on the page) uses the TexTeller judge when it is
+installed (``--formula-judge auto``, the default); otherwise it is skipped with
+a message, and ``--require-all`` turns that into a failure. Group 3 (text
+readability per line) is informative until a usable reader exists (see
+``eval/targets.yaml``) and runs only with ``--text-reader``.
 
 Exit codes:
     0  all hard thresholds pass for every evaluated document and seed
@@ -23,6 +30,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from deepcursive.doceval.config import DEFAULT_DOCS_DIR, DEFAULT_TARGETS_PATH, load_targets  # noqa: E402
+from deepcursive.doceval.readability import build_formula_reader, build_text_reader  # noqa: E402
 from deepcursive.doceval.report import write_reports  # noqa: E402
 from deepcursive.doceval.runner import EvalSuiteReport, evaluate_suite  # noqa: E402
 from deepcursive.engines.registry import ENGINE_NAMES  # noqa: E402
@@ -56,6 +64,8 @@ def _print_console_summary(suite: EvalSuiteReport, json_path: Path, md_path: Pat
     for sk in suite.skipped:
         prefix = "greška (nedostaje uz --require-all)" if suite.require_all else "preskočeno"
         print(f"{prefix}: {sk.rel_path} (traženo: {sk.expected_path})", file=sys.stderr)
+    for m in suite.missing_groups:
+        print(f"greška (nemjereno uz --require-all): {m}", file=sys.stderr)
     for doc in suite.documents:
         status = "PROLAZ" if doc.hard_passed else "PAD"
         failed_keys = sorted({
@@ -63,6 +73,16 @@ def _print_console_summary(suite: EvalSuiteReport, json_path: Path, md_path: Pat
         })
         extra = f" — pali tvrdi: {', '.join(failed_keys)}" if failed_keys else ""
         print(f"{doc.name}: {status} (sjemena: {','.join(str(sr.seed) for sr in doc.seeds)}){extra}")
+        for sr in doc.seeds:
+            fr, tr = sr.formula_readability, sr.text_readability
+            parts = []
+            if fr is not None and fr.status == "measured" and fr.cer is not None:
+                parts.append(f"formule CER {fr.cer:.4f}, ExpRate {fr.exprate:.3f} ({fr.judged} formula)")
+            if tr is not None and tr.status == "measured" and tr.cer is not None:
+                diac = f", č ć đ š ž {tr.diacritic_errors}/{tr.diacritics}" if tr.diacritics else ""
+                parts.append(f"tekst CER {tr.cer:.4f} ({tr.runs} redaka{diac})")
+            if parts:
+                print(f"  sjeme {sr.seed}: " + "; ".join(parts))
     overall = "PROLAZ" if suite.hard_passed else "PAD"
     print(f"Ukupno: {overall} (izlazni kod {suite.exit_code})")
     print(f"Izvještaji: {json_path} i {md_path}")
@@ -129,12 +149,26 @@ def main(argv: list[str] | None = None) -> int:
         "--reference-stats",
         type=Path,
         default=None,
-        help="optional JSON with Group 5 reference median/range statistics",
+        help="optional JSON with Group 5 reference median/range statistics "
+        "(default: the appearance_reference section of the targets file, if present)",
     )
     parser.add_argument(
         "--require-all",
         action="store_true",
-        help="fail with exit code 1 if any local document from local.yaml / $DEEPCURSIVE_DATA/eval-docs.yaml is missing",
+        help="fail with exit code 1 if any local document from local.yaml / $DEEPCURSIVE_DATA/eval-docs.yaml "
+             "is missing, or if Group 2 (or a hard Group 3) cannot be measured",
+    )
+    parser.add_argument(
+        "--formula-judge",
+        choices=("auto", "texteller", "fake", "none"),
+        default="auto",
+        help="Group 2 judge (default: auto = TexTeller if installed, else skipped with a message)",
+    )
+    parser.add_argument(
+        "--text-reader",
+        choices=("none", "vision", "qwen", "vision+qwen"),
+        default="none",
+        help="Group 3 reader (default: none; vision+qwen = Apple Vision cs-CZ for lines, Qwen3-VL-2B for diacritics)",
     )
     args = parser.parse_args(argv)
 
@@ -154,6 +188,14 @@ def main(argv: list[str] | None = None) -> int:
             print(f"error: cannot load reference stats {args.reference_stats}: {exc}", file=sys.stderr)
             return 2
 
+    judge_name = "texteller" if args.formula_judge == "auto" else args.formula_judge
+    formula_reader, formula_reason = build_formula_reader(judge_name)
+    if formula_reader is None and args.formula_judge != "none":
+        print(f"skupina 2 se preskače: {formula_reason}", file=sys.stderr)
+    text_reader, text_reason = build_text_reader(args.text_reader)
+    if text_reader is None and args.text_reader != "none":
+        print(f"skupina 3 se preskače: {text_reason}", file=sys.stderr)
+
     try:
         suite = evaluate_suite(
             inputs,
@@ -169,6 +211,10 @@ def main(argv: list[str] | None = None) -> int:
             reference_stats_path=args.reference_stats,
             require_all=args.require_all,
             warn=lambda msg: print(f"warning: {msg}", file=sys.stderr),
+            formula_reader=formula_reader,
+            text_reader=text_reader,
+            formula_skip_reason=formula_reason or None,
+            text_skip_reason=text_reason or None,
         )
     except (FileNotFoundError, ValueError, StyleError, TextStyleError) as exc:
         print(f"error: {exc}", file=sys.stderr)
@@ -176,6 +222,11 @@ def main(argv: list[str] | None = None) -> int:
     except SymbolBankUnavailable as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
+    finally:
+        for reader in (formula_reader, text_reader):
+            close = getattr(reader, "close", None)
+            if callable(close):
+                close()
 
     out_dir = args.out if args.out is not None else _default_out_dir(inputs)
     json_path, md_path = write_reports(suite, out_dir)

@@ -54,7 +54,8 @@ soft:
   speed.seconds_per_page:
     max: 2.0
 
-# Phase 2 / 3 placeholders (reported as "nije mjereno", excluded from exit code).
+# Phase 1 placeholders for Groups 2 / 3: shown as "nije mjereno" only when the
+# group is not measured (judge/reader not given or not installed).
 unmeasured_groups:
   formula_readability:
     group: 2
@@ -68,3 +69,93 @@ unmeasured_groups:
     name: Čitljivost teksta
     status: not_measured
     note: Prepoznavač hrvatskog rukopisnog teksta još nije odabran (faza 3).
+
+# --------------------------------------------------------------------------
+# Phase 2 / 3 (decision 2026-11-20-eval-dokumenta), added 2026-11-29.
+# Only numbers live here: page numbers and measured values, never document text.
+# --------------------------------------------------------------------------
+
+# Group 2: formula readability on the page (TexTeller, eval/raster.json,
+# canonicalized token CER vs. macro-expanded source). Hard: CER <= baseline +
+# max_regression for every document and seed with a baseline; soft goal:
+# CER <= target_cer. Baselines apply only to the renderer configuration in
+# baseline_config; other configurations are reported without a hard threshold.
+formula_readability:
+  judge: texteller
+  min_tokens: 3
+  max_regression: 0.02
+  target_cer: 0.143
+  baseline_config:
+    style: generic
+    engine: mathtext
+  # Measured 2026-11-29 (TexTeller on CPU, text engine glyphs; deterministic on rerun).
+  # lokalni-1 is the local document listed in $DEEPCURSIVE_DATA/eval-docs.yaml.
+  baselines:
+    primjer:
+      "0": 0.0251
+      "1": 0.0302
+    zadaca:
+      "0": 0.0638
+      "1": 0.0524
+    lokalni-1:
+      "0": 0.0350
+      "1": 0.0219
+
+# Group 3: text readability per line (runs of text words between formulas).
+# status "hard" only if a reader reaches CER <= usable_cer on the owner's real
+# transcribed lines (scripts/calibrate_text_readers.py); otherwise "info".
+text_readability:
+  reader: vision+qwen
+  status: info
+  usable_cer: 0.15
+  max_regression: 0.02
+  # Calibration 2026-11-29 on the owner's transcribed prose lines (character CER):
+  # Apple Vision cs-CZ 0.2548 (1285 lines); on a 84-line subsample Vision 0.2538,
+  # Qwen3-VL-2B 0.3021, Vision + Qwen diacritics 0.2538. No reader is usable.
+  best_calibration_cer: 0.2548
+  calibration:
+    vision_all_lines: 0.2548
+    vision_84: 0.2538
+    qwen_84: 0.3021
+    vision_qwen_84: 0.2538
+  baselines: {}
+
+# Group 5: statistics measured on reference pages (text and formulas, no
+# sketches) of the owner's notes. Only page numbers and numbers are stored here;
+# the file itself is resolved locally by name through the untracked
+# $DEEPCURSIVE_DATA/eval-docs.yaml (see config.resolve_reference_source).
+# Used when --reference-stats is not given (documented in scripts/eval.py --help).
+appearance_reference:
+  source: reference-notes
+  pages: [2, 17, 28, 34, 35, 36]
+  metrics:
+    slant_deg:
+      median: 1.2126
+      range: 6.1769
+      min: -2.0601
+      max: 4.1167
+    x_height_ratio:
+      median: 0.5164
+      range: 0.2141
+      min: 0.4195
+      max: 0.6336
+    line_fill:
+      median: 0.6091
+      range: 0.3072
+      min: 0.4374
+      max: 0.7446
+    ink_density:
+      median: 0.04945
+      range: 0.02818
+      min: 0.03645
+      max: 0.06463
+    word_gap_ratio:
+      median: 1.0355
+      range: 0.5538
+      min: 0.7995
+      max: 1.3532
+    blank_line_ratio:
+      median: 0.0
+      range: 0.15625
+      min: 0.0
+      max: 0.15625

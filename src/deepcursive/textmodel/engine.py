@@ -921,6 +921,16 @@ def write_result_to_inkbox(
     return InkBox(strokes, width, ascent, descent)
 
 
+def _probe_tag(box: InkBox, text: str) -> InkBox:
+    """Tag model-written prose ink with its text for page-level evaluation (no-op unless probing)."""
+    from .. import inkprobe
+    from ..layout import InkBox as _InkBox
+
+    if inkprobe.active() is None or not box.strokes:
+        return box
+    return _InkBox(inkprobe.tag_strokes(box.strokes, "word", text), box.width, box.ascent, box.descent)
+
+
 # --------------------------------------------------------------------------
 # Sub-word syllable / 3-5 char splitting and same-baseline stitching
 # --------------------------------------------------------------------------
@@ -2528,13 +2538,13 @@ class CursiveTextEngine:
                 _, mxh = _estimate_baseline_and_xheight(res, self._style_x_height)
                 if mxh is not None:
                     measured_xhs.append(mxh)
-                box = write_result_to_inkbox(
+                box = _probe_tag(write_result_to_inkbox(
                     res,
                     size,
                     options,
                     style_x_height=self._style_x_height,
                     text_style=run_style,
-                )
+                ), sub_text)
                 pending["split_model_runs"] = int(pending["split_model_runs"]) + 1
                 pending["model_words"] = int(pending["model_words"]) + len(sub_units)
                 pending["model_chars"] = int(pending["model_chars"]) + _nonspace_len(sub_text)
@@ -2696,13 +2706,13 @@ class CursiveTextEngine:
                 _, mxh = _estimate_baseline_and_xheight(res, self._style_x_height)
                 if mxh is not None:
                     measured_xhs.append(mxh)
-                box = write_result_to_inkbox(
+                box = _probe_tag(write_result_to_inkbox(
                     res,
                     size,
                     options,
                     style_x_height=self._style_x_height,
                     text_style=run_style,
-                )
+                ), run_text)
                 pending["model_runs"] = int(pending["model_runs"]) + 1
                 pending["model_words"] = int(pending["model_words"]) + len(units)
                 pending["model_chars"] = int(pending["model_chars"]) + _nonspace_len(run_text)
