@@ -185,7 +185,6 @@ def _run_render(args: argparse.Namespace) -> int:
             slant = getattr(writer, "default_slant", None)
         options = layout_preset(layout_name, slant=slant)
         text_kwargs = {}
-        text_engine = getattr(args, "text_engine", None) or "glyphs"
         if text_engine != "glyphs":
             text_kwargs["text_engine"] = text_engine
             text_style = getattr(args, "text_style", None)

@@ -709,3 +709,146 @@ def test_render_style_auto_model_enables_mps_fallback_before_planning(text_style
     monkeypatch.setattr(style_profile, "plan_render", plan)
     rc, _ = _render(tmp_path, "--style", "ana")
     assert rc == 0 and calls
+
+
+_REAL_TEXT_MODEL_MISSING = style_profile.text_model_missing
+
+
+def test_text_model_missing_names_every_required_file(tmp_path, monkeypatch):
+    sdir = tmp_path / "scr"
+    monkeypatch.setenv("SCRAWLER_DIR", str(sdir))
+    files = style_profile._TEXT_MODEL_WEIGHT_FILES
+    assert len(files) == 7 and "scrawler/site_model.py" in files
+    for rel in ("ckpt_dl/planner7/best.pt", "ckpt_ctc4/ctc_fp16.pt", "ckpt_stylecls/embed_fp16.pt"):
+        assert rel in files
+    for skipped in files:
+        for rel in files:
+            f = sdir / rel
+            if rel == skipped:
+                if f.exists():
+                    f.unlink()
+                continue
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_bytes(b"x")
+        assert skipped in (style_profile.text_model_missing() or "")
+
+
+def test_text_model_missing_is_exported():
+    assert "text_model_missing" in style_profile.__all__
+
+
+def _fake_scrawler_modules(monkeypatch, tmp_path, site_model_cls):
+    import sys
+    import types
+
+    sdir = tmp_path / "scr"
+    sdir.mkdir(exist_ok=True)
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    monkeypatch.setenv("SCRAWLER_DEVICE", "cpu")
+    monkeypatch.setitem(sys.modules, "torch", types.ModuleType("torch"))
+    monkeypatch.delitem(sys.modules, "scrawler.common", raising=False)
+    site = types.ModuleType("scrawler.site_model")
+    site.SiteModel = site_model_cls
+    site.SiteDenoiser = object
+    tm = types.ModuleType("scrawler.text_model")
+    tm.Planner = object
+    pkg = types.ModuleType("scrawler")
+    pkg.__path__ = []
+    monkeypatch.setitem(sys.modules, "scrawler", pkg)
+    monkeypatch.setitem(sys.modules, "scrawler.site_model", site)
+    monkeypatch.setitem(sys.modules, "scrawler.text_model", tm)
+    return sdir
+
+
+def test_scrawler_backend_turns_a_missing_weight_exit_into_the_named_error(tmp_path, monkeypatch):
+    from deepcursive.textmodel.backend import ScrawlerBackend, TextBackendUnavailableError
+
+    def site_model(kind):
+        raise SystemExit("missing checkpoint ckpt_ctc4/ctc_fp16.pt")
+
+    sdir = _fake_scrawler_modules(monkeypatch, tmp_path, site_model)
+    with pytest.raises(TextBackendUnavailableError, match="weights missing"):
+        ScrawlerBackend(scrawler_dir=sdir, device="cpu")
+
+
+def test_scrawler_backend_turns_missing_pytorch_into_the_named_error(tmp_path, monkeypatch):
+    import sys
+
+    from deepcursive.textmodel.backend import ScrawlerBackend, TextBackendUnavailableError
+
+    sdir = _fake_scrawler_modules(monkeypatch, tmp_path, object)
+    monkeypatch.setitem(sys.modules, "torch", None)  # import torch -> ImportError
+    with pytest.raises(TextBackendUnavailableError, match="setup.sh"):
+        ScrawlerBackend(scrawler_dir=sdir, device="cpu")
+
+
+def test_render_plain_text_engine_model_without_model_is_a_clean_error(text_style_ready, tmp_path, capsys,
+                                                                       monkeypatch):
+    from deepcursive.textmodel import engine as eng_mod
+    from deepcursive.textmodel.backend import TextBackendUnavailableError
+
+    def unavailable(**kw):
+        raise TextBackendUnavailableError("connected-text model unavailable: no Scrawler checkout")
+
+    monkeypatch.setattr(eng_mod, "ScrawlerBackend", unavailable)
+    rc, _ = _render(tmp_path, "--text-engine", "model", "--text-style", "ana")
+    err = capsys.readouterr().err
+    assert rc == 2 and "error: connected-text model unavailable" in err and "Traceback" not in err
+
+
+def test_render_style_explicit_model_enables_mps_fallback_before_planning(text_style_ready, tmp_path, monkeypatch):
+    from deepcursive.textmodel import backend as backend_mod
+
+    calls: list[str] = []
+    monkeypatch.setattr(backend_mod, "enable_mps_fallback_for_process", lambda device="auto": calls.append(device))
+    real_plan = style_profile.plan_render
+
+    def plan(*a, **kw):
+        assert calls
+        return real_plan(*a, **kw)
+
+    monkeypatch.setattr(style_profile, "plan_render", plan)
+    rc, _ = _render(tmp_path, "--style", "ana", "--text-engine", "model")
+    assert rc == 0 and calls
+
+
+def test_render_style_glyphs_does_not_touch_the_mps_fallback(text_style_ready, tmp_path, monkeypatch):
+    from deepcursive.textmodel import backend as backend_mod
+
+    calls: list[str] = []
+    monkeypatch.setattr(backend_mod, "enable_mps_fallback_for_process", lambda device="auto": calls.append(device))
+    rc, _ = _render(tmp_path, "--style", "ana", "--text-engine", "glyphs")
+    assert rc == 0 and not calls
+
+
+def test_mcp_napisi_auto_enables_mps_fallback_before_planning(text_style_ready, tmp_path, monkeypatch):
+    from deepcursive.textmodel import backend as backend_mod
+
+    calls: list[str] = []
+    monkeypatch.setattr(backend_mod, "enable_mps_fallback_for_process", lambda device="auto": calls.append(device))
+    real_plan = style_profile.plan_render
+
+    def plan(*a, **kw):
+        assert calls, "MPS fallback must be enabled before plan_render"
+        return real_plan(*a, **kw)
+
+    monkeypatch.setattr(style_profile, "plan_render", plan)
+    res = mcp_tools.napisi(DOC_MD, stil="ana", output_dir=tmp_path / "o", allowed_dirs=[tmp_path])
+    assert res["tekst"] == "model" and calls
+
+
+def test_mcp_napisi_text_model_with_empty_scrawler_dir_falls_back_without_crashing(text_style_ready, tmp_path,
+                                                                                   monkeypatch):
+    empty = tmp_path / "empty-scrawler"
+    empty.mkdir()
+    monkeypatch.setenv("SCRAWLER_DIR", str(empty))
+    monkeypatch.setattr(style_profile, "text_model_missing", _REAL_TEXT_MODEL_MISSING)
+    res = mcp_tools.napisi(DOC_MD, stil="ana", tekst="model", output_dir=tmp_path / "o", allowed_dirs=[tmp_path])
+    assert res["tekst"] == "glyphs"
+    assert any("unavailable" in w and "weights" in w for w in res["rezerve"])
+
+
+def test_mcp_napisi_missing_model_note_is_listed_as_a_fallback(text_style_ready, tmp_path, monkeypatch):
+    monkeypatch.setattr(style_profile, "text_model_missing", lambda: "the Scrawler checkout")
+    res = mcp_tools.napisi(DOC_MD, stil="ana", output_dir=tmp_path / "o", allowed_dirs=[tmp_path])
+    assert any("connected text unavailable" in r for r in res["rezerve"])
