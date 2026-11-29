@@ -657,6 +657,45 @@ def _judge_accepts_candidate(
     return len(pred_toks) <= len(ref_toks) + 1
 
 
+_ISOLATED_SAME_SHAPE_LATIN: frozenset[str] = frozenset("cosvwxzCOSVWXZ")
+
+
+def _qwen_accepts_glyph(
+    target_latex: str,
+    carrier_latex: str,
+    iso_pred: str,
+    car_pred: str,
+    *,
+    carrier_isolated: bool = False,
+) -> bool:
+    """Verify a candidate glyph passes Qwen3-VL both isolated and in its carrier formula."""
+    from .bench import bench_canonicalize
+    from .eval.text_judges import qwen_glyph_to_latex
+
+    iso_latex = qwen_glyph_to_latex(iso_pred, target_latex=target_latex)
+    car_latex = qwen_glyph_to_latex(car_pred, target_latex=target_latex)
+    if not iso_latex or not car_latex:
+        return False
+
+    canon_tgt = bench_canonicalize(target_latex).strip()
+    canon_iso = bench_canonicalize(iso_latex).strip()
+    iso_ok = canon_iso == canon_tgt
+    if not iso_ok:
+        if canon_tgt in _ISOLATED_SAME_SHAPE_LATIN and canon_iso.lower() == canon_tgt.lower():
+            iso_ok = True
+        elif canon_tgt == r"\psi" and canon_iso == r"\Psi":
+            iso_ok = True
+    if not iso_ok:
+        return False
+
+    return _judge_accepts_candidate(
+        target_latex,
+        carrier_latex,
+        car_latex,
+        isolated=carrier_isolated,
+    )
+
+
 @contextlib.contextmanager
 def _cache_file_lock(cdir: Path, *, exclusive: bool) -> Iterator[None]:
     """Advisory file lock around disk-cache reads/writes when POSIX ``fcntl`` is available."""
@@ -735,6 +774,8 @@ class ScrawlerGlyphSource:
         verify_with_judge: bool | str = "auto",
         judge: Any | None = None,
         judge_tag: str | None = None,
+        second_reader: bool | str = "auto",
+        second_reader_judge: Any | None = None,
         carrier_bank: SymbolBank | None = None,
         warn: Callable[[str], None] | None = None,
         # Test doubles (bypass Scrawler checkpoint loading when provided)
@@ -784,6 +825,12 @@ class ScrawlerGlyphSource:
         self._raster_cfg: dict[str, Any] | None = None
         self._owns_judge: bool = False
         self._judge: Any | None = None
+        self._owns_second_reader: bool = False
+        self._second_reader: Any | None = None
+        self._use_second_reader: bool = False
+        self._second_reader_tag: str = ""
+        self._second_reader_unavailable: bool = False
+        self._warned_second_reader_unavailable: bool = False
 
         using_test_doubles = glyph_model is not None and glyph_picker is not None
         no_judge_reason = "Formula judge is unavailable and no judge-verified glyph cache exists"
@@ -795,16 +842,16 @@ class ScrawlerGlyphSource:
             # Unverified generation is never allowed; only an existing verified cache may be served.
             self._can_generate = False
             self._verify_with_judge = False
-            self._judge_tag = requested_tag
+            self._primary_judge_tag = requested_tag
             no_judge_reason = "Formula judge verification is disabled and no judge-verified glyph cache exists"
         elif judge is not None:
             self._judge = judge
             raw_tag = _sanitize_tag(str(getattr(judge, "name", "judge")))
-            self._judge_tag = "judge" if raw_tag in ("", "none") else raw_tag
+            self._primary_judge_tag = "judge" if raw_tag in ("", "none") else raw_tag
             self._verify_with_judge = True
             self._can_generate = True
         elif using_test_doubles:
-            self._judge_tag = requested_tag
+            self._primary_judge_tag = requested_tag
             if verify_with_judge is True:
                 from .eval.judges import eval_env_available
 
@@ -824,7 +871,7 @@ class ScrawlerGlyphSource:
         else:
             from .eval.judges import eval_env_available
 
-            self._judge_tag = requested_tag
+            self._primary_judge_tag = requested_tag
             if eval_env_available():
                 self._verify_with_judge = True
                 self._can_generate = True
@@ -834,6 +881,30 @@ class ScrawlerGlyphSource:
                 no_judge_reason = (
                     "Formula judge (TexTeller) is unavailable and no judge-verified glyph cache exists"
                 )
+
+        if second_reader_judge is not None and self._verify_with_judge:
+            self._second_reader = second_reader_judge
+            self._use_second_reader = True
+            sr_raw = _sanitize_tag(str(getattr(second_reader_judge, "name", "qwen3vl")))
+            self._second_reader_tag = sr_raw if sr_raw not in ("", "none") else "qwen3vl"
+        elif (
+            self._verify_with_judge
+            and second_reader not in (False, "off")
+            and (not using_test_doubles or second_reader in (True, "qwen"))
+        ):
+            from .eval.text_judges import qwen_vl_available
+
+            if qwen_vl_available():
+                self._use_second_reader = True
+                self._second_reader_tag = "qwen3vl"
+            else:
+                self._second_reader_unavailable = True
+
+        self._judge_tag = (
+            f"{self._primary_judge_tag}+{self._second_reader_tag}"
+            if self._second_reader_tag
+            else self._primary_judge_tag
+        )
 
         if using_test_doubles:
             if self._style_row is None:
@@ -871,6 +942,8 @@ class ScrawlerGlyphSource:
             if self._can_generate:
                 self.available = True
                 self.cache_only = False
+                if self._second_reader_unavailable:
+                    self._warn_second_reader_unavailable_once()
             elif self._symbols:
                 self.available = True
                 self.cache_only = True
@@ -929,6 +1002,8 @@ class ScrawlerGlyphSource:
         if self._can_generate:
             self.available = True
             self.cache_only = False
+            if self._second_reader_unavailable:
+                self._warn_second_reader_unavailable_once()
         elif self._symbols:
             self.available = True
             self.cache_only = True
@@ -956,12 +1031,25 @@ class ScrawlerGlyphSource:
         else:
             print(f"warning: {msg}", file=sys.stderr)
 
+    def _warn_second_reader_unavailable_once(self) -> None:
+        if self._warned_second_reader_unavailable:
+            return
+        self._warned_second_reader_unavailable = True
+        msg = (
+            "Qwen3-VL glyph second reader unavailable (install Qwen/Qwen3-VL-2B-Instruct in "
+            "$DEEPCURSIVE_DATA/ext/venv-reader); verifying Scrawler glyphs with TexTeller only"
+        )
+        if self._warn is not None:
+            self._warn(msg)
+        else:
+            print(f"warning: {msg}", file=sys.stderr)
+
     def attach_judge(self, judge: Any | None) -> bool:
-        """Attach an already-running judge matching ``self.judge_tag`` to avoid spawning a second worker."""
+        """Attach an already-running judge matching ``self._primary_judge_tag`` to avoid spawning a second worker."""
         if not self._can_generate or self._judge is not None or judge is None:
             return False
         j_tag = _sanitize_tag(str(getattr(judge, "name", "")))
-        if j_tag != self._judge_tag:
+        if j_tag != self._primary_judge_tag:
             return False
         self._judge = judge
         self._owns_judge = False
@@ -973,12 +1061,17 @@ class ScrawlerGlyphSource:
             self._judge = None
 
     def close(self) -> None:
-        """Shut down any lazily-created judge subprocess owned by this source."""
+        """Shut down any lazily-created judge subprocesses owned by this source."""
         if self._owns_judge and self._judge is not None:
             if hasattr(self._judge, "close"):
                 self._judge.close()
             self._judge = None
             self._owns_judge = False
+        if self._owns_second_reader and self._second_reader is not None:
+            if hasattr(self._second_reader, "close"):
+                self._second_reader.close()
+            self._second_reader = None
+            self._owns_second_reader = False
 
     def __enter__(self) -> ScrawlerGlyphSource:
         return self
@@ -1133,6 +1226,17 @@ class ScrawlerGlyphSource:
         self._owns_judge = True
         return self._judge
 
+    def _ensure_second_reader(self) -> Any | None:
+        if not self._use_second_reader:
+            return None
+        if self._second_reader is not None:
+            return self._second_reader
+        from .eval.text_judges import QwenVLTextJudge
+
+        self._second_reader = QwenVLTextJudge(mode="glyph", local_files_only=True)
+        self._owns_second_reader = True
+        return self._second_reader
+
     def _get_carrier_bank(self) -> SymbolBank | None:
         if not self._carrier_bank_loaded:
             self._carrier_bank_loaded = True
@@ -1220,14 +1324,91 @@ class ScrawlerGlyphSource:
             return None
         self.timing["judge_seconds"] += time.monotonic() - t_j
 
+        tt_passed: list[tuple[str, Symbol, str, str]] = []
         for (label, sym, target_latex, carrier_latex, isolated), pred in zip(jobs, preds):
             self.stats["judge_candidates_checked"] += 1
             if _judge_accepts_candidate(target_latex, carrier_latex, pred, isolated=isolated):
                 self.stats["judge_candidates_passed"] += 1
-                if len(accepted[label]) < self.num_variants:
+                if self._use_second_reader:
+                    tt_passed.append((label, sym, target_latex, carrier_latex))
+                elif len(accepted[label]) < self.num_variants:
                     accepted[label].append(sym)
             else:
                 self.stats["judge_candidates_rejected"] += 1
+
+        if not self._use_second_reader or not tt_passed:
+            return accepted
+
+        try:
+            sr_judge = self._ensure_second_reader()
+        except (SystemExit, Exception) as exc:
+            self._can_generate = False
+            self.runtime_failure = True
+            self.unavailable_reason = f"Failed to initialize glyph second reader: {type(exc).__name__}: {exc}"
+            if not self._symbols:
+                self.available = False
+            else:
+                self.cache_only = True
+            self._warn_unavailable_once()
+            return None
+        if sr_judge is None:
+            return None
+
+        from .eval.text_judges import QWEN_RASTER_CFG
+        from .raster import rasterize
+
+        iso_imgs: list[Any] = []
+        car_imgs: list[Any] = []
+        car_isos: list[bool] = []
+        for label, sym, _, carrier_latex in tt_passed:
+            iso_imgs.append(rasterize(list(sym.strokes), **QWEN_RASTER_CFG))
+            c_img, c_iso = _render_candidate_for_judge(
+                label,
+                sym,
+                carrier_latex,
+                carrier_bank=carrier_bank,
+                raster_cfg=QWEN_RASTER_CFG,
+            )
+            car_imgs.append(c_img)
+            car_isos.append(c_iso)
+
+        t_sr = time.monotonic()
+        try:
+            iso_preds = list(sr_judge.read(iso_imgs))
+            car_preds = list(sr_judge.read(car_imgs))
+            if len(iso_preds) != len(iso_imgs) or len(car_preds) != len(car_imgs):
+                raise RuntimeError(
+                    f"second reader returned ({len(iso_preds)}, {len(car_preds)}) predictions for {len(iso_imgs)} images"
+                )
+        except (SystemExit, Exception) as exc:
+            self.timing["judge_seconds"] += time.monotonic() - t_sr
+            self._can_generate = False
+            self.runtime_failure = True
+            self.unavailable_reason = f"Glyph second reader failed: {type(exc).__name__}: {exc}"
+            if not self._symbols:
+                self.available = False
+            else:
+                self.cache_only = True
+            self._warn_unavailable_once()
+            return None
+        self.timing["judge_seconds"] += time.monotonic() - t_sr
+
+        for (label, sym, target_latex, carrier_latex), iso_p, car_p, c_iso in zip(
+            tt_passed, iso_preds, car_preds, car_isos
+        ):
+            self.stats["second_reader_candidates_checked"] += 1
+            if _qwen_accepts_glyph(
+                target_latex,
+                carrier_latex,
+                iso_p,
+                car_p,
+                carrier_isolated=c_iso,
+            ):
+                self.stats["second_reader_candidates_passed"] += 1
+                if len(accepted[label]) < self.num_variants:
+                    accepted[label].append(sym)
+            else:
+                self.stats["second_reader_candidates_rejected"] += 1
 
         return accepted
 
@@ -1345,6 +1526,8 @@ class ScrawlerGlyphSource:
                         self._symbols[label] = final_syms
                         self.stats["generated_labels"] += 1
                         self.stats["judge_labels_passed"] += 1
+                        if not self._use_second_reader:
+                            self.stats["glyphs_without_second_reader"] += 1
                     else:
                         self._empty_labels.add(label)
                         self.stats["rejected_empty"] += 1
@@ -1403,6 +1586,8 @@ class ScrawlerGlyphSource:
             "judge_candidates_rejected": int(self.stats.get("judge_candidates_rejected", 0)),
             "judge_labels_passed": int(self.stats.get("judge_labels_passed", 0)),
             "judge_labels_rejected": int(self.stats.get("judge_labels_rejected", 0)),
+            "second_reader_active": self._second_reader_tag or "off",
+            "glyphs_without_second_reader": int(self.stats.get("glyphs_without_second_reader", 0)),
             "model_load_seconds": round(float(self.timing["model_load_seconds"]), 3),
             "generation_seconds": round(gen_s, 3),
             "judge_seconds": round(float(self.timing["judge_seconds"]), 3),

@@ -27,8 +27,10 @@ from deepcursive.doceval.report import write_reports  # noqa: E402
 from deepcursive.doceval.runner import EvalSuiteReport, evaluate_suite  # noqa: E402
 from deepcursive.engines.registry import ENGINE_NAMES  # noqa: E402
 from deepcursive.paths import REPO_ROOT  # noqa: E402
+from deepcursive.render import TEXT_ENGINE_NAMES  # noqa: E402
 from deepcursive.styles import StyleError  # noqa: E402
 from deepcursive.symbols import SymbolBankUnavailable  # noqa: E402
+from deepcursive.textmodel.style_store import TextStyleError  # noqa: E402
 
 
 def _nonneg_int(value: str) -> int:
@@ -106,6 +108,24 @@ def main(argv: list[str] | None = None) -> int:
         help="formula engine (default: mathtext)",
     )
     parser.add_argument(
+        "--text-engine",
+        choices=TEXT_ENGINE_NAMES,
+        default="glyphs",
+        help="text engine (default: glyphs; 'model' writes cursive prose via Scrawler)",
+    )
+    parser.add_argument(
+        "--text-style",
+        default=None,
+        metavar="NAME",
+        help="text style for --text-engine model (default: same as --style if it has one)",
+    )
+    parser.add_argument(
+        "--text-device",
+        choices=("cpu", "mps", "auto"),
+        default="auto",
+        help="torch device for --text-engine model (default: auto)",
+    )
+    parser.add_argument(
         "--reference-stats",
         type=Path,
         default=None,
@@ -142,12 +162,15 @@ def main(argv: list[str] | None = None) -> int:
             seeds=args.seeds,
             style=args.style,
             engine=args.engine,
+            text_engine=args.text_engine,
+            text_style=args.text_style,
+            text_device=args.text_device,
             reference_stats=ref_stats,
             reference_stats_path=args.reference_stats,
             require_all=args.require_all,
             warn=lambda msg: print(f"warning: {msg}", file=sys.stderr),
         )
-    except (FileNotFoundError, ValueError, StyleError) as exc:
+    except (FileNotFoundError, ValueError, StyleError, TextStyleError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
     except SymbolBankUnavailable as exc:

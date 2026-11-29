@@ -208,6 +208,8 @@ def report_to_dict(suite: EvalSuiteReport) -> dict[str, Any]:
         "exit_code": suite.exit_code,
         "style": suite.style,
         "engine": suite.engine,
+        "text_engine": suite.text_engine,
+        "text_style": suite.text_style,
         "seeds": list(suite.seeds),
         "targets_path": suite.targets_path,
         "reference_stats_path": suite.reference_stats_path,
@@ -228,6 +230,8 @@ def report_to_dict(suite: EvalSuiteReport) -> dict[str, Any]:
                 "source_kind": doc.source_kind,
                 "style": doc.style,
                 "engine": doc.engine,
+                "text_engine": doc.text_engine,
+                "text_style": doc.text_style,
                 "hard_passed": doc.hard_passed,
                 "soft_passed": doc.soft_passed,
                 "seeds": [_seed_to_dict(sr) for sr in doc.seeds],
@@ -357,11 +361,17 @@ def _render_doc_md(doc: DocumentReport) -> list[str]:
 def render_markdown(suite: EvalSuiteReport) -> str:
     """Render a Croatian Markdown report with metric tables per document and seed."""
     overall = "PROLAZ" if suite.hard_passed else "PAD"
+    text_extra = (
+        f" · tekst: `{suite.text_engine}`"
+        + (f" ({suite.text_style})" if suite.text_style else "")
+        if suite.text_engine != "glyphs"
+        else ""
+    )
     lines = [
         f"# Evaluacija dokumenta — **{overall}**",
         "",
         f"- Pragovi: `{suite.targets_path or 'zadani'}`",
-        f"- Stil: `{suite.style}` · motor formula: `{suite.engine}` · sjemena: `{', '.join(map(str, suite.seeds))}`",
+        f"- Stil: `{suite.style}` · motor formula: `{suite.engine}`{text_extra} · sjemena: `{', '.join(map(str, suite.seeds))}`",
         f"- Uzor izgleda (`--reference-stats`): `{suite.reference_stats_path or 'nije zadan'}`",
         f"- Izlazni kod: `{suite.exit_code}`",
         "",

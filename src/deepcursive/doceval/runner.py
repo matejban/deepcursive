@@ -79,6 +79,8 @@ class DocumentReport:
     seeds: tuple[SeedReport, ...]
     hard_passed: bool
     soft_passed: bool
+    text_engine: str = "glyphs"
+    text_style: str | None = None
 
 
 @dataclass(frozen=True)
@@ -109,6 +111,8 @@ class EvalSuiteReport:
     hard_passed: bool
     soft_passed: bool
     exit_code: int
+    text_engine: str = "glyphs"
+    text_style: str | None = None
 
 
 def _build_unmeasured(targets: EvalTargets) -> tuple[UnmeasuredGroup, ...]:
@@ -443,6 +447,10 @@ def evaluate_document(
     seeds: Sequence[int] | None = None,
     style: str = "generic",
     engine: str = "mathtext",
+    text_engine: str = "glyphs",
+    text_style: str | Path | object | None = None,
+    text_device: str = "auto",
+    text_backend: object | None = None,
     bank: SymbolBank | None = None,
     glyph_source: Any | None = None,
     reference_stats: Mapping[str, Any] | None = None,
@@ -457,6 +465,21 @@ def evaluate_document(
     doc = parse(source, source_kind)
     use_seeds = tuple(targets.seeds if seeds is None else (int(s) for s in seeds))
     quiet_warn = warn or (lambda _msg: None)
+    text_kwargs: dict[str, Any] = {}
+    if text_engine != "glyphs":
+        text_kwargs["text_engine"] = text_engine
+        resolved_ts = text_style
+        if resolved_ts is None and style != "generic":
+            resolved_ts = style
+        text_kwargs["text_style"] = resolved_ts
+        text_kwargs["text_device"] = text_device
+        if text_backend is not None:
+            text_kwargs["text_backend"] = text_backend
+    text_style_label = (
+        text_style if isinstance(text_style, str)
+        else (str(text_style) if isinstance(text_style, Path)
+              else (getattr(text_style, "name", None) if text_style is not None else None))
+    )
 
     seed_reports: list[SeedReport] = []
     for seed in use_seeds:
@@ -470,6 +493,7 @@ def evaluate_document(
             options=options,
             warn=quiet_warn,
             writer=writer1,
+            **text_kwargs,
         )
         elapsed = time.perf_counter() - t0
 
@@ -482,6 +506,7 @@ def evaluate_document(
             options=options,
             warn=quiet_warn,
             writer=writer2,
+            **text_kwargs,
         )
 
         if res1.layout is None:
@@ -524,6 +549,8 @@ def evaluate_document(
         seeds=tuple(seed_reports),
         hard_passed=hard_ok,
         soft_passed=soft_ok,
+        text_engine=text_engine,
+        text_style=text_style_label,
     )
 
 
@@ -606,6 +633,10 @@ def evaluate_suite(
     seeds: Sequence[int] | None = None,
     style: str = "generic",
     engine: str = "mathtext",
+    text_engine: str = "glyphs",
+    text_style: str | Path | object | None = None,
+    text_device: str = "auto",
+    text_backend: object | None = None,
     bank: SymbolBank | None = None,
     reference_stats: Mapping[str, Any] | None = None,
     reference_stats_path: str | Path | None = None,
@@ -625,6 +656,10 @@ def evaluate_suite(
             seeds=use_seeds,
             style=style,
             engine=engine,
+            text_engine=text_engine,
+            text_style=text_style,
+            text_device=text_device,
+            text_backend=text_backend,
             bank=bank,
             reference_stats=reference_stats,
             options=options,
@@ -638,6 +673,11 @@ def evaluate_suite(
     hard_passed = (not missing_required) and all(d.hard_passed for d in doc_reports)
     soft_passed = all(d.soft_passed for d in doc_reports)
     exit_code = 0 if hard_passed else 1
+    text_style_label = (
+        text_style if isinstance(text_style, str)
+        else (str(text_style) if isinstance(text_style, Path)
+              else (getattr(text_style, "name", None) if text_style is not None else None))
+    )
 
     return EvalSuiteReport(
         targets_path=str(targets_path),
@@ -651,4 +691,6 @@ def evaluate_suite(
         hard_passed=hard_passed,
         soft_passed=soft_passed,
         exit_code=exit_code,
+        text_engine=text_engine,
+        text_style=text_style_label,
     )

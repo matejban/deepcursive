@@ -822,13 +822,36 @@ def _napisi_with_preview(
     # Handle cursive text engine option if requested.
     extra_render_kwargs: dict[str, Any] = {}
     if text_engine_mode == "model":
-        if _render_supports_text_engine():
-            extra_render_kwargs["text_engine"] = "model"
-        else:
+        if not _render_supports_text_engine():
             _collect_warn(
                 "cursive text engine ('tekst=model') is not available in this build yet; "
                 "falling back to print/bank text"
             )
+        else:
+            from .textmodel.backend import default_scrawler_dir
+            from .textmodel.engine import resolve_text_style
+            from .textmodel.style_store import TextStyleError
+
+            sdir = default_scrawler_dir()
+            if not sdir.is_dir():
+                _collect_warn(
+                    f"cursive text engine ('tekst=model') unavailable (Scrawler-open not found at {sdir}); "
+                    "falling back to print/bank text"
+                )
+            else:
+                try:
+                    resolved_ts = resolve_text_style(
+                        None,
+                        pack_style_name=style_name if style_name != "generic" else None,
+                    )
+                except TextStyleError as exc:
+                    _collect_warn(
+                        f"cursive text engine ('tekst=model') unavailable ({exc}); "
+                        "falling back to print/bank text"
+                    )
+                else:
+                    extra_render_kwargs["text_engine"] = "model"
+                    extra_render_kwargs["text_style"] = resolved_ts
 
     writer = None
     effective_style_name = style_name

@@ -121,12 +121,11 @@ Zadani model je **M bez sintetike** (27,4 mil. parametara, 60.000 koraka, samo l
 
 ---
 
-### g) Vezani tekst (`--text-engine model`) — *uskoro u `main`*
+### g) Vezani tekst (`--text-engine model`)
 
-Grana `feat/text-render` još nije spojena u `main`. Ispod je postojeća stranica iz te grane za `examples/primjer.md` ([vezani-tekst-primjer.pdf](docs/gallery/vezani-tekst-primjer.pdf)) s vezanim pisanim tekstom u stilu `zebornito` i hrvatskim dijakriticima:
+Opcija `--text-engine model` (nije zadana; zadano ostaje `glyphs`) piše prozni tekst vezanim rukopisom preko Scrawlerovog modela uz provjeru velikih/malih slova, hrvatskih dijakritika i nezavisnog drugog čitača (`--second-reader {off,auto,vision,qwen}`, zadano `auto`):
 
 ```bash
-# Uskoro u main (grana feat/text-render):
 .venv/bin/deepcursive render examples/primjer.md -o outputs/vezani-primjer.pdf --style zebornito --text-engine model --grid
 ```
 
@@ -208,7 +207,7 @@ Svi brojevi dolaze iz istih izvještaja: 1.000 formula iz MathWritinga, sudac Te
 
 - **Brzina:** osnovni renderer (`mathtext`) traje 1–2 s po dokumentu. `--engine model` (8 uzoraka + provjera sucem TexTeller) na CPU-u traje nekoliko sekundi po formuli, a ponovno pokretanje koristi predmemoriju u `data/cache/`. `--glyph-source scrawler` prvi put generira i sucem provjerava znakove za stil (~20–60 s), nakon čega se čitaju iz predmemorije.
 - **Uređaji (CPU / MPS / CUDA):** `--engine model` zadano radi na CPU-u (`--device cpu|mps|cuda` ili `DEEPCURSIVE_FORMULA_DEVICE`); na Apple Silicon MPS-u i NVIDIA CUDA-i generiranje i Scrawler su znatno brži, dok sudac TexTeller u `.venv-eval` koristi ONNX Runtime.
-- **Što još ne radi:** vezani tekst (`--text-engine model`) još nije spojen u `main`; dugačke i složene formule u `--engine model` češće padaju na `mathtext` rezervu (najteža razina benchmarka ~22 %); slike iz `\includegraphics` crtaju se kao ručni prazni okviri s nazivom i opisom; PowerShell skripta `scripts/setup.ps1` još nije provjerena na Windows stroju.
+- **Što još ne radi:** dugačke i složene formule u `--engine model` češće padaju na `mathtext` rezervu (najteža razina benchmarka ~22 %); slike iz `\includegraphics` crtaju se kao ručni prazni okviri s nazivom i opisom; PowerShell skripta `scripts/setup.ps1` još nije provjerena na Windows stroju.
 
 ---
 

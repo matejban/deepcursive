@@ -304,6 +304,7 @@ class InkSetter:
         options: LayoutOptions,
         rng: np.random.Generator,
         warn: Callable[[str], None] | None = None,
+        text_engine=None,
     ):
         self.writer = writer
         self.engine = engine
@@ -311,6 +312,7 @@ class InkSetter:
         self.opt = options
         self.rng = rng
         self.warn = warn or (lambda msg: print(f"warning: {msg}", file=sys.stderr))
+        self.text_engine = text_engine
         self.unsupported: list[str] = []  # formulas written out as source text
         self.engine_fallbacks: list[str] = []  # formulas the main engine refused
         #: Problems found while setting ink (the layout adds the page).
@@ -1215,6 +1217,17 @@ class DocumentLayout:
                   first_left: float | None = None, right: float | None = None,
                   align: str = "left") -> list[tuple[float, float, InkBox, Page]]:
         """Write inline content as wrapped lines; returns ``(x, baseline, box, page)`` per line."""
+        if self.setter.text_engine is not None:
+            return self.setter.text_engine.layout_paragraph(
+                self,
+                inlines,
+                size,
+                left,
+                caps=caps,
+                first_left=first_left,
+                right=right,
+                align=align,
+            )
         right = self.opt.text_right if right is None else right
         first_left = left if first_left is None else first_left
         words = inline_words(inlines, self.setter, size, caps=caps, max_width=right - left)
@@ -1328,7 +1341,7 @@ class DocumentLayout:
             if not lines or first_left is not None or not item.marker:
                 continue  # no marker: a label written inline, or the item goes on
             _, y, _, page = lines[0]  # the first line may be on the page before the last one
-            page_idx = self.pages.pages.index(page)
+            page_idx = next(i for i, p in enumerate(self.pages.pages) if p is page)
             if marker is None:
                 cx = marker_x + 0.35 * o.pitch + float(self.rng.normal(0, 0.4))
                 cy = y - 0.3 * size + float(self.rng.normal(0, 0.3))
@@ -1386,6 +1399,8 @@ class DocumentLayout:
                 self.pages.skip(1)
                 continue
             box = self.setter.monospace(line, size, advance)
+            if self.setter.text_engine is not None:
+                self.setter.text_engine.stats.non_prose_glyphs += 1
             if k and box.width > avail > 0.0:
                 box = _scaled(box, avail / box.width)
             with self.pages.placing(kind="code"):
@@ -1412,6 +1427,8 @@ class DocumentLayout:
         self._waiting.append(block.issue)
 
     def run(self, doc: Document) -> list[Page]:
+        if self.setter.text_engine is not None and hasattr(self.setter.text_engine, "prefetch_document"):
+            self.setter.text_engine.prefetch_document(self, doc)
         handlers = {
             Heading: self.heading,
             Paragraph: self.para,

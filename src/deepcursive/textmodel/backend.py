@@ -37,6 +37,7 @@ class RawGeneration:
     cos: float | None = None
     attempt_cers: list[float] = field(default_factory=list)
     attempt_cos: list[float] = field(default_factory=list)
+    recognized_text: str | None = None
 
 
 @dataclass
@@ -53,6 +54,8 @@ class WriteResult:
     attempt_cers: list[float] = field(default_factory=list)
     attempt_cos: list[float] = field(default_factory=list)
     diacritics_applied: int = 0
+    recognized_text: str | None = None
+    second_reader_reads: dict[str, str] = field(default_factory=dict)
 
 
 @runtime_checkable
@@ -111,6 +114,39 @@ class FakeTextBackend:
     def known_chars(self) -> set[str]:
         return self._known
 
+    @property
+    def recognizer_known_chars(self) -> set[str]:
+        return self._known
+
+    @property
+    def device(self) -> str:
+        return "cpu"
+
+    @property
+    def supports_second_reader(self) -> bool:
+        return False
+
+    @property
+    def default_x_height(self) -> float:
+        return 0.42
+
+    @property
+    def x_height_bounds(self) -> tuple[float, float]:
+        return (0.16, 0.60)
+
+    @property
+    def default_units_per_char(self) -> float:
+        return 0.48
+
+    def estimate_model_width(self, text: str) -> float:
+        spaces = text.count(" ")
+        non_spaces = len(text) - spaces
+        return non_spaces * 0.48 + spaces * 0.40
+
+    @property
+    def model_version(self) -> str:
+        return f"fake:pts={self._pts_per_char}:vocab={len(self._known)}"
+
     def generate(
         self,
         text: str,
@@ -166,7 +202,102 @@ class FakeTextBackend:
             cos=0.85,
             attempt_cers=cers,
             attempt_cos=coss,
+            recognized_text=clean,
         )
+
+
+TEXT_DEVICE_CHOICES: tuple[str, ...] = ("auto", "mps", "cpu")
+DEFAULT_TEXT_DEVICE = "auto"
+
+_MPS_PROBE_RESULT: bool | None = None
+
+
+def _probe_mps(torch_mod) -> bool:
+    """Verify that PyTorch MPS works for packed bidirectional GRU (used by Scrawler)."""
+    global _MPS_PROBE_RESULT
+    if _MPS_PROBE_RESULT is not None:
+        return _MPS_PROBE_RESULT
+    try:
+        if not (hasattr(torch_mod.backends, "mps") and torch_mod.backends.mps.is_available()):
+            _MPS_PROBE_RESULT = False
+            return False
+        import torch.nn as nn
+
+        x = torch_mod.zeros((2, 4, 8), device="mps", dtype=torch_mod.float32)
+        lens = torch_mod.tensor([4, 3], dtype=torch_mod.long)
+        gru = nn.GRU(8, 8, batch_first=True, bidirectional=True).to("mps")
+        with torch_mod.no_grad():
+            packed = nn.utils.rnn.pack_padded_sequence(x, lens, batch_first=True, enforce_sorted=False)
+            out, _ = gru(packed)
+            out, _ = nn.utils.rnn.pad_packed_sequence(out, batch_first=True, total_length=4)
+        _ = float(out[0, 0, 0].cpu().item())
+        _MPS_PROBE_RESULT = True
+    except Exception:  # noqa: BLE001
+        _MPS_PROBE_RESULT = False
+    return _MPS_PROBE_RESULT
+
+
+def enable_mps_fallback_for_process(device: str = DEFAULT_TEXT_DEVICE) -> bool:
+    """Enable ``PYTORCH_ENABLE_MPS_FALLBACK=1`` for the entire process when MPS may be used.
+
+    PyTorch reads ``PYTORCH_ENABLE_MPS_FALLBACK`` once when registering its MPS
+    dispatcher, so this flag is inherently process-wide and cannot be scoped to
+    individual calls. Call this *before* the first ``import torch`` whenever
+    ``--text-engine model`` targets MPS (``device`` in ``("auto", "mps")`` on
+    macOS, or explicit ``device == "mps"``). Other models in the same process
+    (such as the formula :class:`~deepcursive.engines.model.ModelEngine`) still
+    select their own explicitly requested device (defaulting to ``cpu``).
+
+    Returns ``True`` if ``PYTORCH_ENABLE_MPS_FALLBACK`` is enabled.
+    """
+    if device not in ("auto", "mps"):
+        return False
+    if device == "auto" and sys.platform != "darwin":
+        return False
+    os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
+    return os.environ.get("PYTORCH_ENABLE_MPS_FALLBACK") == "1"
+
+
+def resolve_text_device(device: str = DEFAULT_TEXT_DEVICE) -> str:
+    """Resolve ``--text-device`` (``auto``, ``mps``, ``cpu``) to an active PyTorch device.
+
+    When ``device`` may use MPS (``"auto"`` on macOS or ``"mps"``), sets
+    ``PYTORCH_ENABLE_MPS_FALLBACK=1`` for the process before importing PyTorch
+    so Scrawler's packed bidirectional GRU ops can fall back when needed.
+    """
+    if device not in TEXT_DEVICE_CHOICES:
+        raise ValueError(f"text device must be one of {TEXT_DEVICE_CHOICES}, got {device!r}")
+    if device == "cpu":
+        return "cpu"
+    enable_mps_fallback_for_process(device)
+    import torch
+
+    if _probe_mps(torch):
+        return "mps"
+    if device == "mps":
+        raise RuntimeError(
+            "PyTorch MPS device requested (--text-device mps) but MPS is unavailable or failed probe"
+        )
+    return "cpu"
+
+
+def _sync_scrawler_device(device: str, torch_mod) -> None:
+    """Keep already-imported ``scrawler.*`` module globals aligned with ``device``."""
+    common = sys.modules.get("scrawler.common")
+    if common is None or getattr(common, "DEVICE", None) == device:
+        return
+    common.DEVICE = device
+    common.AMP = device == "cuda"
+    for mod_name in ("scrawler.text_model", "scrawler.style_encoder", "scrawler.site_model"):
+        mod = sys.modules.get(mod_name)
+        if mod is None:
+            continue
+        if hasattr(mod, "DEVICE"):
+            mod.DEVICE = device
+        if hasattr(mod, "AMP"):
+            mod.AMP = device == "cuda"
+        if hasattr(mod, "ALPHA_BAR") and hasattr(mod.ALPHA_BAR, "to"):
+            mod.ALPHA_BAR = mod.ALPHA_BAR.to(device)
 
 
 def default_scrawler_dir() -> Path:
@@ -179,8 +310,8 @@ def default_scrawler_dir() -> Path:
 class ScrawlerBackend:
     """Wrapper around ``Levos06/Scrawler-open`` ``SiteModel('bilingual')``.
 
-    Defaults strictly to ``device='cpu'`` unless overridden explicitly, and
-    supports loading a fine-tuned ``SiteDenoiser`` (and optional expanded
+    Defaults to ``device='auto'`` (MPS when available and verified, else CPU)
+    and supports loading a fine-tuned ``SiteDenoiser`` (and optional expanded
     vocabulary / ``Planner``) checkpoint produced by ``scripts/finetune_text.py``.
     """
 
@@ -189,7 +320,7 @@ class ScrawlerBackend:
         *,
         scrawler_dir: Path | str | None = None,
         kind: str = "bilingual",
-        device: str = "cpu",
+        device: str = DEFAULT_TEXT_DEVICE,
         checkpoint: Path | str | None = None,
     ) -> None:
         self.scrawler_dir = Path(scrawler_dir) if scrawler_dir is not None else default_scrawler_dir()
@@ -198,17 +329,23 @@ class ScrawlerBackend:
                 f"Scrawler-open directory not found at {self.scrawler_dir}; "
                 "clone Levos06/Scrawler-open into data/ext/Scrawler-open and run download_weights.py --bilingual"
             )
-        os.environ["SCRAWLER_DEVICE"] = device
+        resolved_device = resolve_text_device(device)
+        os.environ["SCRAWLER_DEVICE"] = resolved_device
         s_dir = str(self.scrawler_dir)
         if s_dir not in sys.path:
             sys.path.insert(0, s_dir)
 
         import torch
+
+        _sync_scrawler_device(resolved_device, torch)
         from scrawler.site_model import SiteDenoiser, SiteModel
         from scrawler.text_model import Planner
 
+        _sync_scrawler_device(resolved_device, torch)
         self._torch = torch
-        self.device = device
+        self.device = resolved_device
+        self.kind = kind
+        self._checkpoint_tag = "stock"
         self.model = SiteModel(kind)
         self._ref_cache: dict[tuple[int, str], dict] = {}
 
@@ -224,7 +361,8 @@ class ScrawlerBackend:
         from scrawler.site_model import SiteDenoiser
         from scrawler.text_model import Planner
 
-        ckpt = torch.load(str(checkpoint), map_location=self.device, weights_only=True)
+        ckpt_path = Path(checkpoint)
+        ckpt = torch.load(str(ckpt_path), map_location=self.device, weights_only=True)
         new_itos = ckpt.get("itos")
         if new_itos is not None and list(new_itos) != list(self.model.itos):
             self.model.itos = list(new_itos)
@@ -243,11 +381,37 @@ class ScrawlerBackend:
             self.model.planner = Planner(p_vocab).to(self.device)
             self.model.planner.load_state_dict({k: v.float() for k, v in ckpt["planner"].items()})
             self.model.planner.eval()
+        try:
+            st = ckpt_path.stat()
+            self._checkpoint_tag = f"ckpt:{ckpt_path.name}:{st.st_size}:{int(st.st_mtime)}"
+        except OSError:
+            self._checkpoint_tag = f"ckpt:{ckpt_path.name}"
         self._ref_cache.clear()
 
     @property
     def known_chars(self) -> set[str]:
         return set(self.model.stoi.keys())
+
+    @property
+    def recognizer_known_chars(self) -> set[str]:
+        rec = self.model.recognisers.get("any")
+        if rec is not None and hasattr(rec, "out") and hasattr(rec.out, "out_features"):
+            n = min(int(rec.out.out_features), len(self.model.itos))
+            return set(self.model.itos[:n])
+        return set(self.model.stoi.keys())
+
+    @property
+    def model_version(self) -> str:
+        return f"scrawler:{self.kind}:{self._checkpoint_tag}"
+
+    def plan_durations(self, text: str, ref_deltas: np.ndarray, ref_text: str = "") -> tuple[str, list[int]]:
+        """Predict per-character point counts using the lightweight planner (~1 ms)."""
+        ref = self.reference(ref_deltas, ref_text)
+        clean = self.model.clean(text)
+        if not clean:
+            return "", []
+        durs = [max(1, int(round(d * ref["spread"]))) for d in self.model._durations(clean, ref["semb"])]
+        return clean, durs
 
     def reference(self, ref_deltas: np.ndarray, ref_text: str = "") -> dict:
         key = (hash(ref_deltas.tobytes()), ref_text)
@@ -282,19 +446,537 @@ class ScrawlerBackend:
         *,
         attempts: int = 4,
         seed: int = 0,
+        target_slant: float | None = None,
+        early_exit: bool = True,
+        mini_batch: int = 2,
     ) -> RawGeneration:
-        ref = self.reference(ref_deltas, ref_text)
-        res = self.model.write(text, ref, attempts=attempts, seed=seed)
-        pick = int(res["pick"])
-        return RawGeneration(
-            deltas=np.asarray(res["lines"][pick], dtype=np.float32),
-            rendered_text=str(res["text"]),
-            durations=[int(d) for d in res["durations"]],
-            cer=float(res["cer"][pick]),
-            cos=float(res["cos"][pick]),
-            attempt_cers=[float(c) for c in res["cer"]],
-            attempt_cos=[float(c) for c in res["cos"]],
+        """Generate one cursive line, optionally stopping as soon as a mini-batch passes strictly."""
+        from scrawler.site_model import CER_SLACK
+
+        n_att = max(1, int(attempts))
+        step_size = max(1, min(n_att, int(mini_batch))) if early_exit else n_att
+        if step_size >= n_att:
+            return self._generate_batch_core(
+                [(text, int(seed))],
+                ref_deltas,
+                ref_text=ref_text,
+                attempts=n_att,
+                target_slant=target_slant,
+            )[0]
+
+        all_lines: list[np.ndarray] = []
+        all_hyps: list[str] = []
+        all_cers: list[float] = []
+        all_coss: list[float] = []
+        rendered_text = ""
+        durations: list[int] = []
+        done = 0
+        chunk_idx = 0
+        while done < n_att:
+            cur_att = min(step_size, n_att - done)
+            cur_seed = (int(seed) + chunk_idx * 1_000_003) & 0x7FFFFFFF
+            raw = self._generate_batch_core(
+                [(text, cur_seed)],
+                ref_deltas,
+                ref_text=ref_text,
+                attempts=cur_att,
+                target_slant=target_slant,
+            )[0]
+            rendered_text = raw.rendered_text
+            durations = raw.durations
+            all_lines.append(raw.deltas)
+            all_hyps.append(raw.recognized_text or "")
+            all_cers.append(float(raw.cer) if raw.cer is not None else 1.0)
+            all_coss.append(float(raw.cos) if raw.cos is not None else 0.0)
+            done += cur_att
+            chunk_idx += 1
+            if _is_strict_match(
+                rendered_text,
+                raw.recognized_text or "",
+                raw.cer,
+                deltas=raw.deltas,
+                durations=durations,
+            ):
+                return RawGeneration(
+                    deltas=raw.deltas,
+                    rendered_text=rendered_text,
+                    durations=durations,
+                    cer=raw.cer,
+                    cos=raw.cos,
+                    attempt_cers=list(all_cers),
+                    attempt_cos=list(all_coss),
+                    recognized_text=raw.recognized_text,
+                )
+
+        cers_arr = np.asarray(all_cers, dtype=np.float32)
+        coss_arr = np.asarray(all_coss, dtype=np.float32)
+        pick = _pick_best_attempt(
+            rendered_text,
+            all_hyps,
+            cers_arr,
+            coss_arr,
+            CER_SLACK,
+            lines=all_lines,
+            durations=durations,
+            target_slant=target_slant,
         )
+        return RawGeneration(
+            deltas=all_lines[pick],
+            rendered_text=rendered_text,
+            durations=durations,
+            cer=float(cers_arr[pick]),
+            cos=float(coss_arr[pick]),
+            attempt_cers=list(all_cers),
+            attempt_cos=list(all_coss),
+            recognized_text=all_hyps[pick],
+        )
+
+    def generate_batch(
+        self,
+        items: Sequence[tuple[str, int]],
+        ref_deltas: np.ndarray,
+        ref_text: str = "",
+        *,
+        attempts: int = 1,
+        target_slant: float | None = None,
+    ) -> list[RawGeneration]:
+        """Generate multiple ``(text, seed)`` lines in one padded denoiser batch.
+
+        Using a single padded forward pass amortizes linear/GRU weight reads on
+        CPU and GPU (MPS). Per-item random noise uses an independent CPU
+        ``torch.Generator`` seeded with each item's ``seed``, keeping outputs
+        deterministic and independent of batch ordering.
+        """
+        if not items:
+            return []
+        return self._generate_batch_core(
+            items,
+            ref_deltas,
+            ref_text=ref_text,
+            attempts=attempts,
+            target_slant=target_slant,
+        )
+
+    def _generate_batch_core(
+        self,
+        items: Sequence[tuple[str, int]],
+        ref_deltas: np.ndarray,
+        ref_text: str = "",
+        *,
+        attempts: int = 1,
+        target_slant: float | None = None,
+    ) -> list[RawGeneration]:
+        return self._generate_batch_core_inner(
+            items,
+            ref_deltas,
+            ref_text=ref_text,
+            attempts=attempts,
+            target_slant=target_slant,
+        )
+
+    def _generate_batch_core_inner(
+        self,
+        items: Sequence[tuple[str, int]],
+        ref_deltas: np.ndarray,
+        ref_text: str = "",
+        *,
+        attempts: int = 1,
+        target_slant: float | None = None,
+    ) -> list[RawGeneration]:
+        torch = self._torch
+        from scrawler.common import AMP, DEVICE
+        from scrawler.site_model import CER_SLACK, FIRST_LETTER_PREFIX, _edit_rate, is_russian
+        from scrawler.text_model import (
+            ADVANCE,
+            ALPHA_BAR,
+            GUIDANCE,
+            MAX_POINTS,
+            NOISE_STEPS,
+            SAMPLE_STEPS,
+            SCALE_X,
+            SCALE_Y,
+            _plan,
+        )
+
+        m = self.model
+        ref = self.reference(ref_deltas, ref_text)
+        n_att = max(1, int(attempts))
+
+        cleaned: list[str] = []
+        all_ids: list[list[int]] = []
+        all_durs: list[list[int]] = []
+        plans: list[tuple] = []
+        lengths: list[int] = []
+        for txt, _ in items:
+            c = m.clean(txt)
+            if not c:
+                raise ValueError("no characters the model knows")
+            ids = [m.stoi[ch] for ch in c]
+            durs = [max(1, int(round(d * ref["spread"]))) for d in m._durations(c, ref["semb"])]
+            if m.kind == "bilingual" and c[0].isupper() and is_russian(c[0]):
+                inside = m._durations(FIRST_LETTER_PREFIX + c, ref["semb"])[len(FIRST_LETTER_PREFIX)]
+                durs[0] = min(durs[0], max(1, int(round(max(1, inside) * ref["spread"]))))
+            length = sum(durs)
+            if length > MAX_POINTS:
+                raise ValueError(
+                    f"the line is too long: {length} pen points, the model takes {MAX_POINTS}. Shorten the text."
+                )
+            cleaned.append(c)
+            all_ids.append(ids)
+            all_durs.append(durs)
+            plans.append(_plan(ids, durs))
+            lengths.append(length)
+
+        max_len = max(lengths)
+        B = len(items) * n_att
+        cond = {k: torch.zeros(B, max_len, dtype=torch.long, device=DEVICE) for k in ("char", "prev", "next", "phase")}
+        cond.update(
+            progress=torch.zeros(B, max_len, device=DEVICE),
+            duration=torch.zeros(B, max_len, device=DEVICE),
+            mask=torch.zeros(B, max_len, device=DEVICE),
+        )
+        z_rows = []
+        for idx, (plan, length, (_, seed)) in enumerate(zip(plans, lengths, items)):
+            gen = torch.Generator().manual_seed(int(seed))
+            z_item = torch.randn(n_att, length, 3, generator=gen)
+            for a in range(n_att):
+                row = idx * n_att + a
+                for key, vals in zip(("char", "prev", "next", "phase", "progress", "duration"), plan):
+                    cond[key][row, :length] = torch.tensor(vals, dtype=cond[key].dtype, device=DEVICE)
+                cond["mask"][row, :length] = 1.0
+                zi = torch.zeros(max_len, 3)
+                zi[:length] = z_item[a]
+                z_rows.append(zi)
+
+        dropped = {
+            k: (torch.where(cond["mask"] > 0, torch.full_like(v, m.null_token), v) if k in ("char", "prev", "next") else v)
+            for k, v in cond.items()
+        }
+        cond2 = {k: torch.cat([cond[k], dropped[k]], 0) for k in cond}
+        style2 = ref["style"].expand(2 * B, -1)
+        keys2 = ref["keys"].expand(2 * B, -1, -1)
+
+        mask = cond["mask"][..., None]
+        z = torch.stack(z_rows, 0).to(DEVICE) * mask
+        self_cond = torch.zeros_like(z)
+        steps = np.linspace(NOISE_STEPS - 1, 0, SAMPLE_STEPS).round().astype(int)
+        with torch.no_grad():
+            for k, t in enumerate(steps):
+                tt = torch.full((2 * B,), int(t), device=DEVICE, dtype=torch.long)
+                with torch.autocast("cuda", dtype=torch.bfloat16, enabled=AMP):
+                    xy, pen = m.net(
+                        torch.cat([z, z], 0),
+                        tt,
+                        cond2,
+                        style2,
+                        torch.cat([self_cond, self_cond], 0),
+                        keys2,
+                    )
+                xy = xy[B:] + GUIDANCE * (xy[:B] - xy[B:])
+                pen = pen[B:] + GUIDANCE * (pen[:B] - pen[B:])
+                x0 = torch.cat([xy.float(), torch.tanh(pen.float() / 2)[..., None]], -1) * mask
+                self_cond = x0
+                if k == len(steps) - 1:
+                    break
+                a, a_next = ALPHA_BAR[t], ALPHA_BAR[steps[k + 1]]
+                eps = (z - a.sqrt() * x0) / (1 - a).sqrt()
+                z = (a_next.sqrt() * x0 + (1 - a_next).sqrt() * eps) * mask
+
+            index = torch.arange(max_len, device=DEVICE, dtype=torch.float32)[None]
+            points = torch.stack([x0[..., 0] * SCALE_X + ADVANCE * index, x0[..., 1] * SCALE_Y], -1).cpu().numpy()
+            pen_up = (pen.float() > 0.0).float().cpu().numpy()
+
+        results: list[RawGeneration] = []
+        for idx, (c, ids, durs, length) in enumerate(zip(cleaned, all_ids, all_durs, lengths)):
+            att_lines: list[np.ndarray] = []
+            for a in range(n_att):
+                row = idx * n_att + a
+                d = np.zeros((length, 3), np.float32)
+                d[1:, :2] = np.diff(points[row, :length], axis=0)
+                d[:, 2] = pen_up[row, :length]
+                d[-1, 2] = 1
+                att_lines.append(d)
+            reads = m._read(att_lines, m._recogniser(c))
+            hyps = ["".join(s for s in (m.itos[i] for i in r) if len(s) == 1) for r in reads]
+            cers = np.array([_edit_rate(ids, h) for h in reads], np.float32)
+            coss = np.array([float(m._embed(q) @ ref["embedding"]) for q in att_lines], np.float32)
+            pick = _pick_best_attempt(
+                c,
+                hyps,
+                cers,
+                coss,
+                CER_SLACK,
+                lines=att_lines,
+                durations=durs,
+                target_slant=target_slant,
+            )
+            hyp = hyps[pick]
+            results.append(
+                RawGeneration(
+                    deltas=att_lines[pick],
+                    rendered_text=c,
+                    durations=durs,
+                    cer=float(cers[pick]),
+                    cos=float(coss[pick]),
+                    attempt_cers=[float(v) for v in cers],
+                    attempt_cos=[float(v) for v in coss],
+                    recognized_text=hyp,
+                )
+            )
+        return results
+
+
+#: Letters whose handwritten uppercase and lowercase shapes are visually identical.
+AMBIGUOUS_CASE_CHARS: frozenset[str] = frozenset("cosvwxzčćšžCOSVWXZČĆŠŽ")
+
+#: Lowercase body-only letters (no ascenders or descenders) used for x-height reference.
+LOWERCASE_BODY_CHARS: frozenset[str] = frozenset("acemnorsuvwxz")
+
+#: Geometric height ratio bounds for same-shape case-ambiguous letters.
+AMBIGUOUS_UPPER_MIN_RATIO: float = 1.35
+AMBIGUOUS_LOWER_MAX_RATIO: float = 1.25
+AMBIGUOUS_MIN_REF_CHARS: int = 3
+
+
+def fold_ambiguous_case(text: str) -> str:
+    """Lowercase only letters with identical upper/lower handwritten shapes (c/o/s/v/w/x/z + č/ć/š/ž)."""
+    return "".join(ch.lower() if ch in AMBIGUOUS_CASE_CHARS else ch for ch in text)
+
+
+def _slice_ink_height(ys: np.ndarray) -> float:
+    if len(ys) < 2:
+        return 0.0
+    if len(ys) >= 5:
+        return float(np.percentile(ys, 95) - np.percentile(ys, 5))
+    return float(ys.max() - ys.min())
+
+
+def _collapsed_index_map(text: str) -> tuple[str, list[int]]:
+    """Collapse whitespace like ``' '.join(text.split())`` while keeping original char indices."""
+    norm = text.replace("\u00a0", " ")
+    chars: list[str] = []
+    indices: list[int] = []
+    in_space = True
+    for i, ch in enumerate(norm):
+        if ch.isspace():
+            if not in_space and chars:
+                chars.append(" ")
+                indices.append(i)
+                in_space = True
+        else:
+            chars.append(ch)
+            indices.append(i)
+            in_space = False
+    if chars and chars[-1] == " ":
+        chars.pop()
+        indices.pop()
+    return "".join(chars), indices
+
+
+def check_ambiguous_case_geometry(
+    deltas: np.ndarray,
+    rendered_text: str,
+    durations: Sequence[int],
+    target_text: str,
+    hyp: str = "",
+    *,
+    recognizer_known_chars: set[str] | None = None,
+    style_x_height: float = 0.255,
+    upper_min_ratio: float = AMBIGUOUS_UPPER_MIN_RATIO,
+    lower_max_ratio: float = AMBIGUOUS_LOWER_MAX_RATIO,
+    min_ref_chars: int = AMBIGUOUS_MIN_REF_CHARS,
+) -> tuple[bool, str]:
+    """Verify ink height of same-shape case-ambiguous letters (``c o s v w x z č ć š ž``).
+
+    Every target letter in ``AMBIGUOUS_CASE_CHARS`` (both lowercase and uppercase)
+    is verified geometrically regardless of what the recognizer predicted:
+    uppercase letters must be at least ``upper_min_ratio`` (1.35x) and lowercase
+    letters must be at most ``lower_max_ratio`` (1.25x) of the segment's median
+    non-ambiguous lowercase body height (falling back to ``style_x_height`` when
+    fewer than ``min_ref_chars`` (3) reference lowercase body letters are present).
+    Checked ambiguous letters are excluded from the reference median.
+    """
+    del hyp
+    tgt_collapsed, _ = _collapsed_index_map(target_text)
+    tgt_folded, _ = fold_croatian(tgt_collapsed, known_chars=recognizer_known_chars)
+    rend_collapsed, rend_idx_map = _collapsed_index_map(rendered_text)
+
+    if len(rend_collapsed) != len(tgt_folded):
+        return False, "case_geometry"
+
+    to_check: list[tuple[int, bool]] = []  # (index_in_rendered_text, is_upper)
+    for i, tch in enumerate(tgt_folded):
+        if tch not in AMBIGUOUS_CASE_CHARS:
+            continue
+        ri = rend_idx_map[i]
+        to_check.append((ri, tch.isupper()))
+
+    if not to_check:
+        return True, ""
+
+    arr = np.asarray(deltas, dtype=np.float32)
+    if arr.ndim != 2 or arr.shape[0] == 0 or arr.shape[1] < 2:
+        return False, "case_geometry"
+    if not durations or len(durations) != len(rendered_text):
+        return False, "case_geometry"
+
+    pts = np.cumsum(arr[:, :2], axis=0)
+    starts = np.cumsum([0] + [max(1, int(d)) for d in durations])
+    checked_indices = {ri for ri, _ in to_check}
+
+    ref_heights: list[float] = []
+    for i, ch in enumerate(rendered_text):
+        if i in checked_indices or ch not in LOWERCASE_BODY_CHARS or ch in AMBIGUOUS_CASE_CHARS:
+            continue
+        p0 = int(starts[i])
+        p1 = min(int(starts[i + 1]), len(pts))
+        if p1 <= p0 + 1:
+            continue
+        h = _slice_ink_height(pts[p0:p1, 1])
+        if h > 1e-4:
+            ref_heights.append(h)
+
+    ref_xh = float(np.median(ref_heights)) if len(ref_heights) >= min_ref_chars else float(style_x_height)
+    if not np.isfinite(ref_xh) or ref_xh <= 1e-4:
+        return False, "case_geometry"
+
+    for ri, is_upper in to_check:
+        p0 = int(starts[ri])
+        p1 = min(int(starts[ri + 1]), len(pts))
+        if p1 <= p0 + 1:
+            return False, "case_geometry"
+        h = _slice_ink_height(pts[p0:p1, 1])
+        ratio = h / ref_xh
+        if is_upper and ratio < upper_min_ratio:
+            return False, "case_geometry"
+        if not is_upper and ratio > lower_max_ratio:
+            return False, "case_geometry"
+
+    return True, ""
+
+
+def _is_strict_match(
+    target: str,
+    hyp: str,
+    cer: float | None,
+    *,
+    deltas: np.ndarray | None = None,
+    durations: Sequence[int] | None = None,
+    style_x_height: float = 0.255,
+) -> bool:
+    """Return True if ``hyp`` matches ``target`` with exact case except verified same-shape letters."""
+    tgt_collapsed = " ".join(target.split())
+    hyp_collapsed = " ".join(hyp.split())
+    if fold_ambiguous_case(hyp_collapsed) != fold_ambiguous_case(tgt_collapsed):
+        return False
+    tgt_dp = "".join(ch for ch in target if ch.isdigit() or (not ch.isalpha() and not ch.isspace()))
+    hyp_dp = "".join(ch for ch in hyp if ch.isdigit() or (not ch.isalpha() and not ch.isspace()))
+    if hyp_dp != tgt_dp:
+        return False
+    if deltas is not None and durations is not None:
+        ok, _ = check_ambiguous_case_geometry(
+            deltas,
+            target,
+            durations,
+            target,
+            hyp,
+            style_x_height=style_x_height,
+        )
+        if not ok:
+            return False
+    return True
+
+
+def _delta_slant_deg(deltas: np.ndarray) -> float | None:
+    """Estimate slant angle (deg, + = right lean) of a model ``(N, 3)`` delta line."""
+    strokes = deltas_to_strokes(deltas)
+    angles: list[np.ndarray] = []
+    for s in strokes:
+        if len(s) < 2:
+            continue
+        d = np.diff(s, axis=0)
+        dx, dy = d[:, 0], d[:, 1]
+        seg = np.hypot(dx, dy)
+        vert = (np.abs(dy) > 1.5 * np.abs(dx)) & (seg > 0.015)
+        if vert.any():
+            ang = np.degrees(np.arctan2(-dx[vert] * np.sign(dy[vert]), np.abs(dy[vert])))
+            angles.append(ang)
+    if not angles:
+        return None
+    cat = np.concatenate(angles)
+    if len(cat) < 4:
+        return None
+    return float(np.median(cat))
+
+
+def _style_score(
+    cos: float,
+    deltas: np.ndarray | None,
+    target_slant: float | None,
+    *,
+    is_exact: bool = True,
+) -> float:
+    """Combined style closeness score: Scrawler ``cos`` minus slant deviation penalty."""
+    score = float(cos)
+    if not is_exact:
+        score -= 0.03
+    if target_slant is not None and deltas is not None:
+        sl = _delta_slant_deg(deltas)
+        if sl is not None:
+            score -= 0.012 * abs(sl - float(target_slant))
+    return score
+
+
+def _pick_best_attempt(
+    target: str,
+    hyps: Sequence[str],
+    cers: np.ndarray,
+    coss: np.ndarray,
+    cer_slack: float,
+    *,
+    lines: Sequence[np.ndarray] | None = None,
+    durations: Sequence[int] | None = None,
+    target_slant: float | None = None,
+    style_x_height: float = 0.255,
+) -> int:
+    """Prefer strict-matching attempts; rank passing candidates by style ``cos`` and target slant."""
+    passing = [
+        idx
+        for idx, h in enumerate(hyps)
+        if _is_strict_match(
+            target,
+            h,
+            float(cers[idx]),
+            deltas=lines[idx] if lines is not None else None,
+            durations=durations,
+            style_x_height=style_x_height,
+        )
+    ]
+    if passing:
+        return int(
+            max(
+                passing,
+                key=lambda idx: _style_score(
+                    float(coss[idx]),
+                    lines[idx] if lines is not None else None,
+                    target_slant,
+                    is_exact=(float(cers[idx]) == 0.0),
+                ),
+            )
+        )
+
+    legible = np.flatnonzero(cers <= cers.min() + cer_slack)
+    return int(
+        max(
+            (int(i) for i in legible),
+            key=lambda idx: _style_score(
+                float(coss[idx]),
+                lines[idx] if lines is not None else None,
+                target_slant,
+                is_exact=False,
+            ),
+        )
+    )
 
 
 def _resolve_style(style: str | Path | TextStyle | TextLine | Sequence[Stroke]) -> TextStyle:
@@ -319,7 +1001,8 @@ def write_line(
     attempts: int = 4,
     seed: int = 0,
     diacritics: str = "overlay",
-    device: str = "cpu",
+    device: str = DEFAULT_TEXT_DEVICE,
+    target_slant: float | None = None,
     return_result: bool = False,
 ) -> list[Stroke] | WriteResult:
     """Generate a single handwritten cursive line for ``text`` in ``style``.
@@ -370,13 +1053,14 @@ def write_line(
     else:
         model_text, specs = fold_croatian(text, known_chars=backend.known_chars)
 
-    raw = backend.generate(
-        model_text,
-        ref_deltas,
-        ref_text=ref_line.text,
-        attempts=attempts,
-        seed=seed,
-    )
+    gen_kwargs: dict[str, object] = {
+        "ref_text": ref_line.text,
+        "attempts": attempts,
+        "seed": seed,
+    }
+    if target_slant is not None and isinstance(backend, ScrawlerBackend):
+        gen_kwargs["target_slant"] = target_slant
+    raw = backend.generate(model_text, ref_deltas, **gen_kwargs)  # type: ignore[arg-type]
     strokes = deltas_to_strokes(raw.deltas)
 
     applied = 0
@@ -422,5 +1106,6 @@ def write_line(
             attempt_cers=raw.attempt_cers,
             attempt_cos=raw.attempt_cos,
             diacritics_applied=applied,
+            recognized_text=raw.recognized_text,
         )
     return strokes

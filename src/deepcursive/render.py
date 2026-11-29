@@ -20,6 +20,7 @@ from .pdf import GRID_PITCH, Page, render_pdf
 from .symbols import SymbolBank, default_bank
 
 INPUT_KINDS = {".md": "markdown", ".markdown": "markdown", ".tex": "latex", ".latex": "latex"}
+TEXT_ENGINE_NAMES = ("glyphs", "model")
 
 
 def kind_of(path: str | Path) -> str:
@@ -52,11 +53,25 @@ class RenderResult:
     layout: LayoutInfo | None = None
     #: Optional per-engine formula accounting (e.g. model vs mathtext fallback reasons).
     engine_stats: dict[str, object] | None = None
+    #: Text engine used (``"glyphs"`` or ``"model"``) and optional model accounting.
+    text_engine_name: str = "glyphs"
+    text_stats: object | None = None
 
     @property
     def strict_failures(self) -> list[Issue]:
-        """Issues after which ``--strict`` fails (content lost or written as source)."""
-        return [i for i in self.issues if i.kind in Issue.STRICT]
+        """Issues after which ``--strict`` fails (content lost, written as source, or unverified after reader error)."""
+        out = [i for i in self.issues if i.kind in Issue.STRICT]
+        if self.text_stats is not None:
+            n_unv = int(getattr(self.text_stats, "accepted_without_second_reader", 0) or 0)
+            if n_unv > 0:
+                out.append(
+                    Issue(
+                        kind="second_reader",
+                        source="text-engine",
+                        reason=f"{n_unv} segment(s) accepted without second-reader verification",
+                    )
+                )
+        return out
 
 
 def render_document(
@@ -79,6 +94,22 @@ def render_document(
     split_long: str = "off",
     style_select: bool = True,
     glyph_source=None,
+    text_engine: str = "glyphs",
+    text_style: str | Path | object | None = None,
+    text_backend: object | None = None,
+    text_attempts: int = 2,
+    text_max_cer: float = 0.0,
+    text_cache: bool = True,
+    text_device: str = "auto",
+    text_doc_prefetch: bool = True,
+    text_style_select: bool = True,
+    text_subword_fallback: bool = True,
+    text_batch_size: int | None = None,
+    text_second_reader: str = "auto",
+    text_second_reader_judge: object | None = None,
+    text_qwen_judge: object | None = None,
+    text_vision_max_cer: float | None = None,
+    text_qwen_max_cer: float | None = None,
 ) -> RenderResult:
     """Lay out a parsed document and serialize it to PDF bytes.
 
@@ -90,6 +121,16 @@ def render_document(
     (:func:`deepcursive.layout.layout_preset`; ``compact`` is the original
     dense, upright look).
     """
+    if text_engine not in TEXT_ENGINE_NAMES:
+        raise ValueError(f"unknown text engine {text_engine!r}; expected one of {TEXT_ENGINE_NAMES}")
+    if (
+        text_engine == "model"
+        and text_device != "cpu"
+        and (text_backend is None or getattr(text_backend, "device", text_device) != "cpu")
+    ):
+        from .textmodel.backend import enable_mps_fallback_for_process
+
+        enable_mps_fallback_for_process(text_device)
     if writer is None:
         bank = bank if bank is not None else default_bank()
         writer = GlyphWriter(bank, style_seed=seed, jitter=jitter, glyph_source=glyph_source)
@@ -121,13 +162,41 @@ def render_document(
         # Mathtext already (also when 'model' was unavailable): the same object, so
         # that a refused formula is not tried twice.
         fallback = formula_engine
+    cursive_engine = None
+    if text_engine == "model":
+        from .textmodel.engine import CursiveTextEngine, resolve_text_style
+
+        pack_name = getattr(writer.bank, "name", None)
+        resolved_ts = resolve_text_style(text_style, pack_style_name=pack_name)
+        ce_kwargs: dict[str, object] = {
+            "backend": text_backend,
+            "seed": seed,
+            "attempts": text_attempts,
+            "max_cer": text_max_cer,
+            "use_cache": text_cache,
+            "device": text_device,
+            "batch_size": text_batch_size,
+            "doc_prefetch": text_doc_prefetch,
+            "style_select": text_style_select,
+            "subword_fallback": text_subword_fallback,
+            "target_slant": options.slant,
+            "second_reader": text_second_reader,
+            "second_reader_judge": text_second_reader_judge,
+            "qwen_judge": text_qwen_judge,
+            "warn": warn,
+        }
+        if text_vision_max_cer is not None:
+            ce_kwargs["vision_max_cer"] = text_vision_max_cer
+        if text_qwen_max_cer is not None:
+            ce_kwargs["qwen_max_cer"] = text_qwen_max_cer
+        cursive_engine = CursiveTextEngine(resolved_ts, **ce_kwargs)  # type: ignore[arg-type]
     rng = np.random.default_rng([int(seed), 0xD0C])
     # Prefer symbol variants that lean with the text, without mutating a caller's writer.
     prev_slant = writer.min_slant
     writer.prefer_slant(options.shear or None)
     engine_stats = None
     try:
-        setter = InkSetter(writer, formula_engine, fallback, options, rng, warn=warn)
+        setter = InkSetter(writer, formula_engine, fallback, options, rng, warn=warn, text_engine=cursive_engine)
         pages = layout_document(doc, setter)
         if hasattr(formula_engine, "stats_summary"):
             engine_stats = formula_engine.stats_summary()  # type: ignore[attr-defined]
@@ -135,12 +204,16 @@ def render_document(
         writer.prefer_slant(prev_slant)
         if owns_engine and hasattr(formula_engine, "close"):
             formula_engine.close()  # type: ignore[attr-defined]
+        if cursive_engine is not None:
+            cursive_engine.close()
     pdf = render_pdf(pages, width=options.page_width, height=options.page_height,
                      grid=GRID_PITCH if grid else None)
     engine_label = getattr(formula_engine, "name", engine if isinstance(engine, str) else "unknown")
     return RenderResult(pages, pdf, writer.coverage, setter.unsupported, setter.engine_fallbacks,
                         engine_label, list(getattr(setter, "layout_issues", [])),
-                        getattr(setter, "layout_info", None), engine_stats)
+                        getattr(setter, "layout_info", None), engine_stats,
+                        text_engine_name=text_engine,
+                        text_stats=cursive_engine.stats if cursive_engine is not None else None)
 
 
 def render_file(
@@ -178,6 +251,8 @@ def report(result: RenderResult, file=None) -> None:
     """Human-readable summary for ``--verbose`` (stderr by default)."""
     file = file if file is not None else sys.stderr
     print(f"pages: {len(result.pages)}, formula engine: {result.engine_name}", file=file)
+    if result.text_engine_name != "glyphs" and result.text_stats is not None:
+        print(result.text_stats.summary(), file=file)  # type: ignore[union-attr]
     print(result.coverage.summary(), file=file)
     if result.engine_stats is not None:
         stats = result.engine_stats

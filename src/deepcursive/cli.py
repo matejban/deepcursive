@@ -75,6 +75,15 @@ def _add_render_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--scrawler-ref", default=None,
                         help="writer reference (.npy or saved text style name) for --glyph-source "
                              "scrawler (default: --style when personal, else Scrawler's default)")
+    parser.add_argument("--text-engine", choices=("glyphs", "model"), default="glyphs",
+                        help="text engine (default: glyphs; 'model' writes cursive prose via Scrawler)")
+    parser.add_argument("--text-style", default=None, metavar="NAME",
+                        help="text style for --text-engine model (default: same as --style if it has one)")
+    parser.add_argument("--text-device", choices=("cpu", "mps", "auto"), default="auto",
+                        help="torch device for --text-engine model (default: auto; uses MPS when available, else CPU)")
+    parser.add_argument("--second-reader", choices=("off", "auto", "vision", "qwen"), default="auto",
+                        help="independent second reader for --text-engine model (default: auto; Apple Vision on macOS "
+                             "+ Qwen3-VL for Croatian diacritics when installed)")
     parser.add_argument("-v", "--verbose", action="store_true",
                         help="report pages, glyph coverage, symbol sources and fallbacks on stderr")
     parser.add_argument("--strict", action="store_true",
@@ -100,6 +109,13 @@ def _run_render(args: argparse.Namespace) -> int:
     if rmdoc is not None and output.suffix.lower() != ".rmdoc" and output.resolve() == rmdoc.resolve():
         print(f"error: --rmdoc path {rmdoc} must differ from output path {output}", file=sys.stderr)
         return 2
+    # Must run before the first ``import torch`` in this process when --text-engine model targets MPS.
+    if getattr(args, "text_engine", "glyphs") == "model":
+        text_dev_early = getattr(args, "text_device", "auto")
+        if text_dev_early != "cpu":
+            from .textmodel.backend import enable_mps_fallback_for_process
+
+            enable_mps_fallback_for_process(text_dev_early)
     glyph_source_name = getattr(args, "glyph_source", "bank")
     glyph_source_obj = None
     glyph_source_unavailable_reason: str | None = None
@@ -150,12 +166,24 @@ def _run_render(args: argparse.Namespace) -> int:
         if slant is None and writer is not None and layout_name == DEFAULT_LAYOUT:
             slant = getattr(writer, "default_slant", None)
         options = layout_preset(layout_name, slant=slant)
+        text_kwargs = {}
+        text_engine = getattr(args, "text_engine", "glyphs")
+        if text_engine != "glyphs":
+            text_kwargs["text_engine"] = text_engine
+            text_style = getattr(args, "text_style", None)
+            if text_style is None and args.style != "generic":
+                text_style = args.style
+            text_kwargs["text_style"] = text_style
+            text_device = getattr(args, "text_device", "auto")
+            text_kwargs["text_device"] = text_device
+            text_kwargs["text_second_reader"] = getattr(args, "second_reader", "auto")
         result = render_file(args.input, output, engine=args.engine, seed=args.seed, grid=args.grid,
                              writer=writer, options=options,
                              samples=getattr(args, "samples", 8),
                              verify=getattr(args, "verify", "on"),
                              device=getattr(args, "device", None),
-                             split_long=getattr(args, "split_long", "off"))
+                             split_long=getattr(args, "split_long", "off"),
+                             **text_kwargs)
         if glyph_source_obj is not None and (
             not getattr(glyph_source_obj, "available", True)
             or getattr(glyph_source_obj, "runtime_failure", False)
@@ -170,6 +198,14 @@ def _run_render(args: argparse.Namespace) -> int:
     except (SymbolBankUnavailable, RmSceneUnavailable) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
+    except Exception as exc:
+        from .textmodel.engine import SecondReaderUnavailableError
+        from .textmodel.style_store import TextStyleError
+
+        if isinstance(exc, (TextStyleError, SecondReaderUnavailableError)):
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        raise
     finally:
         if glyph_source_obj is not None and hasattr(glyph_source_obj, "close"):
             glyph_source_obj.close()
