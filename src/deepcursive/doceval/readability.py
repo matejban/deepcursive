@@ -15,10 +15,11 @@ reader, and compared with their source text (character CER after whitespace
 and dash normalization). Errors on Croatian letters with diacritics
 (``č ć đ š ž``) are counted separately.
 
-Known limits (by design): formulas that the layout sets cell by cell
-(``align``-like environments) are measured per cell, so Group 2 counts those
-cells (cells under ``min_tokens`` drop out), not the whole environment. Hard
-baselines are looked up by document name in ``eval/targets.yaml``; a document
+An ``align``-like row (the layout sets it cell by cell) is judged as ONE
+formula: the strokes of all its cells together against the row's source with
+the alignment markers removed (``a &= b + c`` -> ``a = b + c``).
+
+Known limits (by design): hard baselines are looked up by document name in ``eval/targets.yaml``; a document
 under another name gets no hard threshold (status "info").
 
 Nothing here knows which document is evaluated: inputs are page strokes plus

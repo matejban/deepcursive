@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import dataclasses
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
 
@@ -78,6 +79,28 @@ def active() -> InkProbe | None:
     return _ACTIVE.get()
 
 
+_JOINED: contextvars.ContextVar[int | None] = contextvars.ContextVar("deepcursive_ink_joined", default=None)
+
+
+def new_group(kind: str, source: str) -> int | None:
+    """Register one tag for several pieces of ink (e.g. all cells of an ``align`` row).
+
+    Returns ``None`` outside :func:`probing`.
+    """
+    probe = _ACTIVE.get()
+    return None if probe is None else probe.new(kind, source)
+
+
+@contextlib.contextmanager
+def joined(tag: int | None) -> Iterator[None]:
+    """Formula strokes set inside this block share ``tag`` instead of getting their own tag."""
+    token = _JOINED.set(tag)
+    try:
+        yield
+    finally:
+        _JOINED.reset(token)
+
+
 def _tagged(stroke: np.ndarray, tag: int) -> np.ndarray:
     view = np.asarray(stroke).view(TaggedStroke)
     view.ink_tag = tag
@@ -89,7 +112,13 @@ def tag_strokes(strokes: list, kind: str, source: str, *, raw: bool = False) -> 
     probe = _ACTIVE.get()
     if probe is None or not strokes:
         return strokes
-    tag = probe.new(kind, source, raw=raw)
+    joined_tag = _JOINED.get()
+    if joined_tag is not None and kind == "formula" and joined_tag in probe.items:
+        tag = joined_tag
+        if raw and not probe.items[tag].raw:
+            probe.items[tag] = dataclasses.replace(probe.items[tag], raw=True)
+    else:
+        tag = probe.new(kind, source, raw=raw)
     return [_tagged(s, tag) for s in strokes]
 
 

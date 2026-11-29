@@ -89,17 +89,19 @@ formula_readability:
     style: generic
     engine: mathtext
   # Measured 2026-11-29 (TexTeller on CPU, text engine glyphs; deterministic on rerun).
+  # zadaca and lokalni-1 re-measured 2026-11-29 after an align row became one
+  # formula (all cells together, alignment markers removed); primjer has no align.
   # lokalni-1 is the local document listed in $DEEPCURSIVE_DATA/eval-docs.yaml.
   baselines:
     primjer:
       "0": 0.0251
       "1": 0.0302
     zadaca:
-      "0": 0.0638
-      "1": 0.0524
+      "0": 0.0747
+      "1": 0.0623
     lokalni-1:
-      "0": 0.0350
-      "1": 0.0219
+      "0": 0.0569
+      "1": 0.0371
 
 # Group 3: text readability per line (runs of text words between formulas).
 # status "hard" only if a reader reaches CER <= usable_cer on the owner's real

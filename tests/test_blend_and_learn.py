@@ -900,6 +900,9 @@ def test_learned_style_renders_with_style_flag_and_text_engine_model(
     assert code == 0
     assert out_pdf.is_file() and out_pdf.read_bytes().startswith(b"%PDF-")
     assert seen_ckpts == [expected_ckpt]
+    err_render = capsys.readouterr().err
+    assert err_render.count("has no symbol pack") == 1
+    assert "'ana-learned'" in err_render and "generic bank" in err_render
 
     # Also works via the standalone `render` entry point.
     out_pdf2 = tmp_path / "notes2.pdf"
@@ -1072,3 +1075,122 @@ def test_blend_script_saves_renderable_style_and_cuda_device_resolution(tmp_path
     monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
     with pytest.raises(RuntimeError, match="CUDA"):
         resolve_text_device("cuda")
+
+
+# ---------------------------------------------------------------------------
+# 7. Review nits: stale files on --force, checkpoint containment, warnings, raw run
+# ---------------------------------------------------------------------------
+
+
+def test_force_replace_removes_stale_diacritics_and_unused_checkpoint(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("DEEPCURSIVE_DATA", str(tmp_path / "data"))
+    ckpt = tmp_path / "c.pt"
+    ckpt.write_bytes(b"w")
+    mark = np.array([[0.0, 0.0], [1.0, 1.0]], dtype=np.float32)
+    first = save_text_style(
+        "stale-x",
+        _make_sample_lines(2),
+        diacritic_marks={"č": [mark]},
+        stage_checkpoint=ckpt,
+    )
+    assert first.path is not None
+    assert (first.path / "diacritics.json").is_file()
+    assert load_text_style("stale-x").diacritic_marks != {}
+
+    with pytest.raises(TextStyleError):
+        save_text_style("stale-x", _make_sample_lines(2))
+    assert (first.path / "diacritics.json").is_file()
+
+    save_text_style("stale-x", _make_sample_lines(2), overwrite=True)
+    again = load_text_style("stale-x")
+    assert again.diacritic_marks == {}
+    assert again.checkpoint is None
+    assert not (first.path / "diacritics.json").exists()
+    assert not (first.path / "text_ckpt.pt").exists()
+
+
+def test_force_replace_failure_restores_stale_files(tmp_path: Path, monkeypatch) -> None:
+    import os as os_mod
+
+    monkeypatch.setenv("DEEPCURSIVE_DATA", str(tmp_path / "data"))
+    mark = np.array([[0.0, 0.0], [1.0, 1.0]], dtype=np.float32)
+    first = save_text_style("stale-y", _make_sample_lines(2), diacritic_marks={"č": [mark]})
+    assert first.path is not None
+    before = (first.path / "diacritics.json").read_bytes()
+
+    real_replace = os_mod.replace
+
+    def _boom(src, dst):
+        if str(dst).endswith("text_style.json"):
+            raise OSError("boom")
+        return real_replace(src, dst)
+
+    monkeypatch.setattr("deepcursive.textmodel.style_store.os.replace", _boom)
+    with pytest.raises(OSError):
+        save_text_style("stale-y", _make_sample_lines(2), overwrite=True)
+    monkeypatch.undo()
+    monkeypatch.setenv("DEEPCURSIVE_DATA", str(tmp_path / "data"))
+    assert (first.path / "diacritics.json").read_bytes() == before
+    assert load_text_style("stale-y").diacritic_marks != {}
+
+
+def test_load_text_style_rejects_checkpoint_outside_style_dir(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("DEEPCURSIVE_DATA", str(tmp_path / "data"))
+    outside = tmp_path / "elsewhere.pt"
+    outside.write_bytes(b"x")
+    style = save_text_style("ck-x", _make_sample_lines(2))
+    assert style.path is not None
+    meta_path = style.path / "text_style.json"
+    for bad in (str(outside), "../../elsewhere.pt"):
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        meta["checkpoint"] = bad
+        meta_path.write_text(json.dumps(meta), encoding="utf-8")
+        with pytest.raises(TextStyleError, match="outside the style directory"):
+            load_text_style("ck-x")
+    meta["checkpoint"] = "text_ckpt.pt"
+    meta_path.write_text(json.dumps(meta), encoding="utf-8")
+    assert load_text_style("ck-x").checkpoint == style.path / "text_ckpt.pt"
+
+
+def test_text_only_style_warns_once_about_generic_bank(tmp_path: Path, monkeypatch) -> None:
+    from deepcursive.styles import load_style
+
+    monkeypatch.setenv("DEEPCURSIVE_DATA", str(tmp_path / "data"))
+    save_text_style("only-text", _make_sample_lines(2))
+    msgs: list[str] = []
+    load_style("only-text", warn=msgs.append, allow_text_only=True)
+    hits = [m for m in msgs if "no symbol pack" in m]
+    assert len(hits) == 1
+    assert "only-text" in hits[0] and "generic bank" in hits[0]
+
+
+def test_learn_skip_blend_protects_previous_raw_run(tmp_path: Path, monkeypatch, capsys) -> None:
+    import deepcursive.textmodel.learn as learn_mod
+
+    monkeypatch.setenv("DEEPCURSIVE_DATA", str(tmp_path / "data"))
+    lines_file = tmp_path / "lines.jsonl"
+    write_lines_jsonl(lines_file, _make_sample_lines(12, with_text=True))
+    run_dir = tmp_path / "data" / "learn-runs" / "raw-x"
+    run_dir.mkdir(parents=True)
+    (run_dir / "text_ckpt.pt").write_bytes(b"precious")
+
+    calls: list[int] = []
+
+    def _train(_lines, cfg, **kwargs):
+        calls.append(1)
+        out = Path(kwargs["output_dir"])
+        out.mkdir(parents=True, exist_ok=True)
+        (out / "text_ckpt.pt").write_bytes(b"new")
+        return {"checkpoint": str(out / "text_ckpt.pt")}
+
+    monkeypatch.setattr(learn_mod, "finetune_scrawler", _train)
+    args = ["learn", str(lines_file), "--name", "raw-x", "--where", "local", "--skip-blend"]
+    assert cli_main(args) == 2
+    err = capsys.readouterr().err
+    assert "already exists" in err and "--force" in err
+    assert calls == []
+    assert (run_dir / "text_ckpt.pt").read_bytes() == b"precious"
+
+    assert cli_main([*args, "--force"]) == 0
+    assert calls == [1]
+    assert (run_dir / "text_ckpt.pt").read_bytes() == b"new"

@@ -767,7 +767,8 @@ def add_cli_command(sub) -> None:
     p.add_argument("--attempts", type=int, default=4, help="diffusion attempts per sentence during blend eval")
     p.add_argument("--vocab-mode", choices=("base", "expanded"), default="base", help="embedding alignment mode for blending")
     p.add_argument("--vision", action="store_true", help="also report Apple Vision (cs-CZ) CER if available")
-    p.add_argument("--skip-blend", action="store_true", help="skip post-training weight blend sweep")
+    p.add_argument("--skip-blend", action="store_true", help="skip post-training weight blend sweep; the raw checkpoint stays in "
+        "data/learn-runs/<name>, which is not overwritten without --force")
     p.add_argument("--scrawler-dir", type=Path, default=None, help="Scrawler-open checkout path")
     p.add_argument("--force", action="store_true", help="overwrite an existing text style")
     p.add_argument("--seed", type=int, default=0, help="random seed")
@@ -929,6 +930,20 @@ def run_cli_learn(args: argparse.Namespace) -> int:
             check_style_overwrite(args.name, overwrite=args.force)
         except TextStyleError as exc:
             print(f"error: {exc}", file=sys.stderr)
+            return 2
+    else:
+        try:
+            validate_style_name(args.name)
+        except TextStyleError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        prev_run = data_dir() / "learn-runs" / args.name
+        if not args.force and prev_run.is_dir() and any(prev_run.iterdir()):
+            print(
+                f"error: raw run {prev_run} from a previous invocation already exists "
+                "(pass --force to overwrite it)",
+                file=sys.stderr,
+            )
             return 2
 
     if args.device == "mps":

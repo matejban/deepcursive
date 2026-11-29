@@ -142,6 +142,42 @@ def test_formula_readability_known_answers(synthetic_bank):
     assert short.judged == 0 and short.too_short == 2 and short.cer is None
 
 
+ALIGN_TEX = (
+    "\\documentclass{article}\n\\begin{document}\n"
+    "\\begin{align}\na &= b + c \\\\\nd &= e + f + g\n\\end{align}\n"
+    "\\[ x^2 + y^2 = z^2 \\]\n\\end{document}\n"
+)
+
+
+def test_align_row_is_one_formula_without_alignment_markers(synthetic_bank):
+    res, probe = _render_probed(ALIGN_TEX, synthetic_bank, kind="latex")
+    sources = [f.latex for f in extract_formulas(res.pages, probe)]
+    assert "a = b + c" in sources and "d = e + f + g" in sources
+    assert "x^2 + y^2 = z^2" in sources  # a single formula is unchanged
+    assert not any("&" in t or t.startswith("{}") for t in sources)
+    # Every row's strokes were tagged once, as a whole (no per-cell fragments).
+    assert len(sources) == 3
+
+
+def test_align_row_judged_with_all_cell_strokes_together(synthetic_bank):
+    res, probe = _render_probed(ALIGN_TEX, synthetic_bank, kind="latex")
+    items = {f.latex: f for f in extract_formulas(res.pages, probe)}
+    row = items["d = e + f + g"]
+    assert len(row.strokes) > 3
+    judged = [f for f in extract_formulas(res.pages, probe) if f.tokens >= 3]
+    perfect = measure_formula_readability(res.pages, probe, _reader([f.latex for f in judged]))
+    assert perfect.cer == 0.0 and perfect.exprate == 1.0 and perfect.judged == 3
+    wrong = measure_formula_readability(res.pages, probe, _reader(""))
+    assert wrong.cer == pytest.approx(1.0) and wrong.judged == 3
+
+
+def test_align_probe_keeps_pdf_byte_identical(synthetic_bank):
+    doc = parse(ALIGN_TEX, "latex")
+    plain = render_document(doc, seed=0, bank=synthetic_bank, warn=lambda m: None)
+    probed, _ = _render_probed(ALIGN_TEX, synthetic_bank, kind="latex")
+    assert probed.pdf == plain.pdf
+
+
 def test_text_scores_count_diacritic_errors():
     sc = score_text("čaša i žaba", "casa i žaba")
     assert sc.diacritics == 3 and sc.diacritic_errors == 2 and sc.edits == 2

@@ -15,6 +15,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
+from . import inkprobe
 from .document import Block, DisplayMath, MathRows
 from .lengths import skip_row_spacing
 
@@ -681,6 +682,11 @@ def _place_centered(dl, box, avail: float, tag_box, size: float) -> None:
         dl.pages.place(box, x, wobble=False, block=True)
 
 
+def _row_source(row: list[str]) -> str:
+    """One row's cells as a single formula source: alignment markers dropped (``a &= b`` -> ``a = b``)."""
+    return " ".join(" ".join(c.split()) for c in row if c.strip())
+
+
 def layout_rows(dl, block: MathRows) -> None:
     """``align``-like rows: cells line up in columns, equation numbers at the right."""
     from .layout import InkBox, _scaled
@@ -715,13 +721,21 @@ def layout_rows(dl, block: MathRows) -> None:
             return "{}" + text + "{}"
         return text
 
+    # For the evaluation probe an align row is ONE formula: the ink of all its
+    # cells (and continuation lines) shares a tag whose source is the row with
+    # the alignment markers removed. No-op (tags None) outside inkprobe.probing().
+    row_tags = [inkprobe.new_group("formula", _row_source(r)) for r in rows]
+
     grid = []
-    for row in rows:
+    for ri, row in enumerate(rows):
         boxes = []
         for c in range(ncols):
             text = row[c] if c < len(row) else ""
-            boxes.append(setter.formula(cell_latex(c, text), size, inline=False) if text.strip()
-                         else InkBox([], 0.0, 0.0, 0.0))
+            if text.strip():
+                with inkprobe.joined(row_tags[ri]):
+                    boxes.append(setter.formula(cell_latex(c, text), size, inline=False))
+            else:
+                boxes.append(InkBox([], 0.0, 0.0, 0.0))
         grid.append(boxes)
 
     # Too wide: break the widest cells (the right-hand sides) into more lines.
@@ -747,8 +761,9 @@ def layout_rows(dl, block: MathRows) -> None:
                 lines = break_formula(text, 0.94 * avail / size)
                 if lines and len(lines) > 1:
                     for k, line in enumerate(lines):
-                        lb = _fit(dl, setter.formula(line.latex, size, inline=False), avail - line.indent * size,
-                                  line.latex)
+                        with inkprobe.joined(row_tags[r]):
+                            raw_lb = setter.formula(line.latex, size, inline=False)
+                        lb = _fit(dl, raw_lb, avail - line.indent * size, line.latex)
                         physical.append((r, [lb], k > 0, line.indent * size))
                     continue
                 b = _fit(dl, b, avail, text)
@@ -765,7 +780,8 @@ def layout_rows(dl, block: MathRows) -> None:
                     lines = break_formula(text, 0.94 * room / size)
                     if lines and len(lines) > 1:
                         for k, line in enumerate(lines):
-                            lb = setter.formula(line.latex, size, inline=False)
+                            with inkprobe.joined(row_tags[r]):
+                                lb = setter.formula(line.latex, size, inline=False)
                             lb = _fit(dl, lb, room - line.indent * size, line.latex)
                             if k == 0:
                                 physical.append((r, boxes[:last] + [lb], False, 0.0))

@@ -172,6 +172,10 @@ def _read_ref_lines_jsonl(path: Path) -> list[TextLine]:
     return read_lines_jsonl(path)
 
 
+# Optional files a style may contain; removed on replacement when the new style lacks them.
+_OPTIONAL_STYLE_FILES = ("diacritics.json", "text_ckpt.pt")
+
+
 def save_text_style(
     name: str,
     ref_lines: Sequence[TextLine],
@@ -285,7 +289,25 @@ def save_text_style(
             backup_dir = stage / ".backup"
             backup_dir.mkdir(exist_ok=True)
             replaced: list[tuple[Path, Path | None]] = []
+            # Known optional style files the new style does not contain must not survive
+            # the replacement (a stale diacritics.json would be drawn by the new style).
+            kept_names = {p.name for p in staged_files}
+            if ckpt_path is not None and ckpt_path.parent == target:
+                kept_names.add(ckpt_path.name)
+            stale = [
+                target / fname
+                for fname in _OPTIONAL_STYLE_FILES
+                if fname not in kept_names and (target / fname).is_file()
+            ]
             try:
+                for dst in stale:
+                    bak = backup_dir / dst.name
+                    try:
+                        os.link(dst, bak)
+                    except OSError:
+                        shutil.copy2(dst, bak)
+                    dst.unlink()
+                    replaced.append((dst, bak))
                 for src in staged_files:
                     dst = target / src.name
                     bak: Path | None = None
@@ -350,6 +372,15 @@ def load_text_style(name_or_path: str | Path) -> TextStyle:
     if meta.get("checkpoint"):
         c = Path(meta["checkpoint"])
         ckpt = c if c.is_absolute() else (target / c)
+        try:
+            inside = ckpt.resolve().is_relative_to(target.resolve())
+        except OSError:
+            inside = False
+        if not inside:
+            raise TextStyleError(
+                f"text style {str(name_or_path)!r}: checkpoint {str(meta['checkpoint'])!r} "
+                "points outside the style directory"
+            )
 
     return TextStyle(
         name=str(meta.get("name", target.name)),

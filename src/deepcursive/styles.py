@@ -1656,6 +1656,11 @@ def load_style(
             and (style_dir(name) / "text_style.json").is_file()
         ):
             personal = SymbolBank({}, name=name)
+            if warn is not None:
+                warn(
+                    f"style '{name}' has no symbol pack; formulas and symbols the text model "
+                    "does not write come from the generic bank, not from your handwriting"
+                )
         else:
             raise
     if name in GENERIC_STYLES:
