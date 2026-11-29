@@ -736,6 +736,19 @@ def _cache_file_lock(cdir: Path, *, exclusive: bool) -> Iterator[None]:
                 pass
 
 
+def _as_stored(sym: Symbol) -> Symbol:
+    """``sym`` with every number rounded to the float32 precision of ``bank.npz``."""
+    return Symbol(
+        label=sym.label,
+        strokes=tuple(np.asarray(st, dtype=np.float32) for st in sym.strokes),
+        width=float(np.float32(sym.width)),
+        height=float(np.float32(sym.height)),
+        slant=float(np.float32(sym.slant)),
+        source=sym.source,
+        source_size=float(np.float32(sym.source_size)),
+    )
+
+
 class ScrawlerGlyphSource:
     """Cached per-writer Scrawler diffusion glyph source.
 
@@ -1132,6 +1145,9 @@ class ScrawlerGlyphSource:
                 disk_symbols, disk_empty = self._read_disk_cache_unlocked(cdir)
                 merged_symbols = dict(disk_symbols)
                 merged_symbols.update(self._symbols)
+                # Keep in memory exactly what bank.npz stores (float32), so a first render
+                # and a later one that loads the bank give identical bytes.
+                merged_symbols = {lb: [_as_stored(v) for v in vs] for lb, vs in merged_symbols.items()}
                 merged_empty = (disk_empty | self._empty_labels) - set(merged_symbols)
                 self._symbols = merged_symbols
                 self._empty_labels = merged_empty

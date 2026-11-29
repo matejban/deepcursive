@@ -69,6 +69,18 @@ def add_commands(sub) -> None:
     add_p.add_argument("--max-refs", type=int, default=None,
                        help="maximum number of reference lines for a text style (used by the text-style "
                             "builder when installed; recorded in meta.json)")
+    add_p.add_argument("--prepare-glyphs", action="store_true",
+                       help="also generate and judge-verify Scrawler formula glyphs in this hand now "
+                            "(otherwise done on the first 'render --style NAME')")
+
+    show_p = style_sub.add_parser("show", help="what a style has, lacks and what render uses")
+    show_p.add_argument("name", help="style name")
+    show_p.add_argument("--symbols-reviewed", choices=("yes", "no"), default=None,
+                        help="record that you checked the style's own symbols (only reviewed ones are used)")
+    show_p.add_argument("--prepare-glyphs", action="store_true",
+                        help="generate and judge-verify the core Scrawler formula glyphs now")
+    show_p.add_argument("--rebuild", action="store_true",
+                        help="measure the lines again and rewrite profile.json")
 
 
 def _run_template(args: argparse.Namespace) -> int:
@@ -147,6 +159,8 @@ def _run_build_style(args: argparse.Namespace) -> int:
 def _run_style(args: argparse.Namespace) -> int:
     if args.style_command == "add":
         return _run_style_add(args)
+    if args.style_command == "show":
+        return _run_style_show(args)
     print(f"error: unknown style subcommand {args.style_command!r}", file=sys.stderr)
     return 2
 
@@ -183,7 +197,72 @@ def _run_style_add(args: argparse.Namespace) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     print(rep.summary(), file=sys.stderr)
-    return _build_text_style(args, rep)
+    rc = _build_text_style(args, rep)
+    if rc != 0:
+        return rc
+    return _finish_profile(args.name, prepare=bool(getattr(args, "prepare_glyphs", False)), rc=rc)
+
+
+def _finish_profile(name: str, *, prepare: bool, rc: int = 0) -> int:
+    """Write profile.json, prepare glyphs on request and print what the style has."""
+    import time
+
+    from . import style_profile
+
+    t0 = time.monotonic()
+    profile, err = style_profile.finish_style(
+        name, prepare=prepare, progress=lambda msg: print(msg, file=sys.stderr)
+    )
+    if profile is None:
+        print(f"error: profile of style '{name}' not written: {err}", file=sys.stderr)
+        return rc or 1
+    if err:
+        print(f"warning: {err}", file=sys.stderr)
+    for line in style_profile.describe(profile):
+        print(line, file=sys.stderr)
+    print(f"  wrote {style_profile.profile_path(name)} ({time.monotonic() - t0:.1f} s)", file=sys.stderr)
+    return rc
+
+
+def _run_style_show(args: argparse.Namespace) -> int:
+    from . import style_profile
+    from .styles import StyleError, check_style_name
+
+    try:
+        check_style_name(args.name)
+    except StyleError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    try:
+        profile = style_profile.load_profile(args.name)
+        if profile is None and not args.rebuild:
+            print(f"style '{args.name}' has no {style_profile.PROFILE_FILE}: 'render --style {args.name}' "
+                  "works as before (no automatic glyph sources). 'deepcursive style show "
+                  f"{args.name} --rebuild' creates one from its lines.jsonl.", file=sys.stderr)
+            return 1
+        if args.rebuild:
+            if not (style_profile.style_dir(args.name) / "lines.jsonl").is_file():
+                print(f"error: style '{args.name}' has no profile and no lines "
+                      "(create it with 'deepcursive style add')", file=sys.stderr)
+                return 2
+            return _finish_profile(args.name, prepare=args.prepare_glyphs)
+        if args.symbols_reviewed is not None:
+            profile = style_profile.set_symbols_reviewed(args.name, args.symbols_reviewed == "yes")
+        current_own = style_profile._own_symbols_info(args.name, profile.get("own_symbols"))
+        if current_own != profile.get("own_symbols"):
+            profile["own_symbols"] = current_own
+            style_profile.save_profile(args.name, profile)
+        if args.prepare_glyphs:
+            style_profile.prepare_glyphs(args.name, progress=lambda msg: print(msg, file=sys.stderr))
+        else:
+            style_profile.refresh_glyph_status(args.name, profile)
+        profile = style_profile.load_profile(args.name) or profile
+    except style_profile.ProfileError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    for line in style_profile.describe(profile):
+        print(line)
+    return 0
 
 
 #: Extension point for the text-style builder (branch ``feat/v2-text``). If the module

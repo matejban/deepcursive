@@ -3131,12 +3131,37 @@ def run_benchmark(
     owns_glyph_source = False
     if sys_spec.glyph_source == "scrawler":
         if active_glyph_source is None:
-            active_glyph_source = ScrawlerGlyphSource(
-                sys_spec.scrawler_ref,
-                device=device,
-                judge=active_judge if needs_formula_judge else None,
-                carrier_bank=active_bank,
-            )
+            from . import style_profile
+
+            profile = None
+            if sys_spec.kind == "style" and sys_spec.arg and sys_spec.scrawler_ref in (None, sys_spec.arg):
+                profile = style_profile.load_profile(sys_spec.arg)
+            if profile is not None and style_profile.glyph_reference_path(sys_spec.arg, profile) is None:
+                # `render --style NAME` writes formulas in the generic hand here; a benchmark
+                # of the Scrawler system has nothing to measure, so say so instead of
+                # silently using another reference.
+                if owns_judge and hasattr(active_judge, "close"):
+                    active_judge.close()  # type: ignore[attr-defined]
+                reason = (profile.get("glyph_reference") or {}).get("reason") or "no suitable line"
+                raise FileNotFoundError(
+                    f"style '{sys_spec.arg}' has no reference line for Scrawler glyphs ({reason})"
+                )
+            if profile is not None:
+                # Same reference line and glyph cache as `render --style NAME`.
+                active_glyph_source = style_profile.make_glyph_source(
+                    sys_spec.arg,
+                    profile,
+                    device=device,
+                    judge=active_judge if needs_formula_judge else None,
+                    carrier_bank=active_bank,
+                )
+            else:
+                active_glyph_source = ScrawlerGlyphSource(
+                    sys_spec.scrawler_ref,
+                    device=device,
+                    judge=active_judge if needs_formula_judge else None,
+                    carrier_bank=active_bank,
+                )
             owns_glyph_source = True
         if not active_glyph_source.available:
             reason = getattr(active_glyph_source, "unavailable_reason", None)

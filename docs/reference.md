@@ -177,7 +177,37 @@ all 15,674 labels of MathWriting's `valid` split the engine lays out 100 %
 ```
 
 Accepts reMarkable PDF exports, `.rm`, `.rmdoc`, InkML, or Xournal++ `.xopp`.
-Extracts reference lines for Scrawler formula glyphs (`--glyph-source scrawler --scrawler-ref moj-stil`) and upcoming cursive text rendering.
+Cuts lines, stores the text style and writes `profile.json` (see below), then
+prints what the style has, what it lacks and what that gives.
+`--prepare-glyphs` also generates and judge-verifies Scrawler formula glyphs
+now; otherwise the first `render --style moj-stil` does it (once, cached).
+
+```bash
+.venv/bin/deepcursive render notes.md -o notes.pdf --style moj-stil -v
+.venv/bin/deepcursive style show moj-stil            # what the style has
+.venv/bin/deepcursive style show moj-stil --symbols-reviewed yes   # own symbols checked
+```
+
+`render --style NAME` for a style with a profile chooses glyphs by itself:
+own symbols (only when present and reviewed) → Scrawler glyphs in the
+writer's hand (judge-verified, cached) → the generic hand. Slant, body size
+and word gap come from the profile unless `--slant`/`--layout` are given;
+`--glyph-source bank|scrawler` and `--scrawler-ref` still win. `-v` prints
+how many glyphs came from which source; `--strict` fails when an explicitly
+requested source could not work (automatic fallbacks are printed as notes).
+Styles without `profile.json` render exactly as before.
+
+`profile.json` (version 1):
+
+| Key | Contents |
+|---|---|
+| `version`, `name`, `created`, `updated`, `sources`, `lines` | identity and input |
+| `text_style` | `present`, `reference_lines`, `fine_tuned`, `diacritics` |
+| `glyph_reference` | line Scrawler reads the hand from: `line_id`, `text`, `distinct_letters`, `chosen_by` (`transcription` or `shape`), `file` (`glyph_ref.npy`), `points` |
+| `own_symbols` | `present`, `symbols`, `variants`, `reviewed` (+ `bank_id`; a changed bank is unreviewed again) |
+| `scrawler_glyphs` | `status` (`not_prepared`, `partial`, `ready`, `unavailable`, `no_reference`), `cache` (fingerprint under `cache/glyph-scrawler/`), `judge`, `weights`, `symbols`, `rejected`, `median_slant_deg`, `seconds_per_glyph` |
+| `traits` | measured `slant_deg`, `x_height`, `word_gap`, `line_spacing` (in `unit`), ratios to the x-height, sample counts |
+| `render` | defaults derived from `traits`: `slant`, `font_size`, `word_gap` |
 
 ### Option 2: Full symbol template on reMarkable (`template` + `build-style`)
 

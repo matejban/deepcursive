@@ -1370,6 +1370,13 @@ def add_style_lines(
         raise StyleError(
             f"style '{name}' already has lines in {lines_path}; use --force to replace or --append to add"
         )
+    if not overwrite and not append:
+        existing = [f for f in ("text_style.json", "profile.json") if (out / f).exists()]
+        if existing:
+            raise StyleError(
+                f"style '{name}' already exists in {out} ({', '.join(existing)}); "
+                "use --force to replace or --append to add"
+            )
 
     tr_map: dict[str, str] = {}
     if isinstance(transcriptions, Mapping):

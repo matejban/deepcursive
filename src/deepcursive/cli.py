@@ -61,23 +61,27 @@ def _add_render_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--seed", type=_seed, default=0,
                         help="seed of the hand and of all imperfections (same seed = same PDF)")
     parser.add_argument("--grid", action="store_true", help="draw the squared-paper grid faintly")
-    parser.add_argument("--layout", choices=sorted(LAYOUT_PRESETS), default=DEFAULT_LAYOUT,
-                        help="look of the page (default: %(default)s; 'compact' is the original "
-                             "dense, upright print)")
+    parser.add_argument("--layout", choices=sorted(LAYOUT_PRESETS), default=None,
+                        help=f"look of the page (default: {DEFAULT_LAYOUT}; 'compact' is the original "
+                             "dense, upright print; a style with a profile also takes its measured size)")
     parser.add_argument("--slant", type=_slant, default=None, metavar="DEGREES",
                         help="lean of the handwriting to the right in degrees, 0 = upright "
-                             "(default: the layout's, airy 8.5, compact 0)")
+                             "(default: the style profile's measured slant, else the layout's, "
+                             "airy 8.5, compact 0)")
     parser.add_argument("--style", default="generic",
                         help="style pack (default: generic; see 'deepcursive styles'); symbols "
                              "the pack lacks come from the generic hand")
-    parser.add_argument("--glyph-source", choices=("bank", "scrawler"), default="bank",
-                        help="source for symbols missing from the style (default: bank; 'scrawler' "
-                             "generates missing symbols with Scrawler's diffusion glyph model)")
+    parser.add_argument("--glyph-source", choices=("bank", "scrawler"), default=None,
+                        help="source for symbols missing from the style (default: bank, or for a style "
+                             "made by 'style add' its own reviewed symbols, then Scrawler glyphs in the "
+                             "writer's hand, then the generic hand; 'scrawler' requires Scrawler)")
     parser.add_argument("--scrawler-ref", default=None,
                         help="writer reference (.npy or saved text style name) for --glyph-source "
                              "scrawler (default: --style when personal, else Scrawler's default)")
-    parser.add_argument("--text-engine", choices=("glyphs", "model"), default="glyphs",
-                        help="text engine (default: glyphs; 'model' writes cursive prose via Scrawler)")
+    parser.add_argument("--text-engine", choices=("glyphs", "model"), default=None,
+                        help="text engine (default: glyphs; 'model' writes cursive prose via Scrawler). "
+                             "For a style made by 'style add' that has a text style the default is 'model' "
+                             "when the text model is installed; 'glyphs' always forces symbol glyphs")
     parser.add_argument("--text-style", default=None, metavar="NAME",
                         help="text style for --text-engine model (default: same as --style if it has one)")
     parser.add_argument("--text-device", choices=("cpu", "mps", "auto"), default="auto",
@@ -110,14 +114,25 @@ def _run_render(args: argparse.Namespace) -> int:
     if rmdoc is not None and output.suffix.lower() != ".rmdoc" and output.resolve() == rmdoc.resolve():
         print(f"error: --rmdoc path {rmdoc} must differ from output path {output}", file=sys.stderr)
         return 2
+    from . import style_profile
+
+    profile = None
+    if args.style != "generic":
+        try:
+            profile = style_profile.load_profile(args.style)
+        except style_profile.ProfileError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+    if profile is not None:
+        return _run_render_profile(args, output, rmdoc, profile)
     # Must run before the first ``import torch`` in this process when --text-engine model targets MPS.
-    if getattr(args, "text_engine", "glyphs") == "model":
+    if getattr(args, "text_engine", None) == "model":
         text_dev_early = getattr(args, "text_device", "auto")
         if text_dev_early != "cpu":
             from .textmodel.backend import enable_mps_fallback_for_process
 
             enable_mps_fallback_for_process(text_dev_early)
-    glyph_source_name = getattr(args, "glyph_source", "bank")
+    glyph_source_name = getattr(args, "glyph_source", None) or "bank"
     glyph_source_obj = None
     glyph_source_unavailable_reason: str | None = None
     if glyph_source_name == "scrawler":
@@ -144,7 +159,7 @@ def _run_render(args: argparse.Namespace) -> int:
                 )
 
     writer = None
-    text_engine = getattr(args, "text_engine", "glyphs")
+    text_engine = getattr(args, "text_engine", None) or "glyphs"
     if args.style != "generic":
         from .styles import StyleError, load_style
 
@@ -164,13 +179,13 @@ def _run_render(args: argparse.Namespace) -> int:
             from .glyphs import GlyphWriter
 
             writer = GlyphWriter(render_mod.default_bank(), style_seed=args.seed, glyph_source=glyph_source_obj)
-        layout_name = getattr(args, "layout", DEFAULT_LAYOUT)
+        layout_name = getattr(args, "layout", None) or DEFAULT_LAYOUT
         slant = getattr(args, "slant", None)
         if slant is None and writer is not None and layout_name == DEFAULT_LAYOUT:
             slant = getattr(writer, "default_slant", None)
         options = layout_preset(layout_name, slant=slant)
         text_kwargs = {}
-        text_engine = getattr(args, "text_engine", "glyphs")
+        text_engine = getattr(args, "text_engine", None) or "glyphs"
         if text_engine != "glyphs":
             text_kwargs["text_engine"] = text_engine
             text_style = getattr(args, "text_style", None)
@@ -202,10 +217,11 @@ def _run_render(args: argparse.Namespace) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     except Exception as exc:
+        from .textmodel.backend import TextBackendUnavailableError
         from .textmodel.engine import SecondReaderUnavailableError
         from .textmodel.style_store import TextStyleError
 
-        if isinstance(exc, (TextStyleError, SecondReaderUnavailableError)):
+        if isinstance(exc, (TextStyleError, SecondReaderUnavailableError, TextBackendUnavailableError)):
             print(f"error: {exc}", file=sys.stderr)
             return 2
         raise
@@ -228,6 +244,123 @@ def _run_render(args: argparse.Namespace) -> int:
     strict_problems = [issue.describe() for issue in result.strict_failures]
     if glyph_source_name == "scrawler" and glyph_source_unavailable_reason is not None:
         strict_problems.append(f"glyph-source scrawler unavailable: {glyph_source_unavailable_reason}")
+    if getattr(args, "strict", False) and strict_problems:
+        print(f"strict: {len(strict_problems)} problem(s):", file=sys.stderr)
+        for msg in strict_problems:
+            print(f"  {msg}", file=sys.stderr)
+        return 3
+    return 0
+
+
+def _run_render_profile(args: argparse.Namespace, output: Path, rmdoc: Path | None, profile: dict) -> int:
+    """``render --style NAME`` for a style with ``profile.json`` (see :func:`style_profile.plan_render`)."""
+    import time
+
+    from . import style_profile
+    from .render import render_file, report
+    from .rm import RmSceneUnavailable, require_rmscene, write_cli_rmdoc
+    from .symbols import SymbolBankUnavailable
+
+    def warn(msg: str) -> None:
+        print(f"warning: {msg}", file=sys.stderr)
+
+    def progress(msg: str) -> None:
+        print(msg, file=sys.stderr)
+
+    t0 = time.monotonic()
+    requested_text = getattr(args, "text_engine", None)
+    if getattr(args, "text_device", "auto") != "cpu" and (
+        requested_text == "model" or style_profile.text_engine_for(profile, requested_text)[0] == "model"
+    ):
+        # Must run before the first ``import torch`` in this process: plan_render may prepare
+        # Scrawler glyphs (and import torch) before the text engine is created.
+        from .textmodel.backend import enable_mps_fallback_for_process
+
+        enable_mps_fallback_for_process(getattr(args, "text_device", "auto"))
+    try:
+        if rmdoc is not None:
+            require_rmscene()
+        plan = style_profile.plan_render(
+            args.style,
+            profile,
+            seed=args.seed,
+            glyph_source=getattr(args, "glyph_source", None),
+            scrawler_ref=getattr(args, "scrawler_ref", None),
+            slant=getattr(args, "slant", None),
+            layout=getattr(args, "layout", None),
+            warn=warn,
+            progress=progress,
+            text_engine=requested_text,
+        )
+    except RmSceneUnavailable as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    for note in plan.notes:
+        if args.verbose or not note.startswith("text:"):
+            print(f"note: {note}", file=sys.stderr)
+    for msg in plan.explicit_failures:
+        warn(msg)
+    print(f"style '{args.style}': glyphs from " + " -> ".join(plan.sources)
+          + f", slant {plan.options.slant:g} deg, body size {plan.options.font_size:g} pt", file=sys.stderr)
+    t_render = time.monotonic()
+    kwargs = {}
+    if plan.text_engine is not None:
+        kwargs["text_engine"] = plan.text_engine
+        # The style's own text style unless --text-style names another one.
+        kwargs["text_style"] = getattr(args, "text_style", None) or args.style
+        kwargs["text_device"] = getattr(args, "text_device", "auto")
+        kwargs["text_second_reader"] = getattr(args, "second_reader", "auto")
+    explicit_failures = list(plan.explicit_failures)
+    try:
+        result = render_file(args.input, output, engine=args.engine, seed=args.seed, grid=args.grid,
+                             writer=plan.writer, options=plan.options,
+                             samples=getattr(args, "samples", 8),
+                             verify=getattr(args, "verify", "on"),
+                             device=getattr(args, "device", None),
+                             split_long=getattr(args, "split_long", "off"),
+                             **kwargs)
+        src = plan.glyph_source
+        if src is not None and (not getattr(src, "available", True) or getattr(src, "runtime_failure", False)):
+            reason = getattr(src, "unavailable_reason", None) or "Scrawler glyph source failed during render"
+            msg = f"Scrawler glyphs failed during render ({reason}); the rest came from the generic hand"
+            if getattr(args, "glyph_source", None) == "scrawler" or getattr(args, "scrawler_ref", None):
+                explicit_failures.append(msg)
+            else:
+                warn(msg)
+        if src is not None and plan.owns_glyph_source:
+            try:
+                style_profile.refresh_glyph_status(args.style, style_profile.load_profile(args.style))
+            except Exception as exc:  # noqa: BLE001 - status bookkeeping must not fail a render
+                warn(f"could not update the glyph status in profile.json: {exc}")
+        extra_rmdoc = write_cli_rmdoc(result, output, rmdoc, grid=args.grid)
+    except (SymbolBankUnavailable, RmSceneUnavailable) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    except Exception as exc:
+        from .textmodel.backend import TextBackendUnavailableError
+        from .textmodel.engine import SecondReaderUnavailableError
+        from .textmodel.style_store import TextStyleError
+
+        if isinstance(exc, (TextStyleError, SecondReaderUnavailableError, TextBackendUnavailableError)):
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        raise
+    finally:
+        plan.close()
+    t_end = time.monotonic()
+    counts = style_profile.source_counts(plan.writer, result.coverage)
+    if args.verbose:
+        report(result)
+        from .styles import origin_report
+
+        print(origin_report(plan.writer, result.coverage), file=sys.stderr)
+        print(f"timing: preparation {t_render - t0:.1f} s, render {t_end - t_render:.1f} s", file=sys.stderr)
+    print(style_profile.format_source_counts(counts), file=sys.stderr)
+    pages_label = f"{len(result.pages)} page{'s' if len(result.pages) != 1 else ''}"
+    print(f"wrote {output} ({pages_label})", file=sys.stderr)
+    if extra_rmdoc is not None:
+        print(f"wrote {extra_rmdoc} ({pages_label})", file=sys.stderr)
+    strict_problems = [issue.describe() for issue in result.strict_failures] + explicit_failures
     if getattr(args, "strict", False) and strict_problems:
         print(f"strict: {len(strict_problems)} problem(s):", file=sys.stderr)
         for msg in strict_problems:

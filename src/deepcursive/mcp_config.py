@@ -222,18 +222,20 @@ def write_merged_config(
     servers[server_name] = entry
     payload["mcpServers"] = servers
 
-    target.parent.mkdir(parents=True, exist_ok=True)
+    # A symlinked config stays a symlink: write through to the file it points to.
+    write_target = Path(os.path.realpath(target)) if target.is_symlink() else target
+    write_target.parent.mkdir(parents=True, exist_ok=True)
     serialized = json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
     fd, tmp_name = tempfile.mkstemp(
-        prefix=f".{target.name}.",
+        prefix=f".{write_target.name}.",
         suffix=".tmp",
-        dir=str(target.parent),
+        dir=str(write_target.parent),
     )
     tmp_path = Path(tmp_name)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(serialized)
-        os.replace(tmp_path, target)
+        os.replace(tmp_path, write_target)
     except Exception:
         try:
             tmp_path.unlink(missing_ok=True)

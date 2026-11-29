@@ -75,7 +75,7 @@ Renders Markdown or LaTeX notes into a handwritten vector PDF or reMarkable `.rm
   - `grid` (`bool`, optional): Draw faint squared-paper grid (default `false`).
   - `format` (`str`, optional): `"pdf"` or `"rmdoc"` (default `"pdf"`).
   - `formule` (`str`, optional): Formula engine: `"mathtext"` (default) or `"model"`.
-  - `znakovi` (`str`, optional): Formula glyph source: `"bank"` (default), `"scrawler"`, or `"auto"`.
+  - `znakovi` (`str`, optional): Formula glyph source: `"bank"` (default), `"scrawler"`, or `"auto"`. For a style with a `profile.json` (made by `dodaj_stil` / `deepcursive style add`), leaving it out (or `"auto"`) picks the sources like `deepcursive render --style NAME`: own reviewed symbols, then judge-verified Scrawler glyphs in the writer's hand, then the generic hand; slant and size come from the profile unless `slant`/`layout` are given.
   - `scrawler_ref` (`str`, optional): Writer reference for Scrawler glyphs (defaults to `stil` when not `"generic"`).
   - `tekst` (`str`, optional): Text engine (`"auto"`, `"bank"`, or `"model"` when cursive text rendering is available; falls back with a warning if unavailable).
   - `izlaz` (`str`, optional): Output file name or relative path inside the configured output directory.
@@ -110,14 +110,16 @@ Adds a writer's personal handwriting style from a notes file (reMarkable PDF, `.
   - `zamijeni` (`bool`, default `false`): Replace an existing style of the same name.
   - `dodaj` (`bool`, default `false`): Append lines to an existing style.
   - `pripremi_znakove` (`bool`, default `false`): Start background Scrawler formula-glyph pre-generation when Scrawler + judge are installed (track with `stanje_stila`).
-- **Returns (`object`):** `ok`, `ime`, `putanja_stila`, `izvor`, `formati`, `stranice`, `redci`, `referentni_redci`, `dijakritici`, `scrawler_dostupan`, `znakovi_formula`, `sazetak`.
+- **Returns (`object`):** `ok`, `ime`, `putanja_stila`, `izvor`, `formati`, `stranice`, `redci`, `referentni_redci`, `dijakritici`, `scrawler_dostupan`, `znakovi_formula`, `profil` (the style's `profile.json`), `profil_greska`, `opis` (what the style has, lacks and what that gives; same lines as `deepcursive style add`), `sazetak`.
+
+Uses the same code path as `deepcursive style add` (`deepcursive.style_profile.finish_style`).
 
 ### 4. `stanje_stila`
 
 Checks the status of a specific handwriting style: symbol bank counts, cut lines, text style reference lines, and Scrawler formula-glyph cache or background generation progress.
 
 - **Arguments:** `ime` (`str`, required)
-- **Returns (`object`):** `ime`, `postoji`, `putanja`, `banka_simbola`, `redci`, `stil_teksta`, `znakovi_formula`, `sazetak`.
+- **Returns (`object`):** `profil`, `opis`, `ime`, `postoji`, `putanja`, `banka_simbola`, `redci`, `stil_teksta`, `znakovi_formula`, `sazetak`. For profile styles `znakovi_formula.status` is one of `ready`, `partial`, `generating`, `pending_on_first_use`, `unavailable` (with `nedostaje`), `error`.
 
 ### 5. `stanje`
 

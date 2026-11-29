@@ -237,6 +237,13 @@ def _probe_mps(torch_mod) -> bool:
     return _MPS_PROBE_RESULT
 
 
+class TextBackendUnavailableError(RuntimeError):
+    """The connected-text model cannot be loaded (no Scrawler checkout, weights or PyTorch)."""
+
+
+INSTALL_HINT = "install it with './scripts/setup.sh --with-scrawler --with-model'"
+
+
 def enable_mps_fallback_for_process(device: str = DEFAULT_TEXT_DEVICE) -> bool:
     """Enable ``PYTORCH_ENABLE_MPS_FALLBACK=1`` for the entire process when MPS may be used.
 
@@ -331,9 +338,9 @@ class ScrawlerBackend:
     ) -> None:
         self.scrawler_dir = Path(scrawler_dir) if scrawler_dir is not None else default_scrawler_dir()
         if not self.scrawler_dir.is_dir():
-            raise RuntimeError(
-                f"Scrawler-open directory not found at {self.scrawler_dir}; "
-                "clone Levos06/Scrawler-open into data/ext/Scrawler-open and run download_weights.py --bilingual"
+            raise TextBackendUnavailableError(
+                f"connected-text model unavailable: Scrawler-open directory not found at {self.scrawler_dir}; "
+                + INSTALL_HINT
             )
         resolved_device = resolve_text_device(device)
         os.environ["SCRAWLER_DEVICE"] = resolved_device
@@ -341,18 +348,29 @@ class ScrawlerBackend:
         if s_dir not in sys.path:
             sys.path.insert(0, s_dir)
 
-        import torch
+        try:
+            import torch
 
-        _sync_scrawler_device(resolved_device, torch)
-        from scrawler.site_model import SiteDenoiser, SiteModel
-        from scrawler.text_model import Planner
+            _sync_scrawler_device(resolved_device, torch)
+            from scrawler.site_model import SiteDenoiser, SiteModel
+            from scrawler.text_model import Planner
+        except ImportError as exc:
+            raise TextBackendUnavailableError(
+                f"connected-text model unavailable: {exc}; " + INSTALL_HINT
+            ) from exc
 
         _sync_scrawler_device(resolved_device, torch)
         self._torch = torch
         self.device = resolved_device
         self.kind = kind
         self._checkpoint_tag = "stock"
-        self.model = SiteModel(kind)
+        try:
+            self.model = SiteModel(kind)
+        except SystemExit as exc:  # scrawler.common.load_checkpoint exits on a missing weight file
+            raise TextBackendUnavailableError(
+                f"connected-text model unavailable: Scrawler weights missing in {self.scrawler_dir} ({exc}); "
+                + INSTALL_HINT
+            ) from None
         self._ref_cache: dict[tuple[int, str], dict] = {}
 
         if checkpoint is not None:

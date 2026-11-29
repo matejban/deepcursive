@@ -23,7 +23,7 @@ import sys
 import threading
 import time
 import unicodedata
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -83,14 +83,9 @@ _LATEX_HINT_RE = re.compile(
     r"|maketitle|begin\{(?:align|equation|gather|multline|itemize|enumerate|description|tabular)\*?)"
 )
 
-# Core symbols prefetched when background Scrawler glyph generation is requested.
-_CORE_SCRAWLER_PREFETCH: tuple[str, ...] = (
-    "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m",
-    "n", "o", "p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z",
-    "0", "1", "2", "3", "4", "5", "6", "7", "8", "9",
-    "+", "-", "=", "(", ")", r"\alpha", r"\beta", r"\gamma", r"\pi",
-    r"\sum", r"\int", r"\le", r"\ge", r"\ne",
-)
+# Core symbols prefetched when background Scrawler glyph generation is requested
+# (shared with `deepcursive style add --prepare-glyphs`).
+from .style_profile import CORE_FORMULA_LABELS as _CORE_SCRAWLER_PREFETCH  # noqa: E402
 
 _STYLE_JOBS_LOCK = threading.Lock()
 _STYLE_JOBS: dict[str, dict[str, Any]] = {}
@@ -259,7 +254,8 @@ def _validate_scrawler_ref(ref: str, allowed_roots: Sequence[Path]) -> str:
     """``scrawler_ref`` is either an installed style name or a reference file
     inside the allowed directories; anything else is refused."""
     raw = str(ref).strip()
-    if _STYLE_REF_NAME_RE.match(raw) and ".." not in raw:
+    looks_like_file = raw.lower().endswith((".npy", ".json"))
+    if not looks_like_file and _STYLE_REF_NAME_RE.match(raw) and ".." not in raw:
         return raw
     return str(_validate_readable_file(raw, allowed_roots, label="scrawler_ref"))
 
@@ -591,6 +587,38 @@ def _render_supports_text_engine() -> bool:
     return "text_engine" in inspect.signature(render_document).parameters
 
 
+def _enable_model_text(style_name: str, kwargs: dict[str, Any], warn: Callable[[str], None]) -> None:
+    """Switch the render to the connected-text engine (``tekst=model``), or warn and fall back."""
+    if not _render_supports_text_engine():
+        warn(
+            "cursive text engine ('tekst=model') is not available in this build yet; "
+            "falling back to print/bank text"
+        )
+        return
+    from . import style_profile
+    from .textmodel.backend import default_scrawler_dir
+    from .textmodel.engine import resolve_text_style
+    from .textmodel.style_store import TextStyleError
+
+    missing = style_profile.text_model_missing()
+    if missing:
+        warn(
+            f"cursive text engine ('tekst=model') unavailable (missing: {missing} at {default_scrawler_dir()}); "
+            "falling back to print/bank text (install with './scripts/setup.sh --with-scrawler --with-model')"
+        )
+        return
+    try:
+        resolved_ts = resolve_text_style(
+            None,
+            pack_style_name=style_name if style_name != "generic" else None,
+        )
+    except TextStyleError as exc:
+        warn(f"cursive text engine ('tekst=model') unavailable ({exc}); falling back to print/bank text")
+        return
+    kwargs["text_engine"] = "model"
+    kwargs["text_style"] = resolved_ts
+
+
 # --------------------------------------------------------------------------
 # Capability inspection helpers (lightweight; never imports torch)
 # --------------------------------------------------------------------------
@@ -601,38 +629,9 @@ def _pkg_installed(name: str) -> bool:
 
 
 def _scrawler_capability() -> dict[str, Any]:
-    from .eval.judges import eval_env_available
-    from .scrawler_glyphs import _SCRAWLER_GLYPH_WEIGHT_FILES
-    from .textmodel.backend import default_scrawler_dir
+    from .style_profile import scrawler_capability
 
-    sdir = default_scrawler_dir()
-    dir_exists = sdir.is_dir()
-    missing_weights: list[str] = []
-    if dir_exists:
-        for rel in _SCRAWLER_GLYPH_WEIGHT_FILES:
-            if not (sdir / rel).is_file():
-                missing_weights.append(rel)
-    else:
-        missing_weights = list(_SCRAWLER_GLYPH_WEIGHT_FILES)
-
-    has_torch = _pkg_installed("torch")
-    weights_ok = dir_exists and not missing_weights
-    installed = dir_exists and weights_ok and has_torch
-    judge_ok = eval_env_available()
-    return {
-        "dostupno": installed,
-        "spremno_za_generiranje": installed and judge_ok,
-        "putanja": str(sdir) if dir_exists else None,
-        "tezine_prisutne": weights_ok,
-        "nedostaju_datoteke": missing_weights if dir_exists else [],
-        "torch_instaliran": has_torch,
-        "sudac_dostupan": judge_ok,
-        "sto_dobivas": (
-            "Znakovi formula u vlastitom rukopisu iz jednog retka bilješki "
-            "(Scrawler diffusion glyph model; generiranje novih znakova traži i suca iz --with-model)."
-        ),
-        "naredba": "./scripts/setup.sh --with-scrawler --with-model",
-    }
+    return scrawler_capability()
 
 
 def _formula_model_capability() -> dict[str, Any]:
@@ -791,102 +790,147 @@ def _napisi_with_preview(
         and ((sdir / "text_style.json").is_file() or (sdir / "lines.jsonl").is_file())
     )
 
-    # Resolve Scrawler glyph source when requested (or auto for a line/text style).
+    from . import style_profile
+
+    profile = None
+    if style_name != "generic":
+        try:
+            profile = style_profile.load_profile(style_name)
+        except style_profile.ProfileError as exc:
+            raise ValueError(str(exc)) from None
+
     owns_glyph_source = False
     glyph_source_obj = glyph_source
     effective_glyph_mode = glyph_mode
-    if glyph_source_obj is None and (
-        glyph_mode == "scrawler" or (glyph_mode == "auto" and has_text_only_style)
-    ):
-        from .scrawler_glyphs import ScrawlerGlyphSource
-
-        ref_arg = chosen_scrawler_ref
-        if ref_arg is None and style_name != "generic":
-            ref_arg = style_name
-        src = ScrawlerGlyphSource(ref=ref_arg, warn=_collect_warn)
-        if src.available:
-            glyph_source_obj = src
-            owns_glyph_source = True
-            effective_glyph_mode = "scrawler"
-        else:
-            reason = src.unavailable_reason or "unavailable"
-            msg = (
-                f"scrawler glyph source unavailable ({reason}); falling back to generic bank "
-                "(install with './scripts/setup.sh --with-scrawler --with-model')"
-            )
-            _collect_warn(msg)
-            effective_glyph_mode = "bank"
-    elif glyph_source_obj is not None:
-        effective_glyph_mode = "scrawler"
-
-    # Handle cursive text engine option if requested.
     extra_render_kwargs: dict[str, Any] = {}
-    if text_engine_mode == "model":
-        if not _render_supports_text_engine():
-            _collect_warn(
-                "cursive text engine ('tekst=model') is not available in this build yet; "
-                "falling back to print/bank text"
-            )
-        else:
-            from .textmodel.backend import default_scrawler_dir
-            from .textmodel.engine import resolve_text_style
-            from .textmodel.style_store import TextStyleError
-
-            sdir = default_scrawler_dir()
-            if not sdir.is_dir():
-                _collect_warn(
-                    f"cursive text engine ('tekst=model') unavailable (Scrawler-open not found at {sdir}); "
-                    "falling back to print/bank text"
-                )
-            else:
-                try:
-                    resolved_ts = resolve_text_style(
-                        None,
-                        pack_style_name=style_name if style_name != "generic" else None,
-                    )
-                except TextStyleError as exc:
-                    _collect_warn(
-                        f"cursive text engine ('tekst=model') unavailable ({exc}); "
-                        "falling back to print/bank text"
-                    )
-                else:
-                    extra_render_kwargs["text_engine"] = "model"
-                    extra_render_kwargs["text_style"] = resolved_ts
-
     writer = None
     effective_style_name = style_name
-    if style_name != "generic":
-        try:
-            writer = load_style(
-                style_name,
-                seed=seed,
-                warn=_collect_warn,
-                glyph_source=glyph_source_obj,
+    # PyTorch reads PYTORCH_ENABLE_MPS_FALLBACK once, at the first `import torch`; glyph preparation in
+    # plan_render / ScrawlerGlyphSource may import it before the text engine does, so set it up front.
+    if text_engine_mode == "model" or (
+        profile is not None and text_engine_mode == "auto"
+        and style_profile.text_engine_for(profile)[0] == "model"
+    ):
+        from .textmodel.backend import enable_mps_fallback_for_process
+
+        enable_mps_fallback_for_process("auto")
+    if profile is not None:
+        # Same path as `deepcursive render --style NAME` (style_profile.plan_render).
+        cfg = dict(postavke or {})
+        given_layout = effective_layout if effective_layout is not None else (
+            cfg.get("layout") if cfg.get("layout") is not None else cfg.get("izgled"))
+        given_slant = slant if slant is not None else (
+            cfg.get("slant") if cfg.get("slant") is not None else cfg.get("nagib"))
+        raw_mode = znakovi if znakovi is not None else (
+            cfg.get("znakovi") if cfg.get("znakovi") is not None else cfg.get("glyph_source"))
+        explicit_mode = None if raw_mode is None or str(raw_mode).strip().lower() == "auto" \
+            else str(raw_mode).strip().lower()
+        with _STYLE_JOBS_LOCK:
+            job_running = (_STYLE_JOBS.get(style_name) or {}).get("status") == "generating"
+        if job_running:
+            warnings_list.append(
+                f"formula glyphs of '{style_name}' are being prepared in the background "
+                "(see stanje_stila); this render does not start a second preparation"
             )
-        except StyleError:
-            if has_text_only_style:
-                if glyph_source_obj is None:
-                    _collect_warn(
-                        f"style '{style_name}' has reference lines but no symbol bank and Scrawler "
-                        "is unavailable; falling back to generic handwriting "
-                        "(install Scrawler with './scripts/setup.sh --with-scrawler --with-model')"
-                    )
-                    effective_style_name = "generic"
-                    writer = None
-                else:
-                    from .glyphs import GlyphWriter
-                    from . import render as render_mod
+        plan = style_profile.plan_render(
+            style_name,
+            profile,
+            seed=seed,
+            glyph_source=explicit_mode,
+            scrawler_ref=chosen_scrawler_ref,
+            slant=given_slant,
+            layout=given_layout,
+            bank=bank,
+            glyph_source_obj=glyph_source,
+            prepare=not job_running,
+            warn=_collect_warn,
+            progress=lambda msg: print(msg, file=sys.stderr),
+            text_engine="glyphs" if text_engine_mode == "bank" else text_engine_mode,
+        )
+        options = plan.options
+        writer = plan.writer
+        glyph_source_obj = plan.glyph_source
+        owns_glyph_source = plan.owns_glyph_source
+        effective_glyph_mode = plan.glyph_mode
+        for note in plan.notes:
+            if note.startswith("connected text unavailable"):
+                _collect_warn(note)
+            elif not note.startswith("text:"):
+                warnings_list.append(note)
+        for msg in plan.explicit_failures:
+            _collect_warn(msg)
+        if style_profile.SOURCE_OWN not in plan.sources and style_profile.SOURCE_SCRAWLER not in plan.sources:
+            effective_style_name = "generic"
+            fallbacks.append(
+                f"style '{style_name}' has no reviewed own symbols and no Scrawler glyphs here; "
+                "symbols in the generic hand (with the style's measured slant and size)"
+            )
+        # tekst=auto: a style with a text style uses the connected text when the model is installed
+        # (plan.text_engine; a missing model is already reported once in plan.notes); tekst=bank wins.
+        if text_engine_mode == "model" or (text_engine_mode == "auto" and plan.text_engine == "model"):
+            _enable_model_text(style_name, extra_render_kwargs, _collect_warn)
+    else:
+        # Resolve Scrawler glyph source when requested (or auto for a line/text style).
+        if glyph_source_obj is None and (
+            glyph_mode == "scrawler" or (glyph_mode == "auto" and has_text_only_style)
+        ):
+            from .scrawler_glyphs import ScrawlerGlyphSource
 
-                    base_bank = bank if bank is not None else render_mod.default_bank()
-                    writer = GlyphWriter(base_bank, style_seed=seed, glyph_source=glyph_source_obj)
+            ref_arg = chosen_scrawler_ref
+            if ref_arg is None and style_name != "generic":
+                ref_arg = style_name
+            src = ScrawlerGlyphSource(ref=ref_arg, warn=_collect_warn)
+            if src.available:
+                glyph_source_obj = src
+                owns_glyph_source = True
+                effective_glyph_mode = "scrawler"
             else:
-                raise
-    elif glyph_source_obj is not None:
-        from .glyphs import GlyphWriter
-        from . import render as render_mod
+                reason = src.unavailable_reason or "unavailable"
+                msg = (
+                    f"scrawler glyph source unavailable ({reason}); falling back to generic bank "
+                    "(install with './scripts/setup.sh --with-scrawler --with-model')"
+                )
+                _collect_warn(msg)
+                effective_glyph_mode = "bank"
+        elif glyph_source_obj is not None:
+            effective_glyph_mode = "scrawler"
 
-        base_bank = bank if bank is not None else render_mod.default_bank()
-        writer = GlyphWriter(base_bank, style_seed=seed, glyph_source=glyph_source_obj)
+        # Handle cursive text engine option if requested.
+        if text_engine_mode == "model":
+            _enable_model_text(style_name, extra_render_kwargs, _collect_warn)
+
+        if style_name != "generic":
+            try:
+                writer = load_style(
+                    style_name,
+                    seed=seed,
+                    warn=_collect_warn,
+                    glyph_source=glyph_source_obj,
+                )
+            except StyleError:
+                if has_text_only_style:
+                    if glyph_source_obj is None:
+                        _collect_warn(
+                            f"style '{style_name}' has reference lines but no symbol bank and Scrawler "
+                            "is unavailable; falling back to generic handwriting "
+                            "(install Scrawler with './scripts/setup.sh --with-scrawler --with-model')"
+                        )
+                        effective_style_name = "generic"
+                        writer = None
+                    else:
+                        from .glyphs import GlyphWriter
+                        from . import render as render_mod
+
+                        base_bank = bank if bank is not None else render_mod.default_bank()
+                        writer = GlyphWriter(base_bank, style_seed=seed, glyph_source=glyph_source_obj)
+                else:
+                    raise
+        elif glyph_source_obj is not None:
+            from .glyphs import GlyphWriter
+            from . import render as render_mod
+
+            base_bank = bank if bank is not None else render_mod.default_bank()
+            writer = GlyphWriter(base_bank, style_seed=seed, glyph_source=glyph_source_obj)
 
     doc = parse(source_text, doc_kind)
     # Redirect any stray stdout library messages to stderr so stdio MCP stays clean.
@@ -912,6 +956,15 @@ def _napisi_with_preview(
     finally:
         if owns_glyph_source and glyph_source_obj is not None and hasattr(glyph_source_obj, "close"):
             glyph_source_obj.close()
+
+    if profile is not None:
+        with _STYLE_JOBS_LOCK:
+            job_active = (_STYLE_JOBS.get(style_name) or {}).get("status") == "generating"
+        if not job_active:
+            try:  # keep the glyph count in profile.json current (what stanje_stila shows)
+                style_profile.refresh_glyph_status(style_name)
+            except Exception:  # noqa: BLE001 - bookkeeping must never fail a render
+                pass
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
     saved_source_path: Path | None = None
@@ -982,6 +1035,7 @@ def _napisi_with_preview(
         "stil": effective_style_name,
         "formule": result.engine_name,
         "znakovi": effective_glyph_mode,
+        "tekst": result.text_engine_name,
         "stranice": pages_count,
         "potezi": strokes_count,
         "strict_ok": len(strict_warnings) == 0,
@@ -1115,7 +1169,11 @@ def _save_single_line_style(
         raise ValueError("zamijeni (overwrite) and dodaj (append) cannot be used together")
     target = style_dir(name)
     lines_path = target / "lines.jsonl"
-    if (lines_path.exists() or (target / "text_style.json").exists()) and not overwrite and not append:
+    if (
+        any((target / f).exists() for f in ("lines.jsonl", "text_style.json", "profile.json"))
+        and not overwrite
+        and not append
+    ):
         raise StyleError(
             f"style '{name}' already exists at {target} (pass zamijeni=True to replace or dodaj=True to append)"
         )
@@ -1128,7 +1186,7 @@ def _save_single_line_style(
         source=source_name,
         page=1,
         writer_id=name,
-        extra={"format": fmt, "unit": "pt", "index": idx},
+        extra={"format": fmt, "unit": "unknown", "index": idx}  # raw strokes carry no unit,
     )
     all_lines = existing + [line]
     write_lines_jsonl(lines_path, [line], append=bool(existing))
@@ -1216,8 +1274,24 @@ def _start_background_glyph_job(style_name: str, labels: Sequence[str] = _CORE_S
 
     def _worker() -> None:
         try:
+            from . import style_profile
             from .scrawler_glyphs import ScrawlerGlyphSource
 
+            if style_profile.has_profile(style_name):
+                status = style_profile.prepare_glyphs(style_name, labels=labels, progress=lambda _m: None)
+                if status.get("status") not in ("ready", "partial"):
+                    raise RuntimeError(
+                        status.get("reason") or "; ".join(status.get("missing") or []) or status.get("status")
+                    )
+                partial_reason = status.get("reason") if status.get("status") == "partial" else None
+                with _STYLE_JOBS_LOCK:
+                    _STYLE_JOBS[style_name].update({
+                        "status": "partial" if partial_reason else "ready",
+                        "zavrseno": time.time(),
+                        "generirano": int(status.get("symbols", 0)),
+                        "greska": partial_reason,
+                    })
+                return
             with ScrawlerGlyphSource(ref=style_name) as src:
                 if not src.available or src.cache_only:
                     raise RuntimeError(src.unavailable_reason or "Scrawler glyph generation unavailable")
@@ -1263,6 +1337,11 @@ def _inspect_style_scrawler_cache(style_name: str) -> dict[str, Any]:
             "poruka": f"Pozadinsko generiranje znakova nije uspjelo: {job.get('greska')}",
         }
 
+    from . import style_profile
+
+    if style_profile.has_profile(style_name):
+        return _profile_glyph_status(style_name, job, cap)
+
     cached_count = 0
     if cap["dostupno"] and (style_dir(style_name) / "ref_primary.npy").is_file():
         try:
@@ -1299,6 +1378,48 @@ def _inspect_style_scrawler_cache(style_name: str) -> dict[str, Any]:
             "Za znakove formula u vlastitom rukopisu pokreni: ./scripts/setup.sh --with-scrawler --with-model"
         ),
     }
+
+
+_PROFILE_STATUS_TO_MCP = {"ready": "ready", "partial": "partial"}
+
+
+def _profile_glyph_status(style_name: str, job: dict[str, Any] | None, cap: dict[str, Any]) -> dict[str, Any]:
+    """MCP view of the Scrawler glyph status kept in a style's ``profile.json``."""
+    from . import style_profile
+
+    try:
+        profile = style_profile.load_profile(style_name) or {}
+        g = style_profile.refresh_glyph_status(style_name, profile)
+    except Exception as exc:  # noqa: BLE001 - status inspection never raises
+        return {"status": "error", "predmemorirano_znakova": 0, "posao": job,
+                "poruka": f"Stanje znakova formula nije moguće pročitati: {exc}"}
+    n = int(g.get("symbols") or 0)
+    status = _PROFILE_STATUS_TO_MCP.get(str(g.get("status")))
+    base = {"predmemorirano_znakova": n, "posao": job, "profil": g}
+    if status == "ready":
+        return {**base, "status": "ready",
+                "poruka": f"U predmemoriji je {n} sucem provjerenih Scrawlerovih znakova formula "
+                          f"(sudac '{g.get('judge')}', odbijeno {len(g.get('rejected') or [])})."}
+    if status == "partial":
+        return {**base, "status": "partial",
+                "poruka": f"Pripremljeno {n} znakova; ostali se generiraju pri prvoj uporabi."}
+    if g.get("status") == "failed":
+        return {**base, "status": "error",
+                "poruka": f"Generiranje znakova formula nije uspjelo: {g.get('reason') or 'nepoznat razlog'}; "
+                          "formule koriste generički rukopis."}
+    if g.get("status") == "no_reference":
+        return {**base, "status": "unavailable",
+                "poruka": "Stil nema čist redak proze za znakove formula; formule koriste generički rukopis."}
+    if cap["spremno_za_generiranje"]:
+        secs = style_profile.estimate_seconds(profile, len(style_profile.CORE_FORMULA_LABELS))
+        return {**base, "status": "pending_on_first_use",
+                "poruka": ("Znakovi formula generirat će se automatski pri prvom pisanju ovim stilom "
+                           f"(oko {secs / 60:.0f} min, jednom) ili u pozadini uz pripremi_znakove=True.")}
+    missing = style_profile.missing_for_scrawler(cap)
+    return {**base, "status": "unavailable", "nedostaje": missing,
+            "poruka": ("Scrawler ili sudac za provjeru nisu instalirani (nedostaje: " + "; ".join(missing)
+                       + "); formule koriste generičke simbole. Za znakove formula u vlastitom rukopisu "
+                       "pokreni: ./scripts/setup.sh --with-scrawler --with-model")}
 
 
 def dodaj_stil(
@@ -1386,8 +1507,12 @@ def dodaj_stil(
         formats_seen = ["strokes"]
         pages_count = 1
 
+    from . import style_profile
+
+    profile, profile_err = style_profile.finish_style(style_name, prepare=False)
     cap = _scrawler_capability()
-    if pripremi_znakove and cap["spremno_za_generiranje"]:
+    has_glyph_ref = not profile or style_profile.glyph_reference_path(style_name, profile) is not None
+    if pripremi_znakove and cap["spremno_za_generiranje"] and has_glyph_ref:
         job = _start_background_glyph_job(style_name)
         glyph_status: dict[str, Any] = {
             "status": "generating",
@@ -1404,7 +1529,14 @@ def dodaj_stil(
         f"Dodan stil '{style_name}' ({total_lines} redaka, {len(text_style.ref_lines)} referentnih redaka; "
         f"znakovi formula: {glyph_status['status']})."
     )
+    if pripremi_znakove and cap["spremno_za_generiranje"] and not has_glyph_ref:
+        summary += " Znakovi formula nisu pripremljeni: stil nema čist redak proze za referencu."
+    if pripremi_znakove and not cap["spremno_za_generiranje"]:
+        summary += " Znakovi formula nisu pripremljeni: " + "; ".join(style_profile.missing_for_scrawler(cap)) + "."
     return {
+        "profil": profile,
+        "profil_greska": profile_err,
+        "opis": style_profile.describe(profile, cap) if profile else [],
         "ok": True,
         "podrzano": True,
         "ime": style_name,
@@ -1497,7 +1629,17 @@ def stanje_stila(ime: str) -> dict[str, Any]:
             }
         )
 
+    from . import style_profile
+
+    profile = None
+    if style_name != "generic" and style_profile.has_profile(style_name):
+        try:
+            profile = style_profile.load_profile(style_name)
+        except style_profile.ProfileError as exc:
+            profile = {"greska": str(exc)}
     return {
+        "profil": profile,
+        "opis": style_profile.describe(profile) if profile and "greska" not in profile else [],
         "ime": style_name,
         "postoji": exists,
         "putanja": str(target),

@@ -22,5 +22,6 @@ runs/
 # macOS
 .DS_Store
 
-# Local Claude settings
+# Local Claude settings and MCP client config
 .claude/settings.local.json
+.mcp.json

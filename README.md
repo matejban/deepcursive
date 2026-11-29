@@ -147,15 +147,20 @@ Izravni izvoz u reMarkable v6 bilježnicu ([primjer-remarkable.rmdoc](docs/galle
 
 ---
 
-### i) Dodavanje vlastitog rukopisa i rad kroz Claude (MCP)
+### i) Tvoj rukopis u jednoj naredbi (i rad kroz Claude, MCP)
 
-Vlastiti rukopis dodaje se jednom naredbom iz postojećih bilježaka (reMarkable PDF, `.rm`, `.rmdoc`, InkML ili Xournal++ `.xopp`):
+Imaš li svoje poteze olovke (reMarkable PDF, `.rm`, `.rmdoc`, InkML ili Xournal++ `.xopp`; jedna datoteka ili mapa), jedna naredba napravi stil, a render ga zatim koristi bez dodatnih opcija:
 
 ```bash
-.venv/bin/deepcursive style add moje-biljeske.pdf --name moj-stil
-.venv/bin/deepcursive styles
-.venv/bin/deepcursive render examples/primjer.md -o outputs/moj.pdf --glyph-source scrawler --scrawler-ref moj-stil
+.venv/bin/deepcursive style add moje-biljeske.pdf --name ana --prepare-glyphs
+.venv/bin/deepcursive render examples/zadaca.tex -o outputs/ana.pdf --style ana -v
 ```
+
+`style add` reže retke, sprema stil teksta, izmjeri nagib, visinu malih slova i razmake riječi i redaka, odabere redak iz kojeg se uči rukopis za znakove formula i ispiše što stil ima, što nema i što se time dobiva. `render --style ana` sam bira izvor svakog znaka: tvoji pregledani simboli (ako ih ima) → znakovi koje Scrawler nacrta u tvom rukopisu (svaki provjeren sucem) → generički rukopis; nagib i veličinu slova uzima iz stila (osim ako zadaš `--slant` ili `--layout`). Uz `-v` ispiše koliko je znakova došlo iz kojeg izvora. `deepcursive style show ana` pokaže stanje stila.
+
+- **Što treba instalirati:** osnovno (`./scripts/setup.sh`) za rezanje redaka, mjerenje i PDF; za znakove formula u tvom rukopisu još `./scripts/setup.sh --with-scrawler --with-model` (Scrawler i sudac TexTeller). Bez njih stil radi, a formule su generičkim rukopisom (to se ispiše, ništa se ne preskače tiho).
+- **Koliko traje** (MacBook M4, MPS, uz druge procese; 34 stranice bilježaka, 783 retka): rezanje redaka i mjerenje oko 6 s; priprema 50 osnovnih znakova formula jednom 2,5–6,5 min (3–8 s po znaku, s `--prepare-glyphs` ili pri prvom renderu); prvi render dokumenta od 12 stranica još oko 6 min jer usput generira znakove kojih nema u osnovnom skupu; svaki sljedeći render iz predmemorije oko 5 s.
+- **Licence:** Scrawlerove težine (i znakovi koje iz njih generiraš) smiju se koristiti samo za **nekomercijalno istraživanje**; ostaju u lokalnoj mapi `data/`. Vezani tekst (`feat/text-render`) uključit će se u isti `render --style ana` kad uđe u `main`.
 
 Za potpunu banku svih 178 simbola bez neuronskog generatora postoji i predložak (`deepcursive template` + `deepcursive build-style`, opisano u [docs/reference.md](docs/reference.md#your-own-handwriting)).
 
