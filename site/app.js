@@ -20,10 +20,12 @@
       "hero.pill3": "Bajt-identičan uz --seed",
       "hero.pill4": "100 % lokalno, bez clouda",
       "hero.quickLabel": "Brzi početak (macOS / Linux)",
+      "hero.tabMmi": "MMI DZ2 (10 str.)",
       "hero.tabZebornito": "zebornito",
       "hero.tabZadaca": "Tablica & align",
       "hero.tabCursive": "Vezani tekst",
       "hero.tabGrid": "Kockice (--grid)",
+      "hero.capMmi": "Prava FER zadaća (MMI DZ2, str. 4) — ručno crtani graf, formule i crvena tinta",
       "hero.capZebornito": "Vlasnikov rukopis zebornito — Markdown s formulama i dijakriticima",
       "hero.capZadaca": "LaTeX zadaća (str. 3) — ručno crtana tablica i align jednadžbe",
       "hero.capCursive": "Vezani tekst (--text-engine model) s formulama na istoj stranici",
@@ -46,6 +48,16 @@
       "gallery.title": "Pogledaj kako stranice izgledaju izbliza",
       "gallery.lead":
         "Klikni bilo koju stranicu za uvećanje ili otvori izvorni vektorski PDF / reMarkable bilježnicu.",
+      "gallery.hwBadge": "Istaknuti primjer · Prava zadaća s FER-a",
+      "gallery.hwTitle": "MMI — Druga domaća zadaća (10 stranica)",
+      "gallery.hwDesc":
+        "Cijela domaća zadaća iz Matematičkog modeliranja u inženjerstvu napisana Matejevim rukopisom: asimptotski razvoj rubnih slojeva, 1D jednadžba topline, Newtonovo hlađenje, ručno crtani grafovi u crvenoj i crnoj tinti, uokvireni rezultati i ručno crtana tablica na kockastom papiru.",
+      "gallery.hwOpen": "Otvori cijelu zadaću (10 str. PDF) ↗",
+      "gallery.hwDownload": "Preuzmi PDF ↓",
+      "gallery.hwP1": "1. zadatak i rubni sloj",
+      "gallery.hwP4": "Ručno crtani graf + PDE",
+      "gallery.hwP5": "Difuzija topline (graf)",
+      "gallery.hwP8": "Tablica i parametri",
       "gallery.g1Title": "Osobni rukopis (zebornito)",
       "gallery.g1Body":
         "Uključen u osnovni setup.sh — radi odmah bez treniranja, uključujući č ć š ž đ i formule.",
@@ -161,10 +173,12 @@
       "hero.pill3": "Byte-identical with --seed",
       "hero.pill4": "100% local, zero cloud",
       "hero.quickLabel": "Quick start (macOS / Linux)",
+      "hero.tabMmi": "MMI HW2 (10 pp.)",
       "hero.tabZebornito": "zebornito",
       "hero.tabZadaca": "Tables & align",
       "hero.tabCursive": "Cursive text",
       "hero.tabGrid": "Grid (--grid)",
+      "hero.capMmi": "Real FER university homework (MMI HW2, p. 4) — hand-drawn plot, PDEs & red ink",
       "hero.capZebornito": "Owner handwriting zebornito — Markdown with formulas and diacritics",
       "hero.capZadaca": "LaTeX homework (p. 3) — hand-drawn table and aligned equations",
       "hero.capCursive": "Connected cursive (--text-engine model) mixed with formulas",
@@ -187,6 +201,16 @@
       "gallery.title": "Inspect rendered pages up close",
       "gallery.lead":
         "Click any page to zoom in, or open the original vector PDF / reMarkable notebook directly.",
+      "gallery.hwBadge": "Featured example · Real FER university homework",
+      "gallery.hwTitle": "MMI — Homework 2 (10 pages, full vector PDF)",
+      "gallery.hwDesc":
+        "A complete 10-page Mathematical Modeling in Engineering assignment rendered in Matej's handwriting: matched asymptotic boundary layers, 1D heat equation, Newton's law of cooling, red-and-black hand-drawn plots, boxed results, and a hand-drawn table on squared paper.",
+      "gallery.hwOpen": "Open full homework (10 pp. PDF) ↗",
+      "gallery.hwDownload": "Download PDF ↓",
+      "gallery.hwP1": "Problem 1 & boundary layer",
+      "gallery.hwP4": "Hand-drawn plot + PDE",
+      "gallery.hwP5": "Heat diffusion plot",
+      "gallery.hwP8": "Table & parameters",
       "gallery.g1Title": "Personal style (zebornito)",
       "gallery.g1Body":
         "Bundled with default setup.sh — works immediately with no training, including č ć š ž đ and math.",
@@ -285,6 +309,11 @@
   };
 
   const PREVIEWS = {
+    "mmi-dz2": {
+      img: "/showcase/mmi-dz2-p4.png",
+      pdf: "/showcase/MMI_DZ2_Matej_Ban.pdf",
+      capKey: "hero.capMmi",
+    },
     zebornito: {
       img: "/gallery/primjer-zebornito-p1.png",
       pdf: "/gallery/primjer-zebornito.pdf",
@@ -311,7 +340,7 @@
     lang: (typeof localStorage !== "undefined" && localStorage.getItem("dc_lang")) || "hr",
     os: "unix",
     client: "claude-desktop",
-    preview: "zebornito",
+    preview: "mmi-dz2",
   };
   if (!I18N[state.lang]) state.lang = "hr";
 

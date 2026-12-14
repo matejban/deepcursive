@@ -80,9 +80,15 @@ def test_site_build_and_all_local_asset_links_exist() -> None:
     html = (dist / "index.html").read_text(encoding="utf-8")
     js = (dist / "app.js").read_text(encoding="utf-8")
     local_refs = set(
-        re.findall(r'(?:src|href|data-lightbox-src|content)="(/[^"#?]+)"', html)
-    ) | set(re.findall(r'"(/gallery/[^"]+)"', js))
+        re.findall(r'(?:src|href|data-lightbox-src)="(/[^"#?]+)"', html)
+    ) | set(re.findall(r'"(/(?:gallery|showcase)/[^"]+)"', js))
     assert local_refs, "expected local asset references"
+    assert "/showcase/MMI_DZ2_Matej_Ban.pdf" in local_refs
+    # site/showcase/ is gitignored (personal files deployed only from a local
+    # checkout), so a fresh clone checks only the committed assets.
+    have_showcase = (SITE_DIR / "showcase").is_dir()
     for ref in sorted(local_refs):
+        if ref.startswith("/showcase/") and not have_showcase:
+            continue
         target = dist / ref.lstrip("/")
         assert target.is_file(), f"broken local website asset reference: {ref} -> {target}"

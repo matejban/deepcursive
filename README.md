@@ -5,6 +5,8 @@
 
 Pretvara Markdown i LaTeX bilješke u rukom pisane bilješke s formulama — kao vektorski PDF (samo potezi olovke, bez fontova i slika) ili uredivu reMarkable `.rmdoc` bilježnicu. Isti ulaz i isto sjeme (`--seed`) uvijek daju bajt-identičan PDF.
 
+**Web stranica s primjerima i vodičem za MCP:** https://deepcursive.vercel.app
+
 | Vlasnikov rukopis (`zebornito`) | LaTeX tablica i `align` | Vezani tekst *(uskoro u `main`)* |
 | :---: | :---: | :---: |
 | ![Primjer u stilu zebornito](docs/gallery/primjer-zebornito-p1.png) | ![LaTeX zadaća, str. 3](docs/gallery/zadaca-tex-p3.png) | ![Vezani tekst, str. 2](docs/gallery/vezani-tekst-primjer-p2.png) |

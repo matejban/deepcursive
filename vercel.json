@@ -6,7 +6,7 @@
   "cleanUrls": true,
   "headers": [
     {
-      "source": "/gallery/(.*)",
+      "source": "/(gallery|showcase)/(.*)",
       "headers": [
         {
           "key": "Cache-Control",

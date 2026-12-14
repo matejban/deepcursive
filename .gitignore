@@ -29,3 +29,6 @@ runs/
 # Static website build output & Vercel local state
 site/dist/
 .vercel
+# Personal showcase files (e.g. the owner's homework PDF): deployed to Vercel
+# from a local checkout, never committed.
+site/showcase/

@@ -538,6 +538,110 @@ td code {
   font-size: 0.94rem;
 }
 
+/* Featured Homework Spotlight */
+.featured-hw {
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-top: 4px solid var(--accent);
+  border-radius: var(--radius-lg);
+  padding: 1.5rem 1.6rem;
+  margin-bottom: 1.75rem;
+  box-shadow: var(--shadow-paper);
+}
+
+.featured-hw-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-bottom: 1.25rem;
+}
+
+.featured-hw-badge {
+  display: inline-block;
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--accent);
+  background: var(--accent-soft);
+  padding: 0.2rem 0.6rem;
+  border-radius: 6px;
+  margin-bottom: 0.45rem;
+}
+
+.featured-hw-top h3 {
+  margin: 0 0 0.35rem;
+  font-family: var(--font-serif);
+  font-size: 1.45rem;
+  font-weight: 600;
+  line-height: 1.2;
+}
+
+.featured-hw-top p {
+  margin: 0;
+  color: var(--ink-muted);
+  font-size: 0.94rem;
+  max-width: 64ch;
+}
+
+.featured-hw-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+  align-items: center;
+}
+
+.hw-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.95rem;
+}
+
+.hw-page {
+  margin: 0;
+  background: var(--paper);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  overflow: hidden;
+  cursor: zoom-in;
+  transition: transform 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.hw-page:hover {
+  transform: translateY(-2px);
+  border-color: var(--navy);
+  box-shadow: var(--shadow-card);
+}
+
+.hw-page img {
+  width: 100%;
+  aspect-ratio: 445 / 594;
+  object-fit: contain;
+  background: #ffffff;
+  border-bottom: 1px solid var(--border);
+}
+
+.hw-page figcaption {
+  padding: 0.5rem 0.68rem;
+  font-size: 0.8rem;
+  font-weight: 500;
+  color: var(--ink-muted);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem;
+}
+
+.hw-page figcaption span:first-child {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  color: var(--navy);
+  font-weight: 700;
+}
+
 /* Gallery */
 .gallery-grid {
   display: grid;
@@ -1074,7 +1178,8 @@ td code {
   }
 
   .addons-grid,
-  .license-grid {
+  .license-grid,
+  .hw-strip {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
