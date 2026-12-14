@@ -630,8 +630,10 @@ def check_write_result(
       absent from the recognizer's vocabulary; case-sensitive for all letters
       except same-shape ``c o s v w x z č ć š ž``),
     - when ``case_sensitive`` and ``allow_ambiguous_case`` are enabled, same-shape
-      ambiguous letters satisfy geometric height bounds (``>= 1.35x`` lowercase
-      body x-height for uppercase, ``<= 1.25x`` for case-flipped lowercase),
+      ambiguous letters pass :func:`check_ambiguous_case_geometry` (an uppercase
+      target rises at least ``AMBIGUOUS_UPPER_MIN_RATIO`` body heights above the
+      baseline, a lowercase one at most ``AMBIGUOUS_LOWER_MAX_RATIO``; short
+      segments lean on the backend's ``case_body_height``),
     - effective CER is finite and ``<= max_cer``.
     """
     valid = [np.asarray(s, dtype=np.float32) for s in result.strokes if len(s) > 0]
@@ -720,6 +722,7 @@ def check_write_result(
             hyp,
             recognizer_known_chars=rec_known,
             style_x_height=eff_style_xh,
+            body_prior=getattr(backend, "case_body_height", None),
         )
         if not geom_ok:
             return False, geom_reason

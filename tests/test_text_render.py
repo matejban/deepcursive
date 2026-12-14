@@ -625,8 +625,9 @@ def test_strict_content_check_rejects_single_digit_and_letter_errors():
     res_cvor_short = _make_write_result(backend, style, "Čvor", recognized_text="cvor", cer=1.0 / 4)
     d0 = res_cvor_short.durations[0]
     pts_short = np.cumsum(res_cvor_short.deltas[:, :2], axis=0)
-    c_mid = float(np.mean(pts_short[:d0, 1]))
-    pts_short[:d0, 1] = c_mid + 0.55 * (pts_short[:d0, 1] - c_mid)
+    # A case flip keeps the letter on the baseline (largest y): scale about its bottom.
+    c_base = float(np.max(pts_short[:d0, 1]))
+    pts_short[:d0, 1] = c_base + 0.55 * (pts_short[:d0, 1] - c_base)
     deltas_short = res_cvor_short.deltas.copy()
     deltas_short[0, :2] = pts_short[0]
     deltas_short[1:, :2] = np.diff(pts_short, axis=0)
@@ -642,8 +643,8 @@ def test_strict_content_check_rejects_single_digit_and_letter_errors():
     res_lower_tall = _make_write_result(backend, style, "cvor", recognized_text="Cvor", cer=1.0 / 4)
     d0_l = res_lower_tall.durations[0]
     pts_l = np.cumsum(res_lower_tall.deltas[:, :2], axis=0)
-    l_mid = float(np.mean(pts_l[:d0_l, 1]))
-    pts_l[:d0_l, 1] = l_mid + 1.65 * (pts_l[:d0_l, 1] - l_mid)
+    l_base = float(np.max(pts_l[:d0_l, 1]))
+    pts_l[:d0_l, 1] = l_base + 1.65 * (pts_l[:d0_l, 1] - l_base)
     deltas_l = res_lower_tall.deltas.copy()
     deltas_l[0, :2] = pts_l[0]
     deltas_l[1:, :2] = np.diff(pts_l, axis=0)
@@ -1472,12 +1473,16 @@ def test_scrawler_glyph_source_second_reader_gate(tmp_path, synthetic_bank):
 
 
 def _scale_char_slice_y(res: WriteResult, char_idx: int, factor: float) -> WriteResult:
-    """Return a copy of ``res`` with character ``char_idx`` scaled vertically by ``factor``."""
+    """Return a copy of ``res`` with character ``char_idx`` scaled vertically by ``factor``.
+
+    The letter keeps standing on the baseline (its bottom, the largest y), as a
+    letter written in the wrong case does.
+    """
     starts = np.cumsum([0] + [max(1, int(d)) for d in res.durations])
     p0, p1 = int(starts[char_idx]), int(starts[char_idx + 1])
     pts = np.cumsum(res.deltas[:, :2], axis=0)
-    mid = float(np.mean(pts[p0:p1, 1]))
-    pts[p0:p1, 1] = mid + float(factor) * (pts[p0:p1, 1] - mid)
+    base = float(np.max(pts[p0:p1, 1]))
+    pts[p0:p1, 1] = base + float(factor) * (pts[p0:p1, 1] - base)
     deltas = res.deltas.copy()
     deltas[0, :2] = pts[0]
     deltas[1:, :2] = np.diff(pts, axis=0)

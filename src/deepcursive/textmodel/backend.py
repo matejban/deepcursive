@@ -413,6 +413,11 @@ class ScrawlerBackend:
         self._ref_cache.clear()
 
     @property
+    def case_body_height(self) -> float:
+        """Body height of this model's lowercase letters in the case-geometry measure (model units)."""
+        return SCRAWLER_CASE_BODY_HEIGHT
+
+    @property
     def known_chars(self) -> set[str]:
         return set(self.model.stoi.keys())
 
@@ -756,10 +761,28 @@ AMBIGUOUS_CASE_CHARS: frozenset[str] = frozenset("cosvwxzčćšžCOSVWXZČĆŠŽ
 #: Lowercase body-only letters (no ascenders or descenders) used for x-height reference.
 LOWERCASE_BODY_CHARS: frozenset[str] = frozenset("acemnorsuvwxz")
 
-#: Geometric height ratio bounds for same-shape case-ambiguous letters.
+#: Letters that sit on the baseline (no descender); their bottoms give the segment baseline.
+_CASE_BASELINE_CHARS: frozenset[str] = frozenset(
+    "abcdefhiklmnorstuvwxzABCDEFGHIJKLMNOPRSTUVWXZ0123456789čćšžđČĆŠŽĐ"
+)
+
+#: Calibrated bounds on ``AmbiguousLetterMeasure.rise`` (height of a letter's top above
+#: the baseline over the segment's lowercase body height); see
+#: ``scripts/calibrate_case_geometry.py``. A lowercase target must not rise above
+#: ``AMBIGUOUS_LOWER_MAX_RATIO`` and an uppercase target must rise at least
+#: ``AMBIGUOUS_UPPER_MIN_RATIO``.
 AMBIGUOUS_UPPER_MIN_RATIO: float = 1.35
-AMBIGUOUS_LOWER_MAX_RATIO: float = 1.25
+AMBIGUOUS_LOWER_MAX_RATIO: float = 1.65
+#: Reference body letters needed before the segment's own body height is trusted alone.
 AMBIGUOUS_MIN_REF_CHARS: int = 3
+#: Weight (in reference letters) of the prior body height when fewer than
+#: ``AMBIGUOUS_MIN_REF_CHARS`` reference letters exist.
+AMBIGUOUS_PRIOR_WEIGHT: float = 2.0
+#: Lowercase body height (``baseline - top`` of body letters, model units) the Scrawler
+#: model writes in short segments (median 0.375 for 1-12 characters, 0.29 for 20+;
+#: calibration of 2026-12-14); prior for the case check on segments with fewer than
+#: ``AMBIGUOUS_MIN_REF_CHARS`` reference letters.
+SCRAWLER_CASE_BODY_HEIGHT: float = 0.36
 
 
 def fold_ambiguous_case(text: str) -> str:
@@ -773,6 +796,14 @@ def _slice_ink_height(ys: np.ndarray) -> float:
     if len(ys) >= 5:
         return float(np.percentile(ys, 95) - np.percentile(ys, 5))
     return float(ys.max() - ys.min())
+
+
+def _slice_top(ys: np.ndarray) -> float:
+    return float(np.percentile(ys, 5)) if len(ys) >= 5 else float(ys.min())
+
+
+def _slice_bottom(ys: np.ndarray) -> float:
+    return float(np.percentile(ys, 92)) if len(ys) >= 5 else float(ys.max())
 
 
 def _collapsed_index_map(text: str) -> tuple[str, list[int]]:
@@ -797,6 +828,149 @@ def _collapsed_index_map(text: str) -> tuple[str, list[int]]:
     return "".join(chars), indices
 
 
+@dataclass(frozen=True)
+class AmbiguousLetterMeasure:
+    """Geometry of one same-shape ambiguous letter relative to its segment.
+
+    ``rise`` (the measure the check uses) is the height of the letter's top
+    (5th percentile of its points) above the segment baseline, over the
+    segment's lowercase body height; descending loops and the low ends of
+    connecting strokes do not count. ``full`` is the letter's whole ink height
+    over the median ink height of the reference letters (the measure used
+    before calibration; kept for diagnostics). ``n_ref`` counts the reference
+    letters (lowercase body letters that are not checked themselves); with
+    fewer than ``AMBIGUOUS_MIN_REF_CHARS`` the body height is shrunk towards a
+    prior, see :func:`measure_ambiguous_letters`. ``body`` is the body height
+    used, in model units.
+    """
+
+    index: int
+    char: str
+    is_upper: bool
+    rise: float
+    full: float
+    n_ref: int
+    body: float
+
+
+def _shrink(values: Sequence[float], prior: float, min_count: int, weight: float) -> float:
+    """Median of ``values``; with fewer than ``min_count`` values, a weighted mean with ``prior``."""
+    if len(values) >= min_count:
+        return float(np.median(values))
+    if not values:
+        return float(prior)
+    n = float(len(values))
+    return float((n * float(np.median(values)) + weight * float(prior)) / (n + weight))
+
+
+def measure_ambiguous_letters(
+    deltas: np.ndarray,
+    rendered_text: str,
+    durations: Sequence[int],
+    target_text: str,
+    *,
+    recognizer_known_chars: set[str] | None = None,
+    style_x_height: float = 0.255,
+    body_prior: float | None = None,
+    min_ref_chars: int = AMBIGUOUS_MIN_REF_CHARS,
+    prior_weight: float = AMBIGUOUS_PRIOR_WEIGHT,
+) -> list[AmbiguousLetterMeasure] | None:
+    """Measure every target letter in ``AMBIGUOUS_CASE_CHARS``; ``None`` if the data is unusable.
+
+    Baseline: median bottom (92nd percentile) of the segment's unchecked
+    letters that sit on the baseline (all letters if every one is checked).
+    Body height: median of ``baseline - top`` over the reference letters
+    (``LOWERCASE_BODY_CHARS`` that are not ambiguous and not checked). With
+    fewer than ``min_ref_chars`` reference letters, the available ones are
+    averaged with ``body_prior`` counted as ``prior_weight`` letters.
+
+    ``body_prior`` must be in the units of this measure (the backend's
+    ``case_body_height``); without it ``style_x_height`` is used. The engine's
+    layout x-height is *not* a good prior for Scrawler: it starts at
+    ``DEFAULT_STYLE_X_HEIGHT`` (0.255) and is clipped to at most 0.34, while
+    the stock model writes short segments (the only ones that need a prior)
+    with a body about 0.37 high in this measure (long lines about 0.30), so
+    every letter of a short word looked 1.4-1.5x too tall.
+    """
+    tgt_collapsed, _ = _collapsed_index_map(target_text)
+    tgt_folded, _ = fold_croatian(tgt_collapsed, known_chars=recognizer_known_chars)
+    rend_collapsed, rend_idx_map = _collapsed_index_map(rendered_text)
+    if len(rend_collapsed) != len(tgt_folded):
+        return None
+
+    to_check: list[tuple[int, str]] = [
+        (rend_idx_map[i], tch) for i, tch in enumerate(tgt_folded) if tch in AMBIGUOUS_CASE_CHARS
+    ]
+    if not to_check:
+        return []
+
+    arr = np.asarray(deltas, dtype=np.float32)
+    if arr.ndim != 2 or arr.shape[0] == 0 or arr.shape[1] < 2:
+        return None
+    if not durations or len(durations) != len(rendered_text):
+        return None
+
+    pts = np.cumsum(arr[:, :2], axis=0)
+    starts = np.cumsum([0] + [max(1, int(d)) for d in durations])
+    checked = {ri for ri, _ in to_check}
+
+    def ys_of(i: int) -> np.ndarray | None:
+        p0 = int(starts[i])
+        p1 = min(int(starts[i + 1]), len(pts))
+        return pts[p0:p1, 1] if p1 > p0 + 1 else None
+
+    bottoms: list[float] = []
+    checked_bottoms: list[float] = []
+    refs: list[tuple[float, float]] = []  # (top, ink height)
+    for i, ch in enumerate(rendered_text):
+        ys = ys_of(i)
+        if ys is None:
+            continue
+        if i in checked:
+            checked_bottoms.append(_slice_bottom(ys))
+            continue
+        if ch in _CASE_BASELINE_CHARS:
+            bottoms.append(_slice_bottom(ys))
+        if ch in LOWERCASE_BODY_CHARS and ch not in AMBIGUOUS_CASE_CHARS:
+            h = _slice_ink_height(ys)
+            if h > 1e-4:
+                refs.append((_slice_top(ys), h))
+
+    if bottoms:
+        baseline = float(np.median(bottoms))
+    elif checked_bottoms:
+        baseline = float(np.median(checked_bottoms))
+    else:
+        return None
+
+    prior = float(body_prior if body_prior is not None else style_x_height)
+    if not (np.isfinite(prior) and prior > 1e-4):
+        return None
+    body = _shrink([baseline - top for top, _ in refs], prior, min_ref_chars, prior_weight)
+    # ``full`` is diagnostic only; its reference falls back on the same prior.
+    ref_h = _shrink([h for _, h in refs], prior, min_ref_chars, prior_weight)
+    if not (np.isfinite(body) and body > 1e-4 and np.isfinite(ref_h) and ref_h > 1e-4):
+        return None
+
+    out: list[AmbiguousLetterMeasure] = []
+    for ri, tch in to_check:
+        ys = ys_of(ri)
+        if ys is None:
+            return None
+        out.append(
+            AmbiguousLetterMeasure(
+                index=ri,
+                char=tch,
+                is_upper=tch.isupper(),
+                rise=(baseline - _slice_top(ys)) / body,
+                full=_slice_ink_height(ys) / ref_h,
+                n_ref=len(refs),
+                body=body,
+            )
+        )
+    return out
+
+
 def check_ambiguous_case_geometry(
     deltas: np.ndarray,
     rendered_text: str,
@@ -806,77 +980,55 @@ def check_ambiguous_case_geometry(
     *,
     recognizer_known_chars: set[str] | None = None,
     style_x_height: float = 0.255,
+    body_prior: float | None = None,
     upper_min_ratio: float = AMBIGUOUS_UPPER_MIN_RATIO,
     lower_max_ratio: float = AMBIGUOUS_LOWER_MAX_RATIO,
     min_ref_chars: int = AMBIGUOUS_MIN_REF_CHARS,
 ) -> tuple[bool, str]:
-    """Verify ink height of same-shape case-ambiguous letters (``c o s v w x z č ć š ž``).
+    """Verify the case of same-shape ambiguous letters (``c o s v w x z č ć š ž``) by height.
 
-    Every target letter in ``AMBIGUOUS_CASE_CHARS`` (both lowercase and uppercase)
-    is verified geometrically regardless of what the recognizer predicted:
-    uppercase letters must be at least ``upper_min_ratio`` (1.35x) and lowercase
-    letters must be at most ``lower_max_ratio`` (1.25x) of the segment's median
-    non-ambiguous lowercase body height (falling back to ``style_x_height`` when
-    fewer than ``min_ref_chars`` (3) reference lowercase body letters are present).
-    Checked ambiguous letters are excluded from the reference median.
+    Every target letter in ``AMBIGUOUS_CASE_CHARS`` is checked whatever the
+    recognizer read: an uppercase target needs ``rise >= upper_min_ratio`` and
+    a lowercase target ``rise <= lower_max_ratio`` (see
+    :class:`AmbiguousLetterMeasure` and :func:`measure_ambiguous_letters`).
+    The bounds come from ``scripts/calibrate_case_geometry.py``; between them
+    lies a dead zone where neither case is clearly written. A lowercase target
+    in the dead zone (``rise > upper_min_ratio``) that the recognizer ``hyp``
+    reads as a capital is rejected too (2.4 % -> 3.2 % false rejections in
+    calibration). The reverse tie-break is not used: the recognizer reads
+    about one capital in five as lowercase, so it would reject ~10 % of
+    correct capitals.
     """
-    del hyp
-    tgt_collapsed, _ = _collapsed_index_map(target_text)
-    tgt_folded, _ = fold_croatian(tgt_collapsed, known_chars=recognizer_known_chars)
-    rend_collapsed, rend_idx_map = _collapsed_index_map(rendered_text)
-
-    if len(rend_collapsed) != len(tgt_folded):
+    measures = measure_ambiguous_letters(
+        deltas,
+        rendered_text,
+        durations,
+        target_text,
+        recognizer_known_chars=recognizer_known_chars,
+        style_x_height=style_x_height,
+        body_prior=body_prior,
+        min_ref_chars=min_ref_chars,
+    )
+    if measures is None:
         return False, "case_geometry"
-
-    to_check: list[tuple[int, bool]] = []  # (index_in_rendered_text, is_upper)
-    for i, tch in enumerate(tgt_folded):
-        if tch not in AMBIGUOUS_CASE_CHARS:
-            continue
-        ri = rend_idx_map[i]
-        to_check.append((ri, tch.isupper()))
-
-    if not to_check:
-        return True, ""
-
-    arr = np.asarray(deltas, dtype=np.float32)
-    if arr.ndim != 2 or arr.shape[0] == 0 or arr.shape[1] < 2:
-        return False, "case_geometry"
-    if not durations or len(durations) != len(rendered_text):
-        return False, "case_geometry"
-
-    pts = np.cumsum(arr[:, :2], axis=0)
-    starts = np.cumsum([0] + [max(1, int(d)) for d in durations])
-    checked_indices = {ri for ri, _ in to_check}
-
-    ref_heights: list[float] = []
-    for i, ch in enumerate(rendered_text):
-        if i in checked_indices or ch not in LOWERCASE_BODY_CHARS or ch in AMBIGUOUS_CASE_CHARS:
-            continue
-        p0 = int(starts[i])
-        p1 = min(int(starts[i + 1]), len(pts))
-        if p1 <= p0 + 1:
-            continue
-        h = _slice_ink_height(pts[p0:p1, 1])
-        if h > 1e-4:
-            ref_heights.append(h)
-
-    ref_xh = float(np.median(ref_heights)) if len(ref_heights) >= min_ref_chars else float(style_x_height)
-    if not np.isfinite(ref_xh) or ref_xh <= 1e-4:
-        return False, "case_geometry"
-
-    for ri, is_upper in to_check:
-        p0 = int(starts[ri])
-        p1 = min(int(starts[ri + 1]), len(pts))
-        if p1 <= p0 + 1:
+    hyp_case = _hyp_case_by_index(rendered_text, hyp)
+    for m in measures:
+        if m.is_upper and m.rise < upper_min_ratio:
             return False, "case_geometry"
-        h = _slice_ink_height(pts[p0:p1, 1])
-        ratio = h / ref_xh
-        if is_upper and ratio < upper_min_ratio:
+        if not m.is_upper and m.rise > lower_max_ratio:
             return False, "case_geometry"
-        if not is_upper and ratio > lower_max_ratio:
+        if not m.is_upper and m.rise > upper_min_ratio and hyp_case.get(m.index) is True:
             return False, "case_geometry"
-
     return True, ""
+
+
+def _hyp_case_by_index(rendered_text: str, hyp: str) -> dict[int, bool]:
+    """Map rendered-text indices to ``isupper()`` of the recognized letter (empty if unaligned)."""
+    rend_collapsed, rend_idx_map = _collapsed_index_map(rendered_text)
+    hyp_collapsed = " ".join(hyp.split())
+    if not hyp_collapsed or len(hyp_collapsed) != len(rend_collapsed):
+        return {}
+    return {ri: hc.isupper() for ri, hc in zip(rend_idx_map, hyp_collapsed) if hc.isalpha()}
 
 
 def _is_strict_match(
@@ -887,8 +1039,13 @@ def _is_strict_match(
     deltas: np.ndarray | None = None,
     durations: Sequence[int] | None = None,
     style_x_height: float = 0.255,
+    body_prior: float | None = SCRAWLER_CASE_BODY_HEIGHT,
 ) -> bool:
-    """Return True if ``hyp`` matches ``target`` with exact case except verified same-shape letters."""
+    """Return True if ``hyp`` matches ``target`` with exact case except verified same-shape letters.
+
+    Used by :class:`ScrawlerBackend` to pick among its own attempts, so the
+    case check gets Scrawler's ``case_body_height`` prior by default.
+    """
     tgt_collapsed = " ".join(target.split())
     hyp_collapsed = " ".join(hyp.split())
     if fold_ambiguous_case(hyp_collapsed) != fold_ambiguous_case(tgt_collapsed):
@@ -905,6 +1062,7 @@ def _is_strict_match(
             target,
             hyp,
             style_x_height=style_x_height,
+            body_prior=body_prior,
         )
         if not ok:
             return False
