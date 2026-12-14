@@ -25,3 +25,7 @@ runs/
 # Local Claude settings and MCP client config
 .claude/settings.local.json
 .mcp.json
+
+# Static website build output & Vercel local state
+site/dist/
+.vercel

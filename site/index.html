@@ -1,0 +1,634 @@
+<!doctype html>
+<html lang="hr">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>DeepCursive — Rukom pisane bilješke i formule iz Markdowna, LaTeXa i MCP-a</title>
+  <meta
+    name="description"
+    content="Open-source motor koji pretvara Markdown i LaTeX bilješke s formulama u vektorski PDF ili uredivi reMarkable .rmdoc rukopisom korisnika — lokalno preko CLI-ja i MCP poslužitelja za Claude."
+  />
+  <meta property="og:title" content="DeepCursive — Rukopisne bilješke i formule + lokalni MCP" />
+  <meta
+    property="og:description"
+    content="Pretvori Markdown/LaTeX i chat s Claudeom u vektorske rukopisne PDF-ove i reMarkable .rmdoc bilježnice."
+  />
+  <meta property="og:type" content="website" />
+  <meta property="og:image" content="https://deepcursive.vercel.app/gallery/primjer-zebornito-p1.png" />
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Newsreader:ital,opsz,wght@0,6..72,500;0,6..72,600;1,6..72,500&display=swap"
+    rel="stylesheet"
+  />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="site-header">
+    <div class="container nav-row">
+      <a class="brand" href="#top" aria-label="DeepCursive">
+        <img class="brand-mark" src="/favicon.svg" alt="" width="30" height="30" />
+        <span>DeepCursive</span>
+      </a>
+      <nav class="nav-links" aria-label="Navigacija">
+        <a href="#kako-radi" data-i18n="nav.how">Kako radi</a>
+        <a href="#primjeri" data-i18n="nav.gallery">Primjeri</a>
+        <a href="#mcp-setup" data-i18n="nav.mcp">MCP setup</a>
+        <a href="#alati" data-i18n="nav.tools">MCP alati</a>
+        <a href="#vlastiti-rukopis" data-i18n="nav.custom">Tvoj rukopis</a>
+        <a href="#licence" data-i18n="nav.licenses">Licence</a>
+      </nav>
+      <div class="nav-actions">
+        <div class="lang-switch" role="group" aria-label="Jezik">
+          <button type="button" class="lang-btn active" data-lang="hr">HR</button>
+          <button type="button" class="lang-btn" data-lang="en">EN</button>
+        </div>
+        <a
+          class="btn btn-secondary btn-sm"
+          href="https://github.com/matejban/deepcursive"
+          target="_blank"
+          rel="noopener noreferrer"
+        >GitHub ↗</a>
+      </div>
+    </div>
+  </header>
+
+  <main id="top">
+    <!-- Hero -->
+    <section class="hero">
+      <div class="container hero-grid">
+        <div>
+          <div class="eyebrow">
+            <span class="eyebrow-dot" aria-hidden="true"></span>
+            <span data-i18n="hero.eyebrow">Open-source vektorski rukopis · Lokalni MCP (stdio)</span>
+          </div>
+          <h1 data-i18n-html="hero.title">
+            Markdown i LaTeX u <em>tvoj rukopis</em> — izravno iz chata.
+          </h1>
+          <p class="hero-lead" data-i18n-html="hero.lead">
+            DeepCursive pretvara Markdown i LaTeX bilješke s matematičkim formulama, tablicama i skicama u
+            čisti vektorski PDF (samo potezi olovke, bez fontova i slika) ili uredivu reMarkable
+            <code>.rmdoc</code> bilježnicu. Spoji ga lokalno kao MCP na Claude Desktop ili Claude Code.
+          </p>
+
+          <div class="hero-cta">
+            <a class="btn btn-primary" href="#mcp-setup" data-i18n="hero.ctaMcp">Postavi MCP za 2 minute ↓</a>
+            <a
+              class="btn btn-secondary"
+              href="https://github.com/matejban/deepcursive"
+              target="_blank"
+              rel="noopener noreferrer"
+              data-i18n="hero.ctaGithub"
+            >GitHub repozitorij ↗</a>
+            <a
+              class="btn btn-secondary"
+              href="https://huggingface.co/mbanban/deepcursive-formula-m"
+              target="_blank"
+              rel="noopener noreferrer"
+            >🤗 Model M</a>
+          </div>
+
+          <div class="hero-pills">
+            <span class="pill" data-i18n="hero.pill1">Čisti vektorski potezi</span>
+            <span class="pill" data-i18n="hero.pill2">LaTeX formule + č ć š ž đ</span>
+            <span class="pill" data-i18n="hero.pill3">Bajt-identičan uz --seed</span>
+            <span class="pill" data-i18n="hero.pill4">100 % lokalno, bez clouda</span>
+          </div>
+
+          <div class="code-card">
+            <div class="code-head">
+              <span data-i18n="hero.quickLabel">Brzi početak (macOS / Linux)</span>
+              <button type="button" class="copy-btn" data-copy-target="hero-cmd" data-i18n="common.copy">Kopiraj</button>
+            </div>
+            <pre class="code-body" id="hero-cmd">git clone https://github.com/matejban/deepcursive.git &amp;&amp; cd deepcursive
+./scripts/setup.sh --with-mcp
+.venv/bin/deepcursive mcp-config --client claude-desktop --write</pre>
+          </div>
+        </div>
+
+        <div class="tablet-frame">
+          <div class="tablet-bar">
+            <div class="preview-tabs" role="tablist" aria-label="Primjeri rukopisa">
+              <button type="button" class="preview-tab active" role="tab" aria-selected="true" data-preview="zebornito" data-i18n="hero.tabZebornito">zebornito</button>
+              <button type="button" class="preview-tab" role="tab" aria-selected="false" data-preview="zadaca" data-i18n="hero.tabZadaca">Tablica &amp; align</button>
+              <button type="button" class="preview-tab" role="tab" aria-selected="false" data-preview="cursive" data-i18n="hero.tabCursive">Vezani tekst</button>
+              <button type="button" class="preview-tab" role="tab" aria-selected="false" data-preview="grid" data-i18n="hero.tabGrid">Kockice (--grid)</button>
+            </div>
+          </div>
+          <div class="tablet-screen" id="hero-screen" role="button" tabindex="0" aria-label="Povećaj stranicu">
+            <img
+              id="hero-img"
+              src="/gallery/primjer-zebornito-p1.png"
+              alt="Primjer stranice generirane DeepCursiveom u stilu zebornito"
+            />
+          </div>
+          <div class="tablet-footer">
+            <span id="hero-caption" data-i18n="hero.capZebornito">Vlasnikov rukopis zebornito — Markdown s formulama i dijakriticima</span>
+            <a id="hero-pdf" href="/gallery/primjer-zebornito.pdf" target="_blank" rel="noopener noreferrer" data-i18n="hero.openPdf">Otvori PDF ↗</a>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- How it works -->
+    <section class="section section-muted" id="kako-radi">
+      <div class="container">
+        <div class="section-header">
+          <div class="section-kicker" data-i18n="how.kicker">Modularna arhitektura</div>
+          <h2 data-i18n="how.title">Nije font ni "rukopisna slika" — nego pravi potezi olovke</h2>
+          <p data-i18n="how.lead">
+            Umjesto jedne nepredvidive mreže koja halucinira formule, DeepCursive spaja deterministički
+            raspored stranice s osobnim simbolima, neuronskim modelom formula i modelom vezanog teksta.
+          </p>
+        </div>
+        <div class="steps-grid">
+          <article class="card">
+            <span class="step-num">01</span>
+            <h3 data-i18n="how.s1Title">Markdown, LaTeX ili razgovor s AI-jem</h3>
+            <p data-i18n-html="how.s1Body">
+              Upiši bilješke s naslovima, listama, fusnotama, <code>align</code>/<code>tabular</code> tablicama,
+              <code>*.sketch.json</code> grafovima i hrvatskim dijakriticima — ili reci Claudeu da ih napiše i
+              izravno pozove MCP alat <code>napisi</code>.
+            </p>
+          </article>
+          <article class="card">
+            <span class="step-num">02</span>
+            <h3 data-i18n="how.s2Title">Formule s provjerom + tvoj rukopis</h3>
+            <p data-i18n-html="how.s2Body">
+              Formule se slažu deterministički s tvojim simbolima (ili generičkom bankom iz MathWritinga /
+              Scrawlerom) uz opcijski neuronski model <code>M</code> i provjeru čitljivosti sucem, pa sadržajne
+              greške ne prolaze tiho.
+            </p>
+          </article>
+          <article class="card">
+            <span class="step-num">03</span>
+            <h3 data-i18n="how.s3Title">Vektorski PDF i uredivi .rmdoc</h3>
+            <p data-i18n-html="how.s3Body">
+              Izlaz su čiste vektorske krivulje poravnate na reMarkable kockice (52 px) s prirodnim nagibom i
+              mikro-varijacijama. Isti ulaz i isto sjeme (<code>--seed</code>) uvijek daju bajt-identičan PDF.
+            </p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- Gallery -->
+    <section class="section" id="primjeri">
+      <div class="container">
+        <div class="section-header">
+          <div class="section-kicker" data-i18n="gallery.kicker">Stvarni izlazi iz repozitorija</div>
+          <h2 data-i18n="gallery.title">Pogledaj kako stranice izgledaju izbliza</h2>
+          <p data-i18n="gallery.lead">
+            Klikni bilo koju stranicu za uvećanje ili otvori izvorni vektorski PDF / reMarkable bilježnicu.
+          </p>
+        </div>
+        <div class="gallery-grid">
+          <article class="gallery-card">
+            <div class="gallery-thumb" data-lightbox-src="/gallery/primjer-zebornito-p1.png" data-lightbox-title="zebornito — primjer.md">
+              <img src="/gallery/primjer-zebornito-p1.png" alt="Primjer u stilu zebornito" loading="lazy" />
+            </div>
+            <div class="gallery-meta">
+              <h3 data-i18n="gallery.g1Title">Osobni rukopis (zebornito)</h3>
+              <p data-i18n="gallery.g1Body">Uključen u osnovni <code>setup.sh</code> — radi odmah bez treniranja, uključujući č ć š ž đ i formule.</p>
+              <div class="gallery-links">
+                <span class="gallery-tag">--style zebornito</span>
+                <a href="/gallery/primjer-zebornito.pdf" target="_blank" rel="noopener noreferrer">PDF ↗</a>
+              </div>
+            </div>
+          </article>
+
+          <article class="gallery-card">
+            <div class="gallery-thumb" data-lightbox-src="/gallery/zadaca-tex-p3.png" data-lightbox-title="LaTeX zadaća — tablica i align (str. 3)">
+              <img src="/gallery/zadaca-tex-p3.png" alt="LaTeX tablica i align" loading="lazy" />
+            </div>
+            <div class="gallery-meta">
+              <h3 data-i18n="gallery.g2Title">LaTeX zadaća: tablice i align</h3>
+              <p data-i18n="gallery.g2Body">Cijela zadaća od 14 stranica s ručno crtanim tablicama, numeriranim jednadžbama, makroima i fusnotama.</p>
+              <div class="gallery-links">
+                <span class="gallery-tag">examples/zadaca.tex</span>
+                <a href="/gallery/zadaca-tex.pdf" target="_blank" rel="noopener noreferrer">PDF (14 str.) ↗</a>
+              </div>
+            </div>
+          </article>
+
+          <article class="gallery-card">
+            <div class="gallery-thumb" data-lightbox-src="/gallery/vezani-tekst-primjer-p2.png" data-lightbox-title="Vezani tekst (Scrawler) + formule">
+              <img src="/gallery/vezani-tekst-primjer-p2.png" alt="Vezani tekst s formulama" loading="lazy" />
+            </div>
+            <div class="gallery-meta">
+              <h3 data-i18n="gallery.g3Title">Vezani tekst (--text-engine model)</h3>
+              <p data-i18n="gallery.g3Body">Povezani kurziv iz jednog referentnog retka pisca uz strogu provjeru čitljivosti i automatsku rezervu.</p>
+              <div class="gallery-links">
+                <span class="gallery-tag">--text-engine model</span>
+                <a href="/gallery/vezani-tekst-primjer.pdf" target="_blank" rel="noopener noreferrer">PDF ↗</a>
+              </div>
+            </div>
+          </article>
+
+          <article class="gallery-card">
+            <div class="gallery-thumb" data-lightbox-src="/gallery/izgled-airy-grid-p1.png" data-lightbox-title="Prozračni izgled na kockastom papiru (--grid)">
+              <img src="/gallery/izgled-airy-grid-p1.png" alt="Prozračni izgled s mrežom kockica" loading="lazy" />
+            </div>
+            <div class="gallery-meta">
+              <h3 data-i18n="gallery.g4Title">Prozračni izgled + kockice</h3>
+              <p data-i18n="gallery.g4Body">Poravnato na reMarkable mrežu (<code>airy</code> / <code>compact</code>, podesiv nagib <code>--slant</code> i <code>--grid</code>).</p>
+              <div class="gallery-links">
+                <span class="gallery-tag">--layout airy --grid</span>
+                <a href="/gallery/izgled-airy-grid.pdf" target="_blank" rel="noopener noreferrer">PDF ↗</a>
+              </div>
+            </div>
+          </article>
+
+          <article class="gallery-card">
+            <div class="gallery-thumb" data-lightbox-src="/gallery/formule-usporedba-scrawler.png" data-lightbox-title="Usporedba pogona formula">
+              <img src="/gallery/formule-usporedba-scrawler.png" alt="Usporedba formula" loading="lazy" />
+            </div>
+            <div class="gallery-meta">
+              <h3 data-i18n="gallery.g5Title">Usporedba motora formula</h3>
+              <p data-i18n="gallery.g5Body">Generička banka, Scrawlerovi znakovi u stilu pisca iz jednog retka i neuronski model <code>M</code>.</p>
+              <div class="gallery-links">
+                <span class="gallery-tag">--engine model / mathtext</span>
+                <a href="/gallery/formule-model.pdf" target="_blank" rel="noopener noreferrer">PDF ↗</a>
+              </div>
+            </div>
+          </article>
+
+          <article class="gallery-card">
+            <div class="gallery-thumb" data-lightbox-src="/gallery/primjer-remarkable-p1.png" data-lightbox-title="Uredivi reMarkable .rmdoc izvoz">
+              <img src="/gallery/primjer-remarkable-p1.png" alt="reMarkable rmdoc primjer" loading="lazy" />
+            </div>
+            <div class="gallery-meta">
+              <h3 data-i18n="gallery.g6Title">Uredivi reMarkable .rmdoc</h3>
+              <p data-i18n="gallery.g6Body">Izvezi izravno kao reMarkable bilježnicu u kojoj na tabletu možeš brisati, pomicati i dopisivati poteze.</p>
+              <div class="gallery-links">
+                <span class="gallery-tag">-o biljeske.rmdoc</span>
+                <a href="/gallery/primjer-remarkable.rmdoc" download>.rmdoc ↓</a>
+              </div>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- Interactive MCP Setup -->
+    <section class="section section-muted" id="mcp-setup">
+      <div class="container">
+        <div class="section-header">
+          <div class="section-kicker" data-i18n="mcp.kicker">Vodič korak po korak</div>
+          <h2 data-i18n="mcp.title">Kako postaviti DeepCursive MCP poslužitelj</h2>
+          <p data-i18n="mcp.lead">
+            Odaberi svoj operativni sustav, MCP klijent i željene dodatke — naredbe ispod ažuriraju se automatski.
+            Osnovna instalacija (~1,6 MB) radi odmah bez GPU-a i bez prijave na Hugging Face.
+          </p>
+        </div>
+
+        <div class="setup-panel">
+          <div class="setup-controls">
+            <div>
+              <span class="control-group-label" data-i18n="mcp.osLabel">1. Operativni sustav</span>
+              <div class="segmented" role="group" aria-label="OS">
+                <button type="button" class="seg-btn active" data-os="unix">macOS / Linux</button>
+                <button type="button" class="seg-btn" data-os="windows">Windows (PowerShell)</button>
+              </div>
+            </div>
+            <div>
+              <span class="control-group-label" data-i18n="mcp.clientLabel">2. MCP klijent</span>
+              <div class="segmented" role="group" aria-label="MCP client">
+                <button type="button" class="seg-btn active" data-client="claude-desktop">Claude Desktop</button>
+                <button type="button" class="seg-btn" data-client="claude-code">Claude Code</button>
+                <button type="button" class="seg-btn" data-client="cursor">Cursor / JSON (stdio)</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="addons-bar">
+            <span class="control-group-label" data-i18n="mcp.addonsLabel">3. Komponente za instalaciju</span>
+            <div class="addons-grid">
+              <label class="addon-chip locked">
+                <input type="checkbox" checked disabled />
+                <span>
+                  <span class="addon-title">--with-mcp</span>
+                  <span class="addon-desc" data-i18n="mcp.addonBase">Obavezno: MCP poslužitelj + generički stil + zebornito (~1,6 MB)</span>
+                </span>
+              </label>
+              <label class="addon-chip">
+                <input type="checkbox" id="opt-scrawler" />
+                <span>
+                  <span class="addon-title">--with-scrawler</span>
+                  <span class="addon-desc" data-i18n="mcp.addonScrawler">Vezani tekst + osobni znakovi formula iz jednog retka</span>
+                </span>
+              </label>
+              <label class="addon-chip">
+                <input type="checkbox" id="opt-model" />
+                <span>
+                  <span class="addon-title">--with-model</span>
+                  <span class="addon-desc" data-i18n="mcp.addonModel">Neuronski model formula M (~110 MB) + sudac TexTeller</span>
+                </span>
+              </label>
+              <label class="addon-chip">
+                <input type="checkbox" id="opt-remarkable" />
+                <span>
+                  <span class="addon-title">--with-remarkable</span>
+                  <span class="addon-desc" data-i18n="mcp.addonRm">Izvoz u uredivi reMarkable <code>.rmdoc</code> (rmscene)</span>
+                </span>
+              </label>
+            </div>
+          </div>
+
+          <div class="setup-steps">
+            <div class="setup-step">
+              <div class="step-circle">1</div>
+              <div>
+                <h3 data-i18n="mcp.step1Title">Kloniraj repozitorij i pokreni instalaciju</h3>
+                <p data-i18n="mcp.step1Desc">
+                  Skripta stvara lokalni <code>.venv</code>, instalira paket i preuzima provjerene stilove (SHA-256)
+                  bez potrebe za <code>sudo</code> ili prijavom. Zahtijeva Python 3.11+ i git.
+                </p>
+                <div class="code-card">
+                  <div class="code-head">
+                    <span id="step1-shell">bash / zsh</span>
+                    <button type="button" class="copy-btn" data-copy-target="step1-code" data-i18n="common.copy">Kopiraj</button>
+                  </div>
+                  <pre class="code-body" id="step1-code"></pre>
+                </div>
+                <p class="step-note" id="step1-note"></p>
+              </div>
+            </div>
+
+            <div class="setup-step">
+              <div class="step-circle">2</div>
+              <div>
+                <h3 id="step2-title" data-i18n="mcp.step2Title">Spoji MCP u klijent (automatski s backupom)</h3>
+                <p id="step2-desc"></p>
+                <div class="code-card">
+                  <div class="code-head">
+                    <span id="step2-label">mcp-config</span>
+                    <button type="button" class="copy-btn" data-copy-target="step2-code" data-i18n="common.copy">Kopiraj</button>
+                  </div>
+                  <pre class="code-body" id="step2-code"></pre>
+                </div>
+                <p class="step-note" id="step2-note"></p>
+              </div>
+            </div>
+
+            <div class="setup-step">
+              <div class="step-circle">3</div>
+              <div>
+                <h3 data-i18n="mcp.step3Title">Isprobaj odmah u chatu</h3>
+                <p id="step3-desc" data-i18n="mcp.step3Desc">
+                  Ponovno pokreni Claude Desktop (ili otvori novu sesiju u Claude Codeu) i zalijepi jedan od ovih
+                  upita. Claude će pozvati lokalni MCP i vratiti gotov PDF + pregled prve stranice u razgovoru.
+                </p>
+                <div class="prompt-examples">
+                  <div class="prompt-box">
+                    <strong data-i18n="mcp.prompt1Tag">Provjera instalacije</strong>
+                    <span data-i18n="mcp.prompt1Text">„Provjeri stanje DeepCursive MCP-a i izlistaj dostupne stilove rukopisa.”</span>
+                  </div>
+                  <div class="prompt-box">
+                    <strong data-i18n="mcp.prompt2Tag">Prvi rukopisni PDF</strong>
+                    <span data-i18n="mcp.prompt2Text">„Napiši kratki šalabahter iz Shannonove entropije s formulama i pretvori ga u PDF stilom zebornito na kockastom papiru.”</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- MCP Tools Reference -->
+    <section class="section" id="alati">
+      <div class="container">
+        <div class="section-header">
+          <div class="section-kicker" data-i18n="tools.kicker">Što AI dobiva na raspolaganje</div>
+          <h2 data-i18n="tools.title">5 lokalnih MCP alata</h2>
+          <p>
+            <span data-i18n="tools.lead">
+              Svi alati rade nad istim kodom kao CLI i vraćaju strukturirane sažetke, upozorenja i pregled prve
+              stranice.
+            </span>
+            <a href="https://github.com/matejban/deepcursive/blob/main/docs/mcp.md" target="_blank" rel="noopener noreferrer">docs/mcp.md ↗</a>
+          </p>
+        </div>
+
+        <div class="tools-grid">
+          <article class="tool-card featured">
+            <div class="tool-head">
+              <span class="tool-name">napisi</span>
+              <span class="tool-badge" data-i18n="tools.badgeMain">Glavni alat · vraća PDF/.rmdoc + PNG pregled</span>
+            </div>
+            <p data-i18n="tools.t1Desc">
+              Pretvara Markdown ili LaTeX tekst (<code>dokument</code>) ili postojeću datoteku (<code>putanja</code>)
+              u vektorski PDF ili reMarkable <code>.rmdoc</code>. U chat vraća sliku prve stranice, putanju do
+              datoteke, broj poteza i sva <code>--strict</code> upozorenja.
+            </p>
+            <div class="param-list">
+              <span class="param-pill">dokument | putanja</span>
+              <span class="param-pill">stil ("generic" | "zebornito" | ...)</span>
+              <span class="param-pill">izgled ("airy" | "compact")</span>
+              <span class="param-pill">slant</span>
+              <span class="param-pill">sjeme</span>
+              <span class="param-pill">grid</span>
+              <span class="param-pill">format ("pdf" | "rmdoc")</span>
+              <span class="param-pill">formule ("mathtext" | "model")</span>
+              <span class="param-pill">znakovi ("auto" | "bank" | "scrawler")</span>
+              <span class="param-pill">tekst ("auto" | "bank" | "model")</span>
+            </div>
+          </article>
+
+          <article class="tool-card">
+            <div class="tool-head">
+              <span class="tool-name">dodaj_stil</span>
+              <span class="tool-badge" data-i18n="tools.badgeStyle">Novi pisac</span>
+            </div>
+            <p data-i18n="tools.t2Desc">
+              Stvara osobni profil rukopisa iz tvojih bilješki (reMarkable PDF, <code>.rm</code>,
+              <code>.rmdoc</code>, InkML, Xournal++ <code>.xopp</code>) ili jednog uzornog retka.
+            </p>
+            <div class="param-list">
+              <span class="param-pill">ime</span>
+              <span class="param-pill">datoteka</span>
+              <span class="param-pill">stranice</span>
+              <span class="param-pill">pripremi_znakove</span>
+            </div>
+          </article>
+
+          <article class="tool-card">
+            <div class="tool-head">
+              <span class="tool-name">popis_stilova</span>
+              <span class="tool-badge" data-i18n="tools.badgeRead">Pregled</span>
+            </div>
+            <p data-i18n="tools.t3Desc">
+              Izlistava sve instalirane stilove pod <code>DEEPCURSIVE_DATA/styles/</code> (generičke,
+              <code>zebornito</code> i tvoje osobne stilove s brojem simbola i redaka).
+            </p>
+            <div class="param-list">
+              <span class="param-pill" data-i18n="tools.noArgs">bez argumenata</span>
+            </div>
+          </article>
+
+          <article class="tool-card">
+            <div class="tool-head">
+              <span class="tool-name">stanje_stila</span>
+              <span class="tool-badge" data-i18n="tools.badgeRead">Status</span>
+            </div>
+            <p data-i18n="tools.t4Desc">
+              Provjerava detalje konkretnog stila: banku simbola, izrezane retke i napredak pozadinskog
+              generiranja Scrawlerovih znakova formula.
+            </p>
+            <div class="param-list">
+              <span class="param-pill">ime</span>
+            </div>
+          </article>
+
+          <article class="tool-card">
+            <div class="tool-head">
+              <span class="tool-name">stanje</span>
+              <span class="tool-badge" data-i18n="tools.badgeDiag">Dijagnostika</span>
+            </div>
+            <p data-i18n="tools.t5Desc">
+              Prikazuje verziju, putanju podataka, instalirane modele (model formula, sudac, Scrawler,
+              reMarkable) i točnu <code>setup.sh</code> naredbu za sve što nedostaje.
+            </p>
+            <div class="param-list">
+              <span class="param-pill" data-i18n="tools.noArgs">bez argumenata</span>
+            </div>
+          </article>
+        </div>
+
+        <div class="privacy-banner">
+          <div class="privacy-item">
+            <h4 data-i18n="privacy.p1Title">100 % lokalni stdio</h4>
+            <p data-i18n="privacy.p1Body">MCP ne otvara mrežne portove i nikad ne šalje tvoje bilješke, poteze ni PDF-ove izvan računala.</p>
+          </div>
+          <div class="privacy-item">
+            <h4 data-i18n="privacy.p2Title">Sandbox putanja</h4>
+            <p data-i18n="privacy.p2Body">Čita samo iz dopuštenih mapa (<code>--allow-dir</code>) i piše isključivo u <code>outputs/mcp/</code>; odbija <code>..</code>, simlinkove izvan korijena, <code>.git</code> i <code>src/</code>.</p>
+          </div>
+          <div class="privacy-item">
+            <h4 data-i18n="privacy.p3Title">Ugrađeni Claude Code skill</h4>
+            <p data-i18n="privacy.p3Body">Repozitorij uključuje skill <code>/napisi-rukom</code> koji automatski bira MCP alat ili lokalni CLI kad zatražiš rukopisne bilješke.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Custom Handwriting -->
+    <section class="section section-muted" id="vlastiti-rukopis">
+      <div class="container">
+        <div class="section-header">
+          <div class="section-kicker" data-i18n="custom.kicker">Personalizacija</div>
+          <h2 data-i18n="custom.title">Dodaj vlastiti rukopis u jednoj naredbi</h2>
+          <p data-i18n="custom.lead">
+            Imaš već stare bilješke s tableta ili želiš ispuniti brzi predložak simbola? Oba puta stvaraju isti
+            stil spreman za CLI i MCP.
+          </p>
+        </div>
+
+        <div class="two-col">
+          <article class="method-card">
+            <h3 data-i18n="custom.m1Title">A) Iz postojećih bilješki (preporučeno)</h3>
+            <p data-i18n="custom.m1Body">
+              Podržava vektorski izvoz s reMarkablea (<code>.pdf</code>, <code>.rm</code>, <code>.rmdoc</code>),
+              InkML (<code>.inkml</code>) i Xournal++ (<code>.xopp</code>). Ista stvar radi i iz chata preko MCP
+              alata <code>dodaj_stil</code>.
+            </p>
+            <div class="code-card">
+              <div class="code-head">
+                <span>CLI</span>
+                <button type="button" class="copy-btn" data-copy-target="custom-cmd-1" data-i18n="common.copy">Kopiraj</button>
+              </div>
+              <pre class="code-body" id="custom-cmd-1">.venv/bin/deepcursive style add moje_biljeske.pdf --name ana
+.venv/bin/deepcursive render examples/primjer.md --style ana -o outputs/ana.pdf</pre>
+            </div>
+          </article>
+
+          <article class="method-card">
+            <h3 data-i18n="custom.m2Title">B) Ispuni predložak simbola na tabletu</h3>
+            <p data-i18n="custom.m2Body">
+              Generiraj prazni PDF predložak prilagođen reMarkable ekranu, ispuni ćelije svojim simbolima i izvezi
+              PDF natrag — DeepCursive automatski izrezuje i normalizira sve varijante.
+            </p>
+            <div class="code-card">
+              <div class="code-head">
+                <span>CLI</span>
+                <button type="button" class="copy-btn" data-copy-target="custom-cmd-2" data-i18n="common.copy">Kopiraj</button>
+              </div>
+              <pre class="code-body" id="custom-cmd-2">.venv/bin/deepcursive template -o outputs/predlozak.pdf
+.venv/bin/deepcursive build-style ispunjen_predlozak.pdf --name ana</pre>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- Licenses -->
+    <section class="section" id="licence">
+      <div class="container">
+        <div class="section-header">
+          <div class="section-kicker" data-i18n="lic.kicker">Otvoreni kod i transparentne licence</div>
+          <h2 data-i18n="lic.title">Što je pod kojom licencom</h2>
+          <p data-i18n="lic.lead">
+            Kod repozitorija je MIT, dok modeli i generički simboli nasljeđuju nekomercijalne licence izvornih
+            istraživačkih skupova podataka i preuzimaju se zasebno.
+          </p>
+        </div>
+
+        <div class="license-grid">
+          <div class="license-card">
+            <span class="license-badge badge-mit">MIT</span>
+            <h4 data-i18n="lic.l1Title">DeepCursive kod</h4>
+            <p data-i18n="lic.l1Body">Parseri, raspored, renderer, MCP poslužitelj, CLI, skice i testovi u repozitoriju.</p>
+          </div>
+          <div class="license-card">
+            <span class="license-badge badge-nc">CC BY-NC-SA 4.0</span>
+            <h4 data-i18n="lic.l2Title">Generički simboli, model M i galerija</h4>
+            <p data-i18n="lic.l2Body">Izvedeno iz Google MathWritinga (uključujući PDF/.rmdoc/PNG primjere u galeriji na ovoj stranici) — samo nekomercijalna uporaba. Težine na Hugging Faceu.</p>
+          </div>
+          <div class="license-card">
+            <span class="license-badge badge-nc" data-i18n="lic.ncResearch">Nekomercijalno istraživanje</span>
+            <h4 data-i18n="lic.l3Title">Scrawler-open težine</h4>
+            <p data-i18n="lic.l3Body">Preuzima se s izvora uz <code>--with-scrawler</code> (kod Apache-2.0, težine/BRUSH nekomercijalno).</p>
+          </div>
+          <div class="license-card">
+            <span class="license-badge badge-author" data-i18n="lic.authorTag">Dopuštenje autora</span>
+            <h4 data-i18n="lic.l4Title">Stil zebornito</h4>
+            <p data-i18n="lic.l4Body">Osobni rukopis autora projekta (Matej Ban), podijeljen uz izričito dopuštenje za korištenje.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-row">
+      <div>
+        <strong>DeepCursive</strong> · <span data-i18n="footer.by">Matej Ban (FER)</span>
+      </div>
+      <div class="footer-links">
+        <a href="https://github.com/matejban/deepcursive" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <a href="https://github.com/matejban/deepcursive/blob/main/docs/mcp.md" target="_blank" rel="noopener noreferrer">docs/mcp.md</a>
+        <a href="https://github.com/matejban/deepcursive/blob/main/docs/reference.md" target="_blank" rel="noopener noreferrer">docs/reference.md</a>
+        <a href="https://huggingface.co/mbanban/deepcursive-formula-m" target="_blank" rel="noopener noreferrer">HF Model M</a>
+        <a href="https://huggingface.co/mbanban/deepcursive-assets" target="_blank" rel="noopener noreferrer">HF Assets</a>
+      </div>
+    </div>
+  </footer>
+
+  <!-- Lightbox Modal -->
+  <div class="lightbox" id="lightbox" role="dialog" aria-modal="true" aria-labelledby="lightbox-title">
+    <div class="lightbox-inner">
+      <div class="lightbox-top">
+        <span class="lightbox-title" id="lightbox-title"></span>
+        <button type="button" class="lightbox-close" id="lightbox-close" aria-label="Zatvori">Esc ✕</button>
+      </div>
+      <div class="lightbox-img-wrap">
+        <img id="lightbox-img" src="" alt="" />
+      </div>
+    </div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
