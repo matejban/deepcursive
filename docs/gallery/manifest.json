@@ -224,9 +224,9 @@
       "description": "Povezani pisani rukopis generiran tekstualnim modelom u stilu zebornito uz formule na kockastom papiru (grana feat/text-render, uskoro u main).",
       "command": ".venv/bin/deepcursive render examples/primjer.md -o outputs/vezani-primjer.pdf --style zebornito --text-engine model --grid",
       "mode": "static",
-      "source_pdf": "/Users/matejban/projekti/deepcursive-wt/text-render/outputs/text-render/v4/primjer.pdf",
+      "source_pdf": "~/projekti/deepcursive-wt/text-render/outputs/text-render/v4/primjer.pdf",
       "pdf": "vezani-tekst-primjer.pdf",
-      "source_images": ["/Users/matejban/projekti/deepcursive-wt/text-render/outputs/text-render/v4/primjer-p-2.png"],
+      "source_images": ["~/projekti/deepcursive-wt/text-render/outputs/text-render/v4/primjer-p-2.png"],
       "images": ["vezani-tekst-primjer-p2.png"]
     },
     {

@@ -123,7 +123,7 @@ ASSETS: dict[str, ReleaseAsset] = {
         marker="styles/zebornito/bank.npz",
         description="Owner handwriting style pack 'zebornito' (symbols + text style)",
         license_name="Author permission (non-MathWriting)",
-        license_note="Personal handwriting with transcriptions of Matej Ban; shared with author's explicit permission.",
+        license_note="Personal handwriting with transcriptions of the project author; shared with author's explicit permission.",
     ),
 }
 

@@ -83,7 +83,7 @@ def test_site_build_and_all_local_asset_links_exist() -> None:
         re.findall(r'(?:src|href|data-lightbox-src)="(/[^"#?]+)"', html)
     ) | set(re.findall(r'"(/(?:gallery|showcase)/[^"]+)"', js))
     assert local_refs, "expected local asset references"
-    assert "/showcase/MMI_DZ2_Matej_Ban.pdf" in local_refs
+    assert "/showcase/mmi-dz2.pdf" in local_refs
     # site/showcase/ is gitignored (personal files deployed only from a local
     # checkout), so a fresh clone checks only the committed assets.
     have_showcase = (SITE_DIR / "showcase").is_dir()

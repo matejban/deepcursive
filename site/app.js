@@ -51,7 +51,7 @@
       "gallery.hwBadge": "Istaknuti primjer · Prava zadaća s FER-a",
       "gallery.hwTitle": "MMI — Druga domaća zadaća (10 stranica)",
       "gallery.hwDesc":
-        "Cijela domaća zadaća iz Matematičkog modeliranja u inženjerstvu napisana Matejevim rukopisom: asimptotski razvoj rubnih slojeva, 1D jednadžba topline, Newtonovo hlađenje, ručno crtani grafovi u crvenoj i crnoj tinti, uokvireni rezultati i ručno crtana tablica na kockastom papiru.",
+        "Cijela domaća zadaća iz Matematičkog modeliranja u inženjerstvu napisana autorovim rukopisom: asimptotski razvoj rubnih slojeva, 1D jednadžba topline, Newtonovo hlađenje, ručno crtani grafovi u crvenoj i crnoj tinti, uokvireni rezultati i ručno crtana tablica na kockastom papiru.",
       "gallery.hwOpen": "Otvori cijelu zadaću (10 str. PDF) ↗",
       "gallery.hwDownload": "Preuzmi PDF ↓",
       "gallery.hwP1": "1. zadatak i rubni sloj",
@@ -150,8 +150,8 @@
       "lic.l3Body": "Preuzima se s izvora uz --with-scrawler (kod Apache-2.0, težine/BRUSH nekomercijalno).",
       "lic.authorTag": "Dopuštenje autora",
       "lic.l4Title": "Stil zebornito",
-      "lic.l4Body": "Osobni rukopis autora projekta (Matej Ban), podijeljen uz izričito dopuštenje za korištenje.",
-      "footer.by": "Matej Ban (FER)",
+      "lic.l4Body": "Osobni rukopis autora projekta, podijeljen uz izričito dopuštenje za korištenje.",
+      "footer.by": "studentski projekt s FER-a",
     },
     en: {
       "nav.how": "How it works",
@@ -204,7 +204,7 @@
       "gallery.hwBadge": "Featured example · Real FER university homework",
       "gallery.hwTitle": "MMI — Homework 2 (10 pages, full vector PDF)",
       "gallery.hwDesc":
-        "A complete 10-page Mathematical Modeling in Engineering assignment rendered in Matej's handwriting: matched asymptotic boundary layers, 1D heat equation, Newton's law of cooling, red-and-black hand-drawn plots, boxed results, and a hand-drawn table on squared paper.",
+        "A complete 10-page Mathematical Modeling in Engineering assignment rendered in the author's handwriting: matched asymptotic boundary layers, 1D heat equation, Newton's law of cooling, red-and-black hand-drawn plots, boxed results, and a hand-drawn table on squared paper.",
       "gallery.hwOpen": "Open full homework (10 pp. PDF) ↗",
       "gallery.hwDownload": "Download PDF ↓",
       "gallery.hwP1": "Problem 1 & boundary layer",
@@ -303,15 +303,15 @@
       "lic.l3Body": "Fetched from upstream via --with-scrawler (code Apache-2.0, weights/BRUSH non-commercial).",
       "lic.authorTag": "Author permission",
       "lic.l4Title": "zebornito style",
-      "lic.l4Body": "Personal handwriting of the project author (Matej Ban), shared with explicit permission.",
-      "footer.by": "Matej Ban (FER)",
+      "lic.l4Body": "Personal handwriting of the project author, shared with explicit permission.",
+      "footer.by": "a student project from FER (Zagreb)",
     },
   };
 
   const PREVIEWS = {
     "mmi-dz2": {
       img: "/showcase/mmi-dz2-p4.png",
-      pdf: "/showcase/MMI_DZ2_Matej_Ban.pdf",
+      pdf: "/showcase/mmi-dz2.pdf",
       capKey: "hero.capMmi",
     },
     zebornito: {

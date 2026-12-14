@@ -393,7 +393,7 @@ Write-Host "Licenses:"
 Write-Host "  - DeepCursive code:              MIT License (LICENSE)"
 Write-Host "  - MathWriting & generic symbols: CC BY-NC-SA 4.0 (non-commercial only)"
 if ($includeZebornito -and (-not $FromMathwriting) -and (-not $MathwritingExcerpt) -and (-not $usedMathwritingFallback)) {
-    Write-Host "  - Style 'zebornito':             Author's personal handwriting with transcriptions (Matej Ban), shared with permission"
+    Write-Host "  - Style 'zebornito':             Author's personal handwriting with transcriptions, shared with permission"
 }
 if ($WithModel) {
     Write-Host "  - Formula model weights:         CC BY-NC-SA 4.0 (non-commercial only)"

@@ -286,7 +286,7 @@ Dostupni MCP alati su `napisi`, `popis_stilova`, `dodaj_stil`, `stanje_stila` i 
 - **Kod u ovom repozitoriju:** **MIT** ([LICENSE](LICENSE)).
 - **Banka generičkih simbola i težine modela formula:** izvedene iz Google MathWritinga — **CC BY-NC-SA 4.0** (samo nekomercijalna uporaba uz navođenje izvora). Težine modela formula objavljene su na [Hugging Faceu](https://huggingface.co/mbanban/deepcursive-formula-m), ne u ovom repou.
 - **Scrawler-open:** ne isporučuje se u ovom repou ni u Release arhivama; skida se s izvora naredbom `./scripts/setup.sh --with-scrawler` (kod Apache-2.0, dvojezične težine i BRUSH samo za **nekomercijalno istraživanje**).
-- **Stil `zebornito`:** osobni rukopis autora (Matej Ban) s prijepisima, podijeljen uz izričito dopuštenje autora.
+- **Stil `zebornito`:** osobni rukopis autora s prijepisima, podijeljen uz izričito dopuštenje autora.
 - **Primjeri u galeriji (`docs/gallery/`):** PDF-ovi, `.rmdoc` i slike nastali su navedenim modelima i skupovima podataka, pa i za njih vrijedi **nekomercijalna uporaba** (CC BY-NC-SA 4.0).
 
 ---

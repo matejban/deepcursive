@@ -595,7 +595,7 @@ echo "Licenses:"
 echo "  - DeepCursive code:                MIT License (LICENSE)"
 echo "  - MathWriting & generic symbols:   CC BY-NC-SA 4.0 (non-commercial only; Google MathWriting)"
 if [[ "$INCLUDE_ZEBORNITO" -eq 1 && "$FROM_MATHWRITING" -eq 0 && "$MATHWRITING_EXCERPT" -eq 0 && "$USED_MATHWRITING_FALLBACK" -eq 0 ]]; then
-  echo "  - Style 'zebornito':               Author's personal handwriting with transcriptions (Matej Ban), shared with permission"
+  echo "  - Style 'zebornito':               Author's personal handwriting with transcriptions, shared with permission"
 fi
 if [[ "$WITH_MODEL" -eq 1 ]]; then
   echo "  - Formula model weights:           CC BY-NC-SA 4.0 (non-commercial only; trained on MathWriting)"

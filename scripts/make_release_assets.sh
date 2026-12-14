@@ -170,14 +170,14 @@ License Notice — DeepCursive Owner Handwriting Style Pack ('zebornito')
 Artifact: Owner handwriting style pack 'zebornito' (symbol bank + text style
           reference lines with transcriptions + Croatian diacritics)
 
-Author: Matej Ban
+Author: the DeepCursive project author
 Origin: Extracted from the author's own handwritten notes (not derived from
         Google MathWriting).
 
 Contents & Permission:
 - This pack contains the author's personal handwriting strokes together with
   their reference transcriptions.
-- The author (Matej Ban) has explicitly permitted sharing this handwriting
+- The author has explicitly permitted sharing this handwriting
   style pack and its transcriptions with DeepCursive users.
 - Keep this attribution notice if redistributed.
 - Note: When DeepCursive renders symbols missing from 'zebornito', it falls
@@ -191,7 +191,7 @@ write_zebornito_readme() {
 DeepCursive Style Pack: zebornito
 =================================
 
-This directory contains the author's (Matej Ban) personal handwriting style
+This directory contains the DeepCursive author's personal handwriting style
 pack named 'zebornito' (formula/text symbol bank + reference lines with
 transcriptions + Croatian diacritic marks).
 
@@ -413,7 +413,7 @@ if meta_src.is_file():
     meta["name"] = "zebornito"
     meta.setdefault("description", "rukopis autora (zebornito)")
     meta["license"] = (
-        "Author's personal handwriting with transcriptions ('zebornito', Matej Ban); "
+        "Author's personal handwriting with transcriptions ('zebornito'); "
         "shared with the author's explicit permission (not derived from MathWriting)"
     )
     (dst_dir / "meta.json").write_text(
