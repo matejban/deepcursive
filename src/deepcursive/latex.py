@@ -36,6 +36,7 @@ import unicodedata
 from dataclasses import dataclass, field
 
 from .displaymath import DISPLAY_ENVS, Numbering, parse_display
+from .sketch import is_sketch_name
 from .document import (
     Block,
     CodeBlock,
@@ -1105,9 +1106,11 @@ class _Parser:
                     em = length_em(w.group(1))
                     if em is not None:
                         width = max(0.15, min(1.0, em / TEXTWIDTH_EM))
-                self.blocks.append(Figure(None, arg[0].strip(), width))
-                self.blocks.append(Note(Issue("placeholder", r"\includegraphics{%s}" % arg[0].strip(),
-                                              "figure drawn as an empty frame")))
+                target = arg[0].strip()
+                self.blocks.append(Figure(None, target, width))
+                if not is_sketch_name(target):
+                    self.blocks.append(Note(Issue("placeholder", r"\includegraphics{%s}" % target,
+                                                  "figure drawn as an empty frame")))
                 return arg[1]
         if re.match(r"\\(hrule|rule)\b", text[i:]):
             self.flush()

@@ -654,6 +654,7 @@ def evaluate_document(
                 options=options,
                 warn=quiet_warn,
                 writer=writer1,
+                base_dir=doc_path.resolve().parent,
                 **text_kwargs,
             )
             elapsed = time.perf_counter() - t0
@@ -673,6 +674,7 @@ def evaluate_document(
             options=options,
             warn=quiet_warn,
             writer=writer2,
+            base_dir=doc_path.resolve().parent,
             **text_kwargs,
         )
         elapsed_plain = time.perf_counter() - t1

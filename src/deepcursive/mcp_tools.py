@@ -945,6 +945,7 @@ def _napisi_with_preview(
                 options=options,
                 warn=_collect_warn,
                 writer=writer,
+                base_dir=input_file.parent if input_file is not None else None,
                 **extra_render_kwargs,
             )
         if glyph_source_obj is not None and (

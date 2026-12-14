@@ -155,10 +155,10 @@ class Table:
 
 @dataclass
 class Figure:
-    """A figure that cannot be drawn: an empty hand-drawn frame and its caption."""
+    """A figure block: drawn from a ``*.sketch.json`` description or as an empty frame."""
 
     caption: list[Inline] | None = None
-    #: What was there (file name of ``\includegraphics``, ``tikzpicture``...).
+    #: What was there (file name of ``\includegraphics`` / markdown image, ``tikzpicture``...).
     what: str = ""
     #: Requested width as a fraction of the text width.
     width: float = 0.6

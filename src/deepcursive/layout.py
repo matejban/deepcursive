@@ -22,6 +22,7 @@ import sys
 from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from pathlib import Path
 
 import numpy as np
 
@@ -1116,10 +1117,18 @@ class PageBuilder:
 
 
 class DocumentLayout:
-    def __init__(self, setter: InkSetter, options: LayoutOptions, rng: np.random.Generator):
+    def __init__(
+        self,
+        setter: InkSetter,
+        options: LayoutOptions,
+        rng: np.random.Generator,
+        *,
+        base_dir: Path | None = None,
+    ):
         self.setter = setter
         self.opt = options
         self.rng = rng
+        self.base_dir = Path(base_dir).resolve() if base_dir is not None else None
         self.pages = PageBuilder(options, rng)
         self.pages.on_place = self._place_waiting
         #: Issues with the page they are on.
@@ -1485,11 +1494,13 @@ def layout_document(
     setter: InkSetter,
     options: LayoutOptions | None = None,
     rng: np.random.Generator | None = None,
+    *,
+    base_dir: str | Path | None = None,
 ) -> list[Page]:
     """Lay out a document into pages of strokes."""
     options = options or setter.opt
     rng = rng if rng is not None else setter.rng
-    layout = DocumentLayout(setter, options, rng)
+    layout = DocumentLayout(setter, options, rng, base_dir=Path(base_dir) if base_dir is not None else None)
     pages = layout.run(doc)
     setter.layout_issues = layout.issues
     setter.layout_info = layout.layout_info

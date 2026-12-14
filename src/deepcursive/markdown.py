@@ -20,6 +20,7 @@ from __future__ import annotations
 import re
 
 from .displaymath import DISPLAY_ENVS, Numbering, parse_display
+from .sketch import is_sketch_name
 from .document import (
     Block,
     CodeBlock,
@@ -198,14 +199,17 @@ def parse_markdown(source: str) -> Document:
         if paragraph:
             text = " ".join(paragraph)
             image = _IMAGE.fullmatch(text.strip())
-            if image:  # a picture on its own: an empty frame with the alt text as caption
+            if image:  # a picture on its own: sketch if *.sketch.json, else an empty frame
                 caption = parse_inline(image.group(1))
-                blocks.append(Figure(caption or None, image.group(2).split()[0] if image.group(2).split() else ""))
+                target = image.group(2).split()[0] if image.group(2).split() else ""
+                blocks.append(Figure(caption or None, target))
+                if not is_sketch_name(target):
+                    blocks.extend(Note(issue) for issue in inline_issues(text))
             else:
                 inlines = parse_inline(text)
                 if inlines:
                     blocks.append(Paragraph(inlines))
-            blocks.extend(Note(issue) for issue in inline_issues(text))
+                blocks.extend(Note(issue) for issue in inline_issues(text))
             paragraph.clear()
 
     def flush_item() -> None:

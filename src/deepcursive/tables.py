@@ -10,7 +10,8 @@ scaled down; below :data:`MIN_SCALE` it is reported as ``scaled`` (which
 fails ``--strict``). Baselines stay on the grid: a row
 takes one grid row, or two when a rule between rows needs the room. A table
 is not split across pages unless it is taller than a page.
-:func:`layout_figure` draws an empty frame for a figure that cannot be drawn.
+:func:`layout_figure` draws ``*.sketch.json`` descriptions in the writer's ink
+and falls back to an empty hand-drawn frame for other or invalid figures.
 """
 
 from __future__ import annotations
@@ -672,9 +673,26 @@ def _table_source(table: Table) -> str:
 
 
 def layout_figure(dl: DocumentLayout, fig: Figure) -> None:
-    """An empty hand-drawn frame (with the file name inside) and the caption."""
+    """Draw a ``*.sketch.json`` plot or an empty hand-drawn frame, plus caption."""
     o = dl.opt
     rng = dl.rng
+    from . import sketch
+
+    sketch_error: str | None = None
+    if sketch.is_sketch_name(fig.what):
+        try:
+            spec = sketch.load_sketch(fig.what, dl.base_dir)
+            box, width = sketch.sketch_box(dl, spec, rng, default_width=fig.width)
+        except sketch.SketchError as exc:
+            sketch_error = str(exc)
+        else:
+            dl.pages.skip(1)
+            x0 = o.text_left + 0.5 * (o.text_width - width)
+            with dl.pages.placing(kind="figure"):
+                dl.pages.place(box, x0, wobble=False, block=True)
+            if fig.caption:
+                dl.caption(fig.caption)
+            return
     width = max(0.2, min(1.0, fig.width)) * o.text_width
     rows = max(3, min(10, int(round(width * 0.55 / o.pitch))))
     height = rows * o.pitch - 0.5 * o.pitch
@@ -716,6 +734,10 @@ def layout_figure(dl: DocumentLayout, fig: Figure) -> None:
     x0 = o.text_left + 0.5 * (o.text_width - width)
     with dl.pages.placing(kind="figure"):
         dl.pages.place(box, x0, wobble=False, block=True)
+    if sketch_error is not None:
+        from .document import Issue
+
+        dl.report(Issue("lost", fig.what, f"sketch not drawn: {sketch_error}"))
     if fig.caption:
         dl.caption(fig.caption)
 

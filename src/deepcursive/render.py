@@ -110,6 +110,7 @@ def render_document(
     text_qwen_judge: object | None = None,
     text_vision_max_cer: float | None = None,
     text_qwen_max_cer: float | None = None,
+    base_dir: str | Path | None = None,
 ) -> RenderResult:
     """Lay out a parsed document and serialize it to PDF bytes.
 
@@ -197,7 +198,7 @@ def render_document(
     engine_stats = None
     try:
         setter = InkSetter(writer, formula_engine, fallback, options, rng, warn=warn, text_engine=cursive_engine)
-        pages = layout_document(doc, setter)
+        pages = layout_document(doc, setter, base_dir=base_dir)
         if hasattr(formula_engine, "stats_summary"):
             engine_stats = formula_engine.stats_summary()  # type: ignore[attr-defined]
     finally:
@@ -230,6 +231,8 @@ def render_file(
         require_rmscene()
     source = Path(input_path).read_text(encoding="utf-8")
     doc = parse(source, kind_of(input_path))
+    if "base_dir" not in kwargs:
+        kwargs = {**kwargs, "base_dir": Path(input_path).resolve().parent}
     result = render_document(doc, **kwargs)
     if out.parent and not out.parent.exists():
         out.parent.mkdir(parents=True, exist_ok=True)
