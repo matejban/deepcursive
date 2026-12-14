@@ -7,17 +7,17 @@ Pretvara Markdown i LaTeX bilješke u rukom pisane bilješke s formulama — kao
 
 **Web stranica s primjerima i vodičem za MCP:** https://deepcursive.vercel.app
 
-| Vlasnikov rukopis (`zebornito`) | LaTeX tablica i `align` | Vezani tekst *(uskoro u `main`)* |
+| Markdown na kockastom papiru (`--grid`) | LaTeX tablica i `align` | Vezani tekst (`--text-engine model`) |
 | :---: | :---: | :---: |
-| ![Primjer u stilu zebornito](docs/gallery/primjer-zebornito-p1.png) | ![LaTeX zadaća, str. 3](docs/gallery/zadaca-tex-p3.png) | ![Vezani tekst, str. 2](docs/gallery/vezani-tekst-primjer-p2.png) |
-| [PDF](docs/gallery/primjer-zebornito.pdf) | [PDF (14 str.)](docs/gallery/zadaca-tex.pdf) | [PDF (3 str.)](docs/gallery/vezani-tekst-primjer.pdf) |
+| ![Markdown s formulama na kockastom papiru](docs/gallery/izgled-airy-grid-p1.png) | ![LaTeX zadaća, str. 3](docs/gallery/zadaca-tex-p3.png) | ![Vezani tekst, str. 2](docs/gallery/vezani-tekst-primjer-p2.png) |
+| [PDF](docs/gallery/izgled-airy-grid.pdf) | [PDF (14 str.)](docs/gallery/zadaca-tex.pdf) | [PDF (3 str.)](docs/gallery/vezani-tekst-primjer.pdf) |
 
 ### Tri naredbe za početak
 
 ```bash
 git clone git@github.com:matejban/deepcursive.git && cd deepcursive
 ./scripts/setup.sh
-.venv/bin/deepcursive render examples/primjer.md -o outputs/primjer.pdf --style zebornito --verbose
+.venv/bin/deepcursive render examples/primjer.md -o outputs/primjer.pdf --verbose
 ```
 
 ---
@@ -48,29 +48,17 @@ Cijela LaTeX zadaća od 14 stranica — naslovni blok i fusnota (str. 1), ručno
 
 ---
 
-### b) Vlasnikov rukopis `zebornito` (interno `tinf`)
-
-Ista prva stranica `examples/primjer.md` napisana osobnim rukopisom vlasnika `zebornito`, koji je uključen u osnovni `setup.sh` ([primjer-zebornito.pdf](docs/gallery/primjer-zebornito.pdf)):
-
-```bash
-.venv/bin/deepcursive render examples/primjer.md -o docs/gallery/primjer-zebornito.pdf --style zebornito --seed 1 --verbose
-```
-
-![primjer.md u stilu zebornito](docs/gallery/primjer-zebornito-p1.png)
-
----
-
-### c) Izgled stranice i postavke (`airy`, `compact`, `--slant`, `--grid`)
+### b) Izgled stranice i postavke (`airy`, `compact`, `--slant`, `--grid`)
 
 Izgled stranice bira se zastavicama `--layout`, `--slant` i `--grid`. Nagib ulazi izravno u raspored teksta, pa prijelomi redaka i razmaci prate stvarnu širinu tinte.
 
 ```bash
 # Prozračno (zadano, nagib 8,5°) + kockasti papir:
-.venv/bin/deepcursive render examples/primjer.md -o docs/gallery/izgled-airy-grid.pdf --style zebornito --layout airy --grid --seed 1
+.venv/bin/deepcursive render examples/primjer.md -o docs/gallery/izgled-airy-grid.pdf --layout airy --grid --seed 1
 # Zbijeno, uspravno (0°), bez mreže:
-.venv/bin/deepcursive render examples/primjer.md -o docs/gallery/izgled-compact-uspravno.pdf --style zebornito --layout compact --slant 0 --seed 1
+.venv/bin/deepcursive render examples/primjer.md -o docs/gallery/izgled-compact-uspravno.pdf --layout compact --slant 0 --seed 1
 # Izraženiji nagib (15°) + kockasti papir:
-.venv/bin/deepcursive render examples/primjer.md -o docs/gallery/izgled-nagib-grid.pdf --style zebornito --layout airy --slant 15 --grid --seed 1
+.venv/bin/deepcursive render examples/primjer.md -o docs/gallery/izgled-nagib-grid.pdf --layout airy --slant 15 --grid --seed 1
 ```
 
 | `airy` + `--grid` ([PDF](docs/gallery/izgled-airy-grid.pdf)) | `compact` + `--slant 0` ([PDF](docs/gallery/izgled-compact-uspravno.pdf)) | `airy` + `--slant 15` + `--grid` ([PDF](docs/gallery/izgled-nagib-grid.pdf)) |
@@ -79,7 +67,7 @@ Izgled stranice bira se zastavicama `--layout`, `--slant` i `--grid`. Nagib ulaz
 
 ---
 
-### d) Pet generičkih rukopisa (`generic-1` … `generic-5`)
+### c) Pet generičkih rukopisa (`generic-1` … `generic-5`)
 
 Isti ulomak i formula entropije iz `examples/primjer.md` u pet ugrađenih generičkih rukopisa različitog nagiba i širine poteza: [generic-1.pdf](docs/gallery/generic-1.pdf), [generic-2.pdf](docs/gallery/generic-2.pdf), [generic-3.pdf](docs/gallery/generic-3.pdf), [generic-4.pdf](docs/gallery/generic-4.pdf), [generic-5.pdf](docs/gallery/generic-5.pdf).
 
@@ -93,22 +81,20 @@ done
 
 ---
 
-### e) Formule u vlastitom rukopisu iz jednog retka uzorka (`--glyph-source scrawler`)
+### d) Formule u vlastitom rukopisu iz jednog retka uzorka (`--glyph-source scrawler`)
 
-Isti niz šest formula iz `examples/formule.md`: lijevo s generičkim simbolima iz MathWritinga ([formule-genericki.pdf](docs/gallery/formule-genericki.pdf), [PNG](docs/gallery/formule-genericki-p1.png)), desno sa znakovima koje difuzijski model Scrawler generira iz samo jednog referentnog retka stila `zebornito`, uz provjeru svakog znaka prepoznavačem ([formule-scrawler.pdf](docs/gallery/formule-scrawler.pdf), [PNG](docs/gallery/formule-scrawler-p1.png)).
+Uz `--glyph-source scrawler` difuzijski model Scrawler generira znakove formula u rukopisu pisca iz samo jednog referentnog retka tvog stila (`--scrawler-ref <stil>`), a svaki znak provjerava prepoznavač formula (TexTeller iz `.venv-eval`, `./scripts/setup.sh --with-model --with-scrawler`). Bez Scrawlera ili prepoznavača render se vraća na generičke simbole ([formule-genericki.pdf](docs/gallery/formule-genericki.pdf), [PNG](docs/gallery/formule-genericki-p1.png)).
 
 ```bash
 # Generički simboli (zadano):
-.venv/bin/deepcursive render examples/formule.md -o docs/gallery/formule-genericki.pdf --seed 1
-# Znakovi u rukopisu pisca iz jednog retka uzorka:
-.venv/bin/deepcursive render examples/formule.md -o docs/gallery/formule-scrawler.pdf --glyph-source scrawler --scrawler-ref zebornito --seed 1
+.venv/bin/deepcursive render examples/formule.md -o outputs/formule-genericki.pdf --seed 1
+# Znakovi u rukopisu tvog stila iz jednog retka uzorka:
+.venv/bin/deepcursive render examples/formule.md -o outputs/formule-scrawler.pdf --glyph-source scrawler --scrawler-ref <stil> --seed 1
 ```
-
-![Usporedba generičkih i Scrawlerovih znakova](docs/gallery/formule-usporedba-scrawler.png)
 
 ---
 
-### f) Neuronski model formula (`--engine model`)
+### e) Neuronski model formula (`--engine model`)
 
 Istraživački smjer u kojem cijelu formulu piše neuronski model potez po potez, a svaku generiranu formulu provjerava prepoznavač TexTeller (ako nijedan od 8 uzoraka ne prođe provjeru, automatski preuzima `mathtext`). Svih šest formula u [formule-model.pdf](docs/gallery/formule-model.pdf) napisao je model.
 
@@ -123,12 +109,12 @@ Zadani model je **M bez sintetike** (27,4 mil. parametara, 60.000 koraka, samo l
 
 ---
 
-### g) Vezani tekst (`--text-engine model`)
+### f) Vezani tekst (`--text-engine model`)
 
 Opcija `--text-engine model` (nije zadana; zadano ostaje `glyphs`) piše prozni tekst vezanim rukopisom preko Scrawlerovog modela uz provjeru velikih/malih slova, hrvatskih dijakritika i nezavisnog drugog čitača (`--second-reader {off,auto,vision,qwen}`, zadano `auto`):
 
 ```bash
-.venv/bin/deepcursive render examples/primjer.md -o outputs/vezani-primjer.pdf --style zebornito --text-engine model --grid
+.venv/bin/deepcursive render examples/primjer.md -o outputs/vezani-primjer.pdf --text-engine model --text-style crohme-j025 --grid --seed 1
 ```
 
 | `examples/primjer.md`, str. 2 ([PDF](docs/gallery/vezani-tekst-primjer.pdf)) |
@@ -137,12 +123,12 @@ Opcija `--text-engine model` (nije zadana; zadano ostaje `glyphs`) piše prozni 
 
 ---
 
-### h) Izvoz za reMarkable (`.rmdoc`, uredivi potezi)
+### g) Izvoz za reMarkable (`.rmdoc`, uredivi potezi)
 
 Izravni izvoz u reMarkable v6 bilježnicu ([primjer-remarkable.rmdoc](docs/gallery/primjer-remarkable.rmdoc)) sprema prave vektorske poteze olovke *Fineliner* koji se na tabletu mogu brisati, pomicati i uređivati. Slika ispod nastala je čitanjem poteza natrag iz same `.rmdoc` arhive:
 
 ```bash
-.venv/bin/deepcursive render examples/primjer.md -o docs/gallery/primjer-remarkable.rmdoc --style zebornito --grid --seed 1
+.venv/bin/deepcursive render examples/primjer.md -o docs/gallery/primjer-remarkable.rmdoc --grid --seed 1
 ```
 
 ![Stranica rekonstruirana iz .rmdoc arhive](docs/gallery/primjer-remarkable-p1.png)
@@ -169,7 +155,7 @@ Za potpunu banku svih 178 simbola bez neuronskog generatora postoji i predložak
 Kroz **Claude Code** ili **Claude Desktop** (MCP) cijeli tijek ide razgovorom:
 
 > **Korisnik:** Provjeri stanje DeepCursivea i koje stilove rukopisa imam.
-> **Claude** *(poziva `stanje` i `popis_stilova`)*: Instalirana je generička banka simbola i stil `zebornito`; Scrawler i model formula dostupni su lokalno.
+> **Claude** *(poziva `stanje` i `popis_stilova`)*: Instalirana je generička banka simbola; Scrawler i model formula dostupni su lokalno.
 >
 > **Korisnik:** Dodaj moj rukopis iz `biljeske.pdf` pod imenom `ana`, pa mi napiši ove bilješke u PDF na kockastom papiru i pokaži prvu stranicu.
 > **Claude** *(poziva `dodaj_stil` pa `napisi`)*: Spremljen stil `ana` (izdvojeni referentni redci), generiran `outputs/mcp/biljeske.pdf` (2 str.) — prikazuje PNG pregled prve stranice izravno u razgovoru.
@@ -227,10 +213,10 @@ Paket **mcp-beta** pokriva instalaciju, preuzimanje težina i stilova s Hugging 
 ```bash
 git clone git@github.com:matejban/deepcursive.git && cd deepcursive
 ./scripts/setup.sh
-.venv/bin/deepcursive render examples/primjer.md -o outputs/primjer.pdf --style zebornito --verbose
+.venv/bin/deepcursive render examples/primjer.md -o outputs/primjer.pdf --verbose
 ```
 
-- Osnovni `./scripts/setup.sh` s Hugging Facea ([mbanban/deepcursive-assets](https://huggingface.co/mbanban/deepcursive-assets), fiksna revizija; bez prijave i bez `gh`) preuzima gotovu banku generičkih simbola (~1,1 MB, CC BY-NC-SA 4.0) i stil **`zebornito`** (~0,5 MB, isključuje se s `--no-zebornito`). Drugi izvor: `DEEPCURSIVE_RELEASE_URL` (mapa ili URL s arhivama).
+- Osnovni `./scripts/setup.sh` s Hugging Facea ([mbanban/deepcursive-assets](https://huggingface.co/mbanban/deepcursive-assets), fiksna revizija; bez prijave i bez `gh`) preuzima gotovu banku generičkih simbola (~1,1 MB, CC BY-NC-SA 4.0). Vlastiti rukopis dodaješ naredbom `deepcursive style add`. Drugi izvor: `DEEPCURSIVE_RELEASE_URL` (mapa ili URL s arhivama).
 - Svaka arhiva provjerava se prema `SHA256SUMS.txt` (bez valjanog potpisa preuzimanje staje, osim uz izričito `--no-verify`).
 - Model formula (`--with-model`) skida se s Hugging Facea i treba samo pristup `huggingface.co` (bez `gh`); izvan mreže postavi `DEEPCURSIVE_HF_ENDPOINT` na mapu s `config.json` i `model.safetensors`.
 - Ako `download-models` ne uspije (npr. nema pristupa `huggingface.co` ili SHA-256 ne odgovara), `setup.sh` ispiše razlog i stane — nikad tiho ne kreće skidati 2,9 GB MathWritinga. Izgradnja generičkih simbola iz javnog Google MathWritinga ide samo uz izričito `./scripts/setup.sh --from-mathwriting`.
@@ -262,7 +248,7 @@ Za prijavu problema otvori Issue pomoću predloška `.github/ISSUE_TEMPLATE/bug_
 
 ## S Claudeom (MCP)
 
-DeepCursive radi lokalno kao MCP poslužitelj za **Claude Code** i **Claude Desktop** isključivo preko lokalnog `stdio` toka — ništa ne šalje na mrežu. Bez dodatnih modela i bez Scrawlera sve radi s generičkim rukopisom i stilom `zebornito`.
+DeepCursive radi lokalno kao MCP poslužitelj za **Claude Code** i **Claude Desktop** isključivo preko lokalnog `stdio` toka — ništa ne šalje na mrežu. Bez dodatnih modela i bez Scrawlera sve radi s generičkim rukopisom i stilovima koje sam dodaš.
 
 ```bash
 git clone git@github.com:matejban/deepcursive.git && cd deepcursive
@@ -286,7 +272,6 @@ Dostupni MCP alati su `napisi`, `popis_stilova`, `dodaj_stil`, `stanje_stila` i 
 - **Kod u ovom repozitoriju:** **MIT** ([LICENSE](LICENSE)).
 - **Banka generičkih simbola i težine modela formula:** izvedene iz Google MathWritinga — **CC BY-NC-SA 4.0** (samo nekomercijalna uporaba uz navođenje izvora). Težine modela formula objavljene su na [Hugging Faceu](https://huggingface.co/mbanban/deepcursive-formula-m), ne u ovom repou.
 - **Scrawler-open:** ne isporučuje se u ovom repou ni u Release arhivama; skida se s izvora naredbom `./scripts/setup.sh --with-scrawler` (kod Apache-2.0, dvojezične težine i BRUSH samo za **nekomercijalno istraživanje**).
-- **Stil `zebornito`:** osobni rukopis autora s prijepisima, podijeljen uz izričito dopuštenje autora.
 - **Primjeri u galeriji (`docs/gallery/`):** PDF-ovi, `.rmdoc` i slike nastali su navedenim modelima i skupovima podataka, pa i za njih vrijedi **nekomercijalna uporaba** (CC BY-NC-SA 4.0).
 
 ---

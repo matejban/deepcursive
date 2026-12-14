@@ -12,7 +12,7 @@ Koristi ovaj skill kad korisnik u ovom repozitoriju traži da napiše bilješke 
 - **Pisanje bilješki:** pozovi MCP alat `napisi`:
   - ako je korisnik zalijepio tekst ili formule, proslijedi ga u `dokument` (nikad u `putanja`);
   - ako je korisnik naveo postojeću `.md`/`.tex` datoteku, proslijedi putanju u `putanja`;
-  - proslijedi opcije ako ih korisnik traži: `stil` (npr. `"generic"`, `"zebornito"` ili vlastiti stil iz `popis_stilova`), `izgled` (`"airy"` ili `"compact"`), `sjeme`, `format` (`"pdf"` ili `"rmdoc"`), `formule` (`"mathtext"` ili `"model"`), `znakovi` (`"bank"` ili `"scrawler"`), `grid`.
+  - proslijedi opcije ako ih korisnik traži: `stil` (npr. `"generic"` ili vlastiti stil iz `popis_stilova`), `izgled` (`"airy"` ili `"compact"`), `sjeme`, `format` (`"pdf"` ili `"rmdoc"`), `formule` (`"mathtext"` ili `"model"`), `znakovi` (`"bank"` ili `"scrawler"`), `grid`.
   - korisniku pokaži putanju generiranog PDF-a, broj stranica, sva upozorenja/rezerve i sliku prve stranice koju alat vrati.
 - **Provjera instalacije i stilova:** pozovi `stanje` (za dostupne modele, suca, Scrawler i naredbe koje nedostaju) ili `popis_stilova`.
 - **Dodavanje vlastitog rukopisa:** pozovi `dodaj_stil` s `datoteka` (reMarkable PDF/`.rm`/`.rmdoc`, InkML, `.xopp`, `.npy`) i `ime`; napredak generiranja Scrawlerovih znakova prati alatom `stanje_stila`.

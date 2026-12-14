@@ -1,7 +1,7 @@
 """Download model weights (Hugging Face) and style packs (GitHub Release or URL).
 
 Subcommand:
-    deepcursive download-models [--model m-nosynth|s-nosynth|m] [--symbols] [--with-zebornito] [--dest DIR]
+    deepcursive download-models [--model m-nosynth|s-nosynth|m] [--symbols] [--dest DIR]
 
 Formula model ``m-nosynth`` (the default model) comes from the public Hugging
 Face repo ``mbanban/deepcursive-formula-m`` at a pinned revision, and every
@@ -15,8 +15,8 @@ Release archives (symbols, styles, legacy checkpoints) come from, in order of pr
 2. A GitHub Release via the ``gh`` CLI, only when ``--repo``/``--tag`` (or
    ``$DEEPCURSIVE_RELEASE_REPO``/``$DEEPCURSIVE_RELEASE_TAG``) is given explicitly
 3. Default: the public Hugging Face repo ``mbanban/deepcursive-assets`` at a
-   pinned revision (``DEFAULT_ASSETS_URL``; the generic symbols and style
-   ``zebornito``; legacy ``s-nosynth``/``m`` archives are not there)
+   pinned revision (``DEFAULT_ASSETS_URL``; the generic symbols; legacy
+   ``s-nosynth``/``m`` archives are not there)
 
 SHA-256 verification against ``SHA256SUMS.txt`` is mandatory by default; a
 missing checksum file, missing entry, or digest mismatch fails unless
@@ -54,7 +54,7 @@ ENV_RELEASE_TAG = "DEEPCURSIVE_RELEASE_TAG"
 CHECKSUMS_FILENAME = "SHA256SUMS.txt"
 # Public, pinned (commit) source for the style-pack archives and their SHA256SUMS.txt.
 DEFAULT_ASSETS_URL = (
-    "https://huggingface.co/mbanban/deepcursive-assets/resolve/79b3e7c0d73058503efa12047e194b42ce8d157b"
+    "https://huggingface.co/mbanban/deepcursive-assets/resolve/4c47a80606d28e907befd3a37225fd431813a7c3"
 )
 EXIT_CHECKSUM_ERROR = 3
 _CHUNK_BYTES = 1 << 20
@@ -115,15 +115,6 @@ ASSETS: dict[str, ReleaseAsset] = {
         description="Generic handwritten symbol bank (built from MathWriting isolated symbols)",
         license_name="CC BY-NC-SA 4.0",
         license_note="Derived from Google MathWriting isolated symbols; non-commercial use only.",
-    ),
-    "zebornito": ReleaseAsset(
-        key="zebornito",
-        filename="deepcursive-style-zebornito.tar.gz",
-        prefix="styles/zebornito",
-        marker="styles/zebornito/bank.npz",
-        description="Owner handwriting style pack 'zebornito' (symbols + text style)",
-        license_name="Author permission (non-MathWriting)",
-        license_note="Personal handwriting with transcriptions of the project author; shared with author's explicit permission.",
     ),
 }
 
@@ -723,14 +714,12 @@ def resolve_requested_assets(args: argparse.Namespace) -> list[str]:
     """Compute the ordered list of asset keys requested by CLI arguments."""
     keys: list[str] = []
     if getattr(args, "all", False):
-        keys.extend(["generic-symbols", "zebornito", DEFAULT_MODEL])
+        keys.extend(["generic-symbols", DEFAULT_MODEL])
     if getattr(args, "symbols", False):
         keys.append("generic-symbols")
     model = getattr(args, "model", None)
     if model is not None:
         keys.append(model)
-    if getattr(args, "with_zebornito", False):
-        keys.append("zebornito")
     if not keys:
         keys.append(DEFAULT_MODEL)
     return list(dict.fromkeys(keys))
@@ -757,15 +746,10 @@ def add_cli_command(sub) -> None:
         help="download the pre-built generic handwritten symbol bank (~1.1 MB, CC BY-NC-SA 4.0)",
     )
     p.add_argument(
-        "--with-zebornito",
-        action="store_true",
-        help="download the owner's handwriting style pack 'zebornito' (symbols + text style)",
-    )
-    p.add_argument(
         "--all",
         action="store_true",
         help=(
-            f"download generic symbols, style 'zebornito', and formula model {DEFAULT_MODEL} "
+            f"download generic symbols and formula model {DEFAULT_MODEL} "
             f"(Hugging Face; offline: set ${ENV_HF_ENDPOINT} to a directory with its files)"
         ),
     )

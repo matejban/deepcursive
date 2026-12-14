@@ -111,7 +111,6 @@
           <div class="tablet-bar">
             <div class="preview-tabs" role="tablist" aria-label="Primjeri rukopisa">
               <button type="button" class="preview-tab active" role="tab" aria-selected="true" data-preview="mmi-dz2" data-i18n="hero.tabMmi">MMI DZ2 (10 str.)</button>
-              <button type="button" class="preview-tab" role="tab" aria-selected="false" data-preview="zebornito" data-i18n="hero.tabZebornito">zebornito</button>
               <button type="button" class="preview-tab" role="tab" aria-selected="false" data-preview="zadaca" data-i18n="hero.tabZadaca">Tablica &amp; align</button>
               <button type="button" class="preview-tab" role="tab" aria-selected="false" data-preview="cursive" data-i18n="hero.tabCursive">Vezani tekst</button>
               <button type="button" class="preview-tab" role="tab" aria-selected="false" data-preview="grid" data-i18n="hero.tabGrid">Kockice (--grid)</button>
@@ -234,20 +233,6 @@
 
         <div class="gallery-grid">
           <article class="gallery-card">
-            <div class="gallery-thumb" data-lightbox-src="/gallery/primjer-zebornito-p1.png" data-lightbox-title="zebornito — primjer.md">
-              <img src="/gallery/primjer-zebornito-p1.png" alt="Primjer u stilu zebornito" loading="lazy" />
-            </div>
-            <div class="gallery-meta">
-              <h3 data-i18n="gallery.g1Title">Osobni rukopis (zebornito)</h3>
-              <p data-i18n="gallery.g1Body">Uključen u osnovni <code>setup.sh</code> — radi odmah bez treniranja, uključujući č ć š ž đ i formule.</p>
-              <div class="gallery-links">
-                <span class="gallery-tag">--style zebornito</span>
-                <a href="/gallery/primjer-zebornito.pdf" target="_blank" rel="noopener noreferrer">PDF ↗</a>
-              </div>
-            </div>
-          </article>
-
-          <article class="gallery-card">
             <div class="gallery-thumb" data-lightbox-src="/gallery/zadaca-tex-p3.png" data-lightbox-title="LaTeX zadaća — tablica i align (str. 3)">
               <img src="/gallery/zadaca-tex-p3.png" alt="LaTeX tablica i align" loading="lazy" />
             </div>
@@ -290,12 +275,12 @@
           </article>
 
           <article class="gallery-card">
-            <div class="gallery-thumb" data-lightbox-src="/gallery/formule-usporedba-scrawler.png" data-lightbox-title="Usporedba pogona formula">
-              <img src="/gallery/formule-usporedba-scrawler.png" alt="Usporedba formula" loading="lazy" />
+            <div class="gallery-thumb" data-lightbox-src="/gallery/formule-model-p1.png" data-lightbox-title="Neuronski model formula M">
+              <img src="/gallery/formule-model-p1.png" alt="Formule napisane neuronskim modelom M" loading="lazy" />
             </div>
             <div class="gallery-meta">
-              <h3 data-i18n="gallery.g5Title">Usporedba motora formula</h3>
-              <p data-i18n="gallery.g5Body">Generička banka, Scrawlerovi znakovi u stilu pisca iz jednog retka i neuronski model <code>M</code>.</p>
+              <h3 data-i18n="gallery.g5Title">Neuronski model formula</h3>
+              <p data-i18n="gallery.g5Body">Formule koje piše neuronski model <code>M</code> umjesto slaganja simbola iz generičke banke.</p>
               <div class="gallery-links">
                 <span class="gallery-tag">--engine model / mathtext</span>
                 <a href="/gallery/formule-model.pdf" target="_blank" rel="noopener noreferrer">PDF ↗</a>
@@ -328,7 +313,7 @@
           <h2 data-i18n="mcp.title">Kako postaviti DeepCursive MCP poslužitelj</h2>
           <p data-i18n="mcp.lead">
             Odaberi svoj operativni sustav, MCP klijent i željene dodatke — naredbe ispod ažuriraju se automatski.
-            Osnovna instalacija (~1,6 MB) radi odmah bez GPU-a i bez prijave na Hugging Face.
+            Osnovna instalacija (~1,1 MB) radi odmah bez GPU-a i bez prijave na Hugging Face.
           </p>
         </div>
 
@@ -358,7 +343,7 @@
                 <input type="checkbox" checked disabled />
                 <span>
                   <span class="addon-title">--with-mcp</span>
-                  <span class="addon-desc" data-i18n="mcp.addonBase">Obavezno: MCP poslužitelj + generički stil + zebornito (~1,6 MB)</span>
+                  <span class="addon-desc" data-i18n="mcp.addonBase">Obavezno: MCP poslužitelj + generički stil (~1,1 MB)</span>
                 </span>
               </label>
               <label class="addon-chip">
@@ -436,7 +421,7 @@
                   </div>
                   <div class="prompt-box">
                     <strong data-i18n="mcp.prompt2Tag">Prvi rukopisni PDF</strong>
-                    <span data-i18n="mcp.prompt2Text">„Napiši kratki šalabahter iz Shannonove entropije s formulama i pretvori ga u PDF stilom zebornito na kockastom papiru.”</span>
+                    <span data-i18n="mcp.prompt2Text">„Napiši kratki šalabahter iz Shannonove entropije s formulama i pretvori ga u PDF na kockastom papiru.”</span>
                   </div>
                 </div>
               </div>
@@ -474,7 +459,7 @@
             </p>
             <div class="param-list">
               <span class="param-pill">dokument | putanja</span>
-              <span class="param-pill">stil ("generic" | "zebornito" | ...)</span>
+              <span class="param-pill">stil ("generic" | "generic-1" … | tvoj stil)</span>
               <span class="param-pill">izgled ("airy" | "compact")</span>
               <span class="param-pill">slant</span>
               <span class="param-pill">sjeme</span>
@@ -509,8 +494,8 @@
               <span class="tool-badge" data-i18n="tools.badgeRead">Pregled</span>
             </div>
             <p data-i18n="tools.t3Desc">
-              Izlistava sve instalirane stilove pod <code>DEEPCURSIVE_DATA/styles/</code> (generičke,
-              <code>zebornito</code> i tvoje osobne stilove s brojem simbola i redaka).
+              Izlistava sve instalirane stilove pod <code>DEEPCURSIVE_DATA/styles/</code> (generičke i
+              tvoje osobne stilove s brojem simbola i redaka).
             </p>
             <div class="param-list">
               <span class="param-pill" data-i18n="tools.noArgs">bez argumenata</span>
@@ -642,8 +627,8 @@
           </div>
           <div class="license-card">
             <span class="license-badge badge-author" data-i18n="lic.authorTag">Dopuštenje autora</span>
-            <h4 data-i18n="lic.l4Title">Stil zebornito</h4>
-            <p data-i18n="lic.l4Body">Osobni rukopis autora projekta, podijeljen uz izričito dopuštenje za korištenje.</p>
+            <h4 data-i18n="lic.l4Title">Primjer MMI zadaće</h4>
+            <p data-i18n="lic.l4Body">Napisan osobnim rukopisom autora i prikazan uz autorovo dopuštenje. Taj rukopis nije dio projekta i ne može se preuzeti.</p>
           </div>
         </div>
       </div>

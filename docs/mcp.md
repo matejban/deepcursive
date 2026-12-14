@@ -68,7 +68,7 @@ Renders Markdown or LaTeX notes into a handwritten vector PDF or reMarkable `.rm
 - **Arguments:**
   - `dokument` (`str`, optional): Inline Markdown or LaTeX text (never interpreted as a file path). Saved as `.md`/`.tex` alongside the output inside the MCP output directory.
   - `putanja` (`str`, optional): Path to an existing `.md` or `.tex` file inside an allowed directory.
-  - `stil` (`str`, default `"generic"`): Handwriting style name (e.g. `"generic"`, `"zebornito"`, or a custom style from `popis_stilova`). If a line/text-only style is requested without Scrawler installed, falls back cleanly to generic handwriting with a warning.
+  - `stil` (`str`, default `"generic"`): Handwriting style name (e.g. `"generic"`, or a custom style from `popis_stilova`). If a line/text-only style is requested without Scrawler installed, falls back cleanly to generic handwriting with a warning.
   - `izgled` / `layout` (`str`, optional): Layout preset (`"airy"` or `"compact"`; default `"airy"`).
   - `slant` (`float`, optional): Handwriting lean in degrees (`-30` to `30`).
   - `sjeme` (`int`, optional): Non-negative integer seed (same seed produces byte-identical output; default `0`).

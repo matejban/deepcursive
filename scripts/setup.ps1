@@ -7,12 +7,10 @@ NOTE: This script was written without access to a Windows machine and has NOT be
 executed on Windows yet. Please report any Windows-specific issues via GitHub Issues.
 
 Creates .venv, installs deepcursive in editable mode, and prepares local data:
-  - Default (basic): generic symbol bank (~1.1 MB) + owner handwriting style pack
-    'zebornito' (~0.5 MB) from Hugging Face (mbanban/deepcursive-assets, pinned)
-    or $env:DEEPCURSIVE_RELEASE_URL. On download failure, prints the real reason and
+  - Default (basic): generic symbol bank (~1.1 MB) from Hugging Face
+    (mbanban/deepcursive-assets, pinned) or $env:DEEPCURSIVE_RELEASE_URL. On download failure, prints the real reason and
     stops instead of silently downloading 2.9 GB MathWriting (use -FromMathwriting
     explicitly or confirm interactively; SHA-256 failures never fall back).
-  - -NoZebornito:    skip owner handwriting style pack 'zebornito'.
   - -WithModel:      formula model weights + isolated .venv-eval judge environment.
   - -WithScrawler:   clones Levos06/Scrawler-open into <data>\ext\Scrawler-open,
                      runs download_weights.py --bilingual, and runs 'npm ci' in
@@ -31,7 +29,6 @@ param(
     [ValidateSet("m-nosynth", "s-nosynth", "m")]
     [string]$Model = "m-nosynth",
     [switch]$WithScrawler,
-    [switch]$NoZebornito,
     [switch]$WithRemarkable,
     [switch]$WithMcp,
     [switch]$FromMathwriting,
@@ -160,7 +157,6 @@ if ($extras.Count -gt 0) {
 $actions = New-Object System.Collections.Generic.List[string]
 $warnings = New-Object System.Collections.Generic.List[string]
 $usedMathwritingFallback = $false
-$includeZebornito = -not $NoZebornito
 
 Write-Host "DeepCursive setup (Windows)"
 Write-Host "  repo:     $RepoRoot"
@@ -280,31 +276,6 @@ if ((-not $Force) -and (Test-Path $GenericBank)) {
     }
 }
 
-# Owner handwriting style pack 'zebornito' (included by default; opt out with -NoZebornito)
-$ZebBank = Join-Path $DataDir "styles\zebornito\bank.npz"
-Write-Host ""
-if (-not $includeZebornito) {
-    Write-Host "[style] Owner handwriting style 'zebornito': skipped (-NoZebornito)"
-} elseif ($FromMathwriting -or $MathwritingExcerpt -or $usedMathwritingFallback) {
-    Write-Host "[style] Owner handwriting style 'zebornito': skipped (MathWriting-only mode)"
-    $warnings.Add("Skipped style 'zebornito' because MathWriting-only mode was used. Run '.venv\Scripts\deepcursive.exe download-models --with-zebornito' when huggingface.co is reachable.")
-} elseif ((-not $Force) -and (Test-Path $ZebBank)) {
-    Write-Host "[style] Owner handwriting style 'zebornito': already present ($ZebBank)"
-    $actions.Add("style 'zebornito': already present ($(Get-SizeHuman (Join-Path $DataDir 'styles\zebornito')))")
-} else {
-    Write-Host "[style] Owner handwriting style pack 'zebornito'"
-    if ($DryRun) {
-        Write-Host "  [dry-run] $VenvDc download-models --with-zebornito --dest '$DataDir'"
-        $actions.Add("style 'zebornito': would download")
-    } else {
-        $zebArgs = @("download-models", "--with-zebornito", "--dest", $DataDir)
-        if ($Force) { $zebArgs += "--force" }
-        & $VenvDc @zebArgs
-        if ($LASTEXITCODE -ne 0) { throw "downloading style 'zebornito' failed (fix the error above or pass -NoZebornito)" }
-        $actions.Add("style 'zebornito': ready ($(Get-SizeHuman (Join-Path $DataDir 'styles\zebornito')))")
-    }
-}
-
 # 3. Optional -WithModel
 Write-Host ""
 if ($WithModel) {
@@ -392,9 +363,6 @@ Write-Host ""
 Write-Host "Licenses:"
 Write-Host "  - DeepCursive code:              MIT License (LICENSE)"
 Write-Host "  - MathWriting & generic symbols: CC BY-NC-SA 4.0 (non-commercial only)"
-if ($includeZebornito -and (-not $FromMathwriting) -and (-not $MathwritingExcerpt) -and (-not $usedMathwritingFallback)) {
-    Write-Host "  - Style 'zebornito':             Author's personal handwriting with transcriptions, shared with permission"
-}
 if ($WithModel) {
     Write-Host "  - Formula model weights:         CC BY-NC-SA 4.0 (non-commercial only)"
     Write-Host "  - TexTeller judge (.venv-eval):  Apache-2.0"
@@ -405,9 +373,6 @@ if ($WithScrawler) {
 Write-Host ""
 Write-Host "Next command to render a sample PDF:"
 Write-Host "  .venv\Scripts\deepcursive.exe render examples\primjer.md -o outputs\primjer.pdf --verbose"
-if ($includeZebornito -and (-not $FromMathwriting) -and (-not $MathwritingExcerpt) -and (-not $usedMathwritingFallback)) {
-    Write-Host "  .venv\Scripts\deepcursive.exe render examples\primjer.md -o outputs\primjer-zebornito.pdf --style zebornito --verbose"
-}
 if ($WithMcp) {
     Write-Host ""
     Write-Host "Connect with Claude (MCP):"

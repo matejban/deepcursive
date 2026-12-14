@@ -100,14 +100,6 @@ def _populate_fake_release(release_dir: Path, synthetic_bank: SymbolBank) -> dic
             "styles/generic/LICENSE.txt": b"CC BY-NC-SA 4.0\n",
         },
     )
-    sums[ASSETS["zebornito"].filename] = _make_tar_gz(
-        release_dir / ASSETS["zebornito"].filename,
-        {
-            "styles/zebornito/bank.npz": bank_bytes,
-            "styles/zebornito/meta.json": b'{"version": 2, "kind": "personal", "name": "zebornito"}\n',
-            "styles/zebornito/LICENSE.txt": b"Author's personal handwriting with transcriptions\n",
-        },
-    )
     lines = [f"{digest}  {name}\n" for name, digest in sums.items()]
     (release_dir / CHECKSUMS_FILENAME).write_text("".join(lines), encoding="utf-8")
     return sums
@@ -126,7 +118,7 @@ def test_download_models_cli_list(capsys):
     out = capsys.readouterr().out
     assert "s-nosynth" in out
     assert "generic-symbols" in out
-    assert "zebornito" in out
+    assert "zebornito" not in out
     assert "CC BY-NC-SA 4.0" in out
 
 
@@ -206,7 +198,7 @@ def test_download_via_file_url_env_and_prebuilt_generic_bank(
     assert pdf.is_file() and pdf.stat().st_size > 200
 
 
-def test_download_model_m_and_zebornito_checkpoint_fallback(
+def test_download_model_m_checkpoint_fallback(
     tmp_path: Path, synthetic_bank: SymbolBank, monkeypatch: pytest.MonkeyPatch
 ):
     release_dir = tmp_path / "release"
@@ -215,10 +207,9 @@ def test_download_model_m_and_zebornito_checkpoint_fallback(
     monkeypatch.setenv("DEEPCURSIVE_DATA", str(dest))
     monkeypatch.delenv("DEEPCURSIVE_FORMULA_CHECKPOINT", raising=False)
 
-    rc = cli.main(["download-models", "--model", "m", "--with-zebornito", "--base-url", str(release_dir)])
+    rc = cli.main(["download-models", "--model", "m", "--base-url", str(release_dir)])
     assert rc == 0
     assert (dest / "runs" / "full-v2-m" / "last.pt").is_file()
-    assert (dest / "styles" / "zebornito" / "bank.npz").is_file()
     # When only model M is installed, resolve_checkpoint_path picks it automatically.
     assert resolve_checkpoint_path() == dest / "runs" / "full-v2-m" / "last.pt"
 
@@ -295,8 +286,8 @@ def test_existing_style_files_require_force_before_overwrite(
     dest = tmp_path / "data"
     _populate_fake_release(release_dir, synthetic_bank)
 
-    # Pre-populate styles/zebornito with user's existing text style files (no bank.npz).
-    zeb_dir = dest / "styles" / "zebornito"
+    # Pre-populate styles/generic with the user's existing files (no bank.npz).
+    zeb_dir = dest / "styles" / "generic"
     zeb_dir.mkdir(parents=True)
     existing_meta = zeb_dir / "meta.json"
     existing_meta.write_text('{"custom": true}\n', encoding="utf-8")
@@ -304,29 +295,29 @@ def test_existing_style_files_require_force_before_overwrite(
     existing_lines.write_text('{"id": "mine:1"}\n', encoding="utf-8")
 
     # Without --force: refuses to overwrite and leaves files intact.
-    rc = cli.main(["download-models", "--with-zebornito", "--dest", str(dest), "--base-url", str(release_dir)])
+    rc = cli.main(["download-models", "--symbols", "--dest", str(dest), "--base-url", str(release_dir)])
     assert rc == 1
     err = capsys.readouterr().err
     assert "--force" in err
-    assert "zebornito" in err
+    assert "generic" in err
     assert existing_meta.read_text(encoding="utf-8") == '{"custom": true}\n'
     assert not (zeb_dir / "bank.npz").exists()
 
     # With --force: warns to stderr and overwrites.
     rc_force = cli.main(
-        ["download-models", "--with-zebornito", "--dest", str(dest), "--base-url", str(release_dir), "--force"]
+        ["download-models", "--symbols", "--dest", str(dest), "--base-url", str(release_dir), "--force"]
     )
     assert rc_force == 0
     captured = capsys.readouterr()
     assert "warning: overwriting existing style files" in captured.err
     assert (zeb_dir / "bank.npz").is_file()
-    assert json.loads(existing_meta.read_text(encoding="utf-8"))["name"] == "zebornito"
+    assert json.loads(existing_meta.read_text(encoding="utf-8"))["source"] == "mathwriting-2024/symbols"
     # Existing unrelated files are never deleted.
     assert existing_lines.is_file()
 
     # Re-running without --force after installation does not overwrite and mentions --force.
     existing_meta.write_text('{"local_edit": true}\n', encoding="utf-8")
-    rc_again = cli.main(["download-models", "--with-zebornito", "--dest", str(dest), "--base-url", str(release_dir)])
+    rc_again = cli.main(["download-models", "--symbols", "--dest", str(dest), "--base-url", str(release_dir)])
     assert rc_again == 0
     out_again = capsys.readouterr().out
     assert "already present" in out_again
@@ -429,10 +420,10 @@ def test_safe_extract_tar_rejects_traversal_symlinks_and_no_overwrite(tmp_path: 
 
     # 4. overwrite=False refuses existing file
     good = tmp_path / "good.tar.gz"
-    _make_tar_gz(good, {"styles/zebornito/meta.json": b'{"name": "zebornito"}\n'})
-    safe_extract_tar(good, dest, "styles/zebornito", overwrite=False)
+    _make_tar_gz(good, {"styles/example/meta.json": b'{"name": "example"}\n'})
+    safe_extract_tar(good, dest, "styles/example", overwrite=False)
     with pytest.raises(DownloadError, match="--force"):
-        safe_extract_tar(good, dest, "styles/zebornito", overwrite=False)
+        safe_extract_tar(good, dest, "styles/example", overwrite=False)
 
 
 def test_download_via_mocked_gh_cli(
@@ -566,10 +557,17 @@ def test_style_packs_default_to_pinned_hub_assets(tmp_path: Path, synthetic_bank
     monkeypatch.setattr(md, "DEFAULT_ASSETS_URL", str(mirror))
     monkeypatch.setattr("shutil.which", lambda _: None)  # gh must not be needed
     dest = tmp_path / "data"
-    rc = cli.main(["download-models", "--symbols", "--with-zebornito", "--dest", str(dest)])
+    rc = cli.main(["download-models", "--symbols", "--dest", str(dest)])
     assert rc == 0, capsys.readouterr().err
     assert (dest / "styles" / "generic" / "bank.npz").is_file()
-    assert (dest / "styles" / "zebornito" / "bank.npz").is_file()
+
+
+def test_owner_style_pack_is_no_longer_distributed(tmp_path: Path):
+    assert "zebornito" not in ASSETS
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["download-models", "--with-zebornito", "--dest", str(tmp_path / "data")])
+    assert exc.value.code == 2
+    assert not (tmp_path / "data").exists()
 
 
 def test_legacy_models_fail_clearly_without_explicit_source(tmp_path: Path, capsys):

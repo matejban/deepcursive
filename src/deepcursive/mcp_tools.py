@@ -1821,7 +1821,7 @@ def create_mcp_server(
         tekst: str | None = None,
         grid: bool | None = None,
     ) -> Any:
-        """Render Markdown or LaTeX notes into a handwritten vector PDF or reMarkable .rmdoc and return a PNG preview of page 1. Pass inline text in 'dokument' OR an existing file path in 'putanja'. Options: stil (e.g. 'generic', 'zebornito', or a style from popis_stilova), izgled/layout ('airy'|'compact'), sjeme/seed, format ('pdf'|'rmdoc'), formule ('mathtext'|'model'), znakovi ('bank'|'scrawler'), grid, slant, izlaz.
+        """Render Markdown or LaTeX notes into a handwritten vector PDF or reMarkable .rmdoc and return a PNG preview of page 1. Pass inline text in 'dokument' OR an existing file path in 'putanja'. Options: stil (e.g. 'generic', or a style from popis_stilova), izgled/layout ('airy'|'compact'), sjeme/seed, format ('pdf'|'rmdoc'), formule ('mathtext'|'model'), znakovi ('bank'|'scrawler'), grid, slant, izlaz.
         Pretvori Markdown ili LaTeX bilješke (izravno tekst u 'dokument' ili putanju u 'putanja') u rukopisni PDF ili .rmdoc, vrati putanju, broj stranica, upozorenja i sliku prve stranice."""
         if not is_real_mcp:
             return napisi(

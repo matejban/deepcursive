@@ -22,7 +22,7 @@ Requires Scrawler and its weights plus an installed text style
 ink. Nothing personal leaves the machine; ``--out`` should be outside git.
 
 Example:
-    .venv/bin/python scripts/calibrate_case_geometry.py --style zebornito \\
+    .venv/bin/python scripts/calibrate_case_geometry.py --style <your-style> \\
         --segments 600 --samples 2 --out outputs/text-render/case-geometry
     .venv/bin/python scripts/calibrate_case_geometry.py \\
         --from-raw outputs/text-render/case-geometry/raw.json --out outputs/text-render/case-geometry
@@ -379,7 +379,7 @@ def generate(args: argparse.Namespace) -> dict:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--style", default="zebornito")
+    ap.add_argument("--style", required=True)
     ap.add_argument("--segments", type=int, default=400)
     ap.add_argument("--samples", type=int, default=2, help="independent samples (seeds) per segment")
     ap.add_argument("--batch", type=int, default=8)

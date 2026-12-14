@@ -21,12 +21,10 @@
       "hero.pill4": "100 % lokalno, bez clouda",
       "hero.quickLabel": "Brzi početak (macOS / Linux)",
       "hero.tabMmi": "MMI DZ2 (10 str.)",
-      "hero.tabZebornito": "zebornito",
       "hero.tabZadaca": "Tablica & align",
       "hero.tabCursive": "Vezani tekst",
       "hero.tabGrid": "Kockice (--grid)",
       "hero.capMmi": "Prava FER zadaća (MMI DZ2, str. 4) — ručno crtani graf, formule i crvena tinta",
-      "hero.capZebornito": "Vlasnikov rukopis zebornito — Markdown s formulama i dijakriticima",
       "hero.capZadaca": "LaTeX zadaća (str. 3) — ručno crtana tablica i align jednadžbe",
       "hero.capCursive": "Vezani tekst (--text-engine model) s formulama na istoj stranici",
       "hero.capGrid": "Prozračni izgled na reMarkable kockastom papiru (52 px)",
@@ -58,9 +56,6 @@
       "gallery.hwP4": "Ručno crtani graf + PDE",
       "gallery.hwP5": "Difuzija topline (graf)",
       "gallery.hwP8": "Tablica i parametri",
-      "gallery.g1Title": "Osobni rukopis (zebornito)",
-      "gallery.g1Body":
-        "Uključen u osnovni setup.sh — radi odmah bez treniranja, uključujući č ć š ž đ i formule.",
       "gallery.g2Title": "LaTeX zadaća: tablice i align",
       "gallery.g2Body":
         "Cijela zadaća od 14 stranica s ručno crtanim tablicama, numeriranim jednadžbama, makroima i fusnotama.",
@@ -70,20 +65,20 @@
       "gallery.g4Title": "Prozračni izgled + kockice",
       "gallery.g4Body":
         "Poravnato na reMarkable mrežu (airy / compact, podesiv nagib --slant i --grid).",
-      "gallery.g5Title": "Usporedba motora formula",
+      "gallery.g5Title": "Neuronski model formula",
       "gallery.g5Body":
-        "Generička banka, Scrawlerovi znakovi u stilu pisca iz jednog retka i neuronski model M.",
+        "Formule koje piše neuronski model M umjesto slaganja simbola iz generičke banke.",
       "gallery.g6Title": "Uredivi reMarkable .rmdoc",
       "gallery.g6Body":
         "Izvezi izravno kao reMarkable bilježnicu u kojoj na tabletu možeš brisati, pomicati i dopisivati poteze.",
       "mcp.kicker": "Vodič korak po korak",
       "mcp.title": "Kako postaviti DeepCursive MCP poslužitelj",
       "mcp.lead":
-        "Odaberi svoj operativni sustav, MCP klijent i željene dodatke — naredbe ispod ažuriraju se automatski. Osnovni paketi stilova (~1,6 MB podataka, plus Python .venv) rade odmah bez GPU-a i bez prijave na Hugging Face.",
+        "Odaberi svoj operativni sustav, MCP klijent i željene dodatke — naredbe ispod ažuriraju se automatski. Osnovna banka simbola (~1,1 MB podataka, plus Python .venv) rade odmah bez GPU-a i bez prijave na Hugging Face.",
       "mcp.osLabel": "1. Operativni sustav",
       "mcp.clientLabel": "2. MCP klijent",
       "mcp.addonsLabel": "3. Komponente za instalaciju",
-      "mcp.addonBase": "Obavezno: MCP poslužitelj + generički stil + zebornito (~1,6 MB stilova)",
+      "mcp.addonBase": "Obavezno: MCP poslužitelj + generički stil (~1,1 MB)",
       "mcp.addonScrawler": "Vezani tekst + osobni znakovi formula iz jednog retka",
       "mcp.addonModel": "Neuronski model formula M (~110 MB) + sudac TexTeller",
       "mcp.addonRm": "Izvoz u uredivi reMarkable .rmdoc (rmscene)",
@@ -98,7 +93,7 @@
       "mcp.prompt1Text": "„Provjeri stanje DeepCursive MCP-a i izlistaj dostupne stilove rukopisa.”",
       "mcp.prompt2Tag": "Prvi rukopisni PDF",
       "mcp.prompt2Text":
-        "„Napiši kratki šalabahter iz Shannonove entropije s formulama i pretvori ga u PDF stilom zebornito na kockastom papiru.”",
+        "„Napiši kratki šalabahter iz Shannonove entropije s formulama i pretvori ga u PDF na kockastom papiru.”",
       "tools.kicker": "Što AI dobiva na raspolaganje",
       "tools.title": "5 lokalnih MCP alata",
       "tools.lead":
@@ -113,7 +108,7 @@
       "tools.t2Desc":
         "Stvara osobni profil rukopisa iz tvojih bilješki (reMarkable PDF, .rm, .rmdoc, InkML, Xournal++ .xopp) ili jednog uzornog retka.",
       "tools.t3Desc":
-        "Izlistava sve instalirane stilove pod DEEPCURSIVE_DATA/styles/ (generičke, zebornito i tvoje osobne stilove s brojem simbola i redaka).",
+        "Izlistava sve instalirane stilove pod DEEPCURSIVE_DATA/styles/ (generičke i tvoje osobne stilove s brojem simbola i redaka).",
       "tools.t4Desc":
         "Provjerava detalje konkretnog stila: banku simbola, izrezane retke i napredak pozadinskog generiranja Scrawlerovih znakova formula.",
       "tools.t5Desc":
@@ -149,8 +144,8 @@
       "lic.l3Title": "Scrawler-open težine",
       "lic.l3Body": "Preuzima se s izvora uz --with-scrawler (kod Apache-2.0, težine/BRUSH nekomercijalno).",
       "lic.authorTag": "Dopuštenje autora",
-      "lic.l4Title": "Stil zebornito",
-      "lic.l4Body": "Osobni rukopis autora projekta, podijeljen uz izričito dopuštenje za korištenje.",
+      "lic.l4Title": "Primjer MMI zadaće",
+      "lic.l4Body": "Napisan osobnim rukopisom autora i prikazan uz autorovo dopuštenje. Taj rukopis nije dio projekta i ne može se preuzeti.",
       "footer.by": "studentski projekt s FER-a",
     },
     en: {
@@ -174,12 +169,10 @@
       "hero.pill4": "100% local, zero cloud",
       "hero.quickLabel": "Quick start (macOS / Linux)",
       "hero.tabMmi": "MMI HW2 (10 pp.)",
-      "hero.tabZebornito": "zebornito",
       "hero.tabZadaca": "Tables & align",
       "hero.tabCursive": "Cursive text",
       "hero.tabGrid": "Grid (--grid)",
       "hero.capMmi": "Real FER university homework (MMI HW2, p. 4) — hand-drawn plot, PDEs & red ink",
-      "hero.capZebornito": "Owner handwriting zebornito — Markdown with formulas and diacritics",
       "hero.capZadaca": "LaTeX homework (p. 3) — hand-drawn table and aligned equations",
       "hero.capCursive": "Connected cursive (--text-engine model) mixed with formulas",
       "hero.capGrid": "Airy layout aligned to the reMarkable 52 px squared grid",
@@ -211,9 +204,6 @@
       "gallery.hwP4": "Hand-drawn plot + PDE",
       "gallery.hwP5": "Heat diffusion plot",
       "gallery.hwP8": "Table & parameters",
-      "gallery.g1Title": "Personal style (zebornito)",
-      "gallery.g1Body":
-        "Bundled with default setup.sh — works immediately with no training, including č ć š ž đ and math.",
       "gallery.g2Title": "LaTeX homework: tables & align",
       "gallery.g2Body":
         "Full 14-page LaTeX assignment with hand-drawn tables, numbered equations, custom macros, and footnotes.",
@@ -223,20 +213,20 @@
       "gallery.g4Title": "Airy layout + squared grid",
       "gallery.g4Body":
         "Aligned to the reMarkable grid (airy / compact presets, configurable --slant and --grid).",
-      "gallery.g5Title": "Formula engine comparison",
+      "gallery.g5Title": "Neural formula model",
       "gallery.g5Body":
-        "Generic symbol bank, Scrawler one-line writer glyphs, and the neural formula model M.",
+        "Formulas written by the neural model M instead of assembled from the generic symbol bank.",
       "gallery.g6Title": "Editable reMarkable .rmdoc",
       "gallery.g6Body":
         "Export straight to a reMarkable notebook where every stroke can be erased, moved, or annotated on tablet.",
       "mcp.kicker": "Step-by-step guide",
       "mcp.title": "How to set up the DeepCursive MCP server",
       "mcp.lead":
-        "Pick your OS, MCP client, and optional add-ons — all commands below update live. The default style packs (~1.6 MB data download, plus Python .venv) run immediately on CPU without GPU or Hugging Face login.",
+        "Pick your OS, MCP client, and optional add-ons — all commands below update live. The default symbol bank (~1.1 MB data download, plus Python .venv) run immediately on CPU without GPU or Hugging Face login.",
       "mcp.osLabel": "1. Operating system",
       "mcp.clientLabel": "2. MCP client",
       "mcp.addonsLabel": "3. Optional components",
-      "mcp.addonBase": "Included: MCP server + generic style + zebornito (~1.6 MB packs)",
+      "mcp.addonBase": "Included: MCP server + generic style (~1.1 MB)",
       "mcp.addonScrawler": "Connected cursive + one-line personal formula glyphs",
       "mcp.addonModel": "Neural formula model M (~110 MB) + TexTeller judge",
       "mcp.addonRm": "Editable reMarkable .rmdoc export (rmscene)",
@@ -251,7 +241,7 @@
       "mcp.prompt1Text": "“Check DeepCursive MCP status and list all available handwriting styles.”",
       "mcp.prompt2Tag": "First handwritten PDF",
       "mcp.prompt2Text":
-        "“Write a short Shannon entropy cheat sheet with formulas and render it as a PDF in style zebornito on squared paper.”",
+        "“Write a short Shannon entropy cheat sheet with formulas and render it as a PDF on squared paper.”",
       "tools.kicker": "Exposed to your AI assistant",
       "tools.title": "5 local MCP tools",
       "tools.lead":
@@ -266,7 +256,7 @@
       "tools.t2Desc":
         "Creates a personal handwriting profile from existing notes (reMarkable PDF, .rm, .rmdoc, InkML, Xournal++ .xopp) or a single sample line.",
       "tools.t3Desc":
-        "Lists all installed handwriting styles under DEEPCURSIVE_DATA/styles/ (generic, zebornito, and your custom styles with symbol/line counts).",
+        "Lists all installed handwriting styles under DEEPCURSIVE_DATA/styles/ (generic and your custom styles with symbol/line counts).",
       "tools.t4Desc":
         "Reports status for a specific style: symbol bank counts, cut lines, and background Scrawler glyph generation progress.",
       "tools.t5Desc":
@@ -302,8 +292,8 @@
       "lic.l3Title": "Scrawler-open weights",
       "lic.l3Body": "Fetched from upstream via --with-scrawler (code Apache-2.0, weights/BRUSH non-commercial).",
       "lic.authorTag": "Author permission",
-      "lic.l4Title": "zebornito style",
-      "lic.l4Body": "Personal handwriting of the project author, shared with explicit permission.",
+      "lic.l4Title": "MMI homework example",
+      "lic.l4Body": "Written in the author's personal handwriting and shown with the author's permission. That handwriting is not part of the project and cannot be downloaded.",
       "footer.by": "a student project from FER (Zagreb)",
     },
   };
@@ -313,11 +303,6 @@
       img: "/showcase/mmi-dz2-p4.png",
       pdf: "/showcase/mmi-dz2.pdf",
       capKey: "hero.capMmi",
-    },
-    zebornito: {
-      img: "/gallery/primjer-zebornito-p1.png",
-      pdf: "/gallery/primjer-zebornito.pdf",
-      capKey: "hero.capZebornito",
     },
     zadaca: {
       img: "/gallery/zadaca-tex-p3.png",
@@ -369,7 +354,7 @@
   }
 
   function updatePreview() {
-    const item = PREVIEWS[state.preview] || PREVIEWS.zebornito;
+    const item = PREVIEWS[state.preview] || PREVIEWS["mmi-dz2"];
     const img = $("#hero-img");
     const cap = $("#hero-caption");
     const pdf = $("#hero-pdf");
@@ -587,7 +572,7 @@
   const heroScreen = $("#hero-screen");
   if (heroScreen) {
     const zoomHero = () => {
-      const item = PREVIEWS[state.preview] || PREVIEWS.zebornito;
+      const item = PREVIEWS[state.preview] || PREVIEWS["mmi-dz2"];
       openLightbox(item.img, t(item.capKey));
     };
     heroScreen.addEventListener("click", zoomHero);

@@ -10,10 +10,17 @@
       "command": ".venv/bin/deepcursive render examples/primjer.md -o docs/gallery/primjer-md.pdf --seed 1 --verbose",
       "mode": "render",
       "input": "examples/primjer.md",
-      "args": ["--seed", "1"],
+      "args": [
+        "--seed",
+        "1"
+      ],
       "pdf": "primjer-md.pdf",
-      "pages": [1],
-      "images": ["primjer-md-p1.png"]
+      "pages": [
+        1
+      ],
+      "images": [
+        "primjer-md-p1.png"
+      ]
     },
     {
       "id": "zadaca-tex",
@@ -23,62 +30,93 @@
       "command": ".venv/bin/deepcursive render examples/zadaca.tex -o docs/gallery/zadaca-tex.pdf --seed 1 --verbose",
       "mode": "render",
       "input": "examples/zadaca.tex",
-      "args": ["--seed", "1"],
+      "args": [
+        "--seed",
+        "1"
+      ],
       "pdf": "zadaca-tex.pdf",
-      "pages": [1, 3, 9],
-      "images": ["zadaca-tex-p1.png", "zadaca-tex-p3.png", "zadaca-tex-p9.png"]
-    },
-    {
-      "id": "primjer-zebornito",
-      "section": "b",
-      "title": "Vlasnikov rukopis zebornito — primjer.md",
-      "description": "Ista prva stranica examples/primjer.md ispisana vlasnikovim rukopisom zebornito (interno stil tinf).",
-      "command": ".venv/bin/deepcursive render examples/primjer.md -o docs/gallery/primjer-zebornito.pdf --style zebornito --seed 1 --verbose",
-      "mode": "render",
-      "input": "examples/primjer.md",
-      "args": ["--style", "zebornito", "--seed", "1"],
-      "pdf": "primjer-zebornito.pdf",
-      "pages": [1],
-      "images": ["primjer-zebornito-p1.png"]
+      "pages": [
+        1,
+        3,
+        9
+      ],
+      "images": [
+        "zadaca-tex-p1.png",
+        "zadaca-tex-p3.png",
+        "zadaca-tex-p9.png"
+      ]
     },
     {
       "id": "izgled-airy-grid",
       "section": "c",
       "title": "Prozračni izgled na kockastom papiru (airy + --grid)",
       "description": "Zadani prozračni izgled (airy, nagib 8,5°) s blagom mrežom kockastog papira (--grid).",
-      "command": ".venv/bin/deepcursive render examples/primjer.md -o docs/gallery/izgled-airy-grid.pdf --style zebornito --layout airy --grid --seed 1",
+      "command": ".venv/bin/deepcursive render examples/primjer.md -o docs/gallery/izgled-airy-grid.pdf --layout airy --grid --seed 1",
       "mode": "render",
       "input": "examples/primjer.md",
-      "args": ["--style", "zebornito", "--layout", "airy", "--grid", "--seed", "1"],
+      "args": [
+        "--layout",
+        "airy",
+        "--grid",
+        "--seed",
+        "1"
+      ],
       "pdf": "izgled-airy-grid.pdf",
-      "pages": [1],
-      "images": ["izgled-airy-grid-p1.png"]
+      "pages": [
+        1
+      ],
+      "images": [
+        "izgled-airy-grid-p1.png"
+      ]
     },
     {
       "id": "izgled-compact-uspravno",
       "section": "c",
       "title": "Zbijeni, uspravni izgled (--layout compact --slant 0)",
       "description": "Kompaktna varijanta bez nagiba i bez mreže — više sadržaja po stranici.",
-      "command": ".venv/bin/deepcursive render examples/primjer.md -o docs/gallery/izgled-compact-uspravno.pdf --style zebornito --layout compact --slant 0 --seed 1",
+      "command": ".venv/bin/deepcursive render examples/primjer.md -o docs/gallery/izgled-compact-uspravno.pdf --layout compact --slant 0 --seed 1",
       "mode": "render",
       "input": "examples/primjer.md",
-      "args": ["--style", "zebornito", "--layout", "compact", "--slant", "0", "--seed", "1"],
+      "args": [
+        "--layout",
+        "compact",
+        "--slant",
+        "0",
+        "--seed",
+        "1"
+      ],
       "pdf": "izgled-compact-uspravno.pdf",
-      "pages": [1],
-      "images": ["izgled-compact-uspravno-p1.png"]
+      "pages": [
+        1
+      ],
+      "images": [
+        "izgled-compact-uspravno-p1.png"
+      ]
     },
     {
       "id": "izgled-nagib-grid",
       "section": "c",
       "title": "Jači nagib rukopisa (--slant 15 --grid)",
       "description": "Izraženiji desni nagib od 15° na kockastom papiru; nagib je dio rasporeda pa prijelomi redaka prate stvarnu širinu tinte.",
-      "command": ".venv/bin/deepcursive render examples/primjer.md -o docs/gallery/izgled-nagib-grid.pdf --style zebornito --layout airy --slant 15 --grid --seed 1",
+      "command": ".venv/bin/deepcursive render examples/primjer.md -o docs/gallery/izgled-nagib-grid.pdf --layout airy --slant 15 --grid --seed 1",
       "mode": "render",
       "input": "examples/primjer.md",
-      "args": ["--style", "zebornito", "--layout", "airy", "--slant", "15", "--grid", "--seed", "1"],
+      "args": [
+        "--layout",
+        "airy",
+        "--slant",
+        "15",
+        "--grid",
+        "--seed",
+        "1"
+      ],
       "pdf": "izgled-nagib-grid.pdf",
-      "pages": [1],
-      "images": ["izgled-nagib-grid-p1.png"]
+      "pages": [
+        1
+      ],
+      "images": [
+        "izgled-nagib-grid-p1.png"
+      ]
     },
     {
       "id": "generic-1",
@@ -88,7 +126,12 @@
       "command": ".venv/bin/deepcursive render examples/primjer.md -o docs/gallery/generic-1.pdf --style generic-1 --seed 1",
       "mode": "render",
       "input": "examples/primjer.md",
-      "args": ["--style", "generic-1", "--seed", "1"],
+      "args": [
+        "--style",
+        "generic-1",
+        "--seed",
+        "1"
+      ],
       "pdf": "generic-1.pdf",
       "pages": [],
       "images": []
@@ -101,7 +144,12 @@
       "command": ".venv/bin/deepcursive render examples/primjer.md -o docs/gallery/generic-2.pdf --style generic-2 --seed 1",
       "mode": "render",
       "input": "examples/primjer.md",
-      "args": ["--style", "generic-2", "--seed", "1"],
+      "args": [
+        "--style",
+        "generic-2",
+        "--seed",
+        "1"
+      ],
       "pdf": "generic-2.pdf",
       "pages": [],
       "images": []
@@ -114,7 +162,12 @@
       "command": ".venv/bin/deepcursive render examples/primjer.md -o docs/gallery/generic-3.pdf --style generic-3 --seed 1",
       "mode": "render",
       "input": "examples/primjer.md",
-      "args": ["--style", "generic-3", "--seed", "1"],
+      "args": [
+        "--style",
+        "generic-3",
+        "--seed",
+        "1"
+      ],
       "pdf": "generic-3.pdf",
       "pages": [],
       "images": []
@@ -127,7 +180,12 @@
       "command": ".venv/bin/deepcursive render examples/primjer.md -o docs/gallery/generic-4.pdf --style generic-4 --seed 1",
       "mode": "render",
       "input": "examples/primjer.md",
-      "args": ["--style", "generic-4", "--seed", "1"],
+      "args": [
+        "--style",
+        "generic-4",
+        "--seed",
+        "1"
+      ],
       "pdf": "generic-4.pdf",
       "pages": [],
       "images": []
@@ -140,7 +198,12 @@
       "command": ".venv/bin/deepcursive render examples/primjer.md -o docs/gallery/generic-5.pdf --style generic-5 --seed 1",
       "mode": "render",
       "input": "examples/primjer.md",
-      "args": ["--style", "generic-5", "--seed", "1"],
+      "args": [
+        "--style",
+        "generic-5",
+        "--seed",
+        "1"
+      ],
       "pdf": "generic-5.pdf",
       "pages": [],
       "images": []
@@ -155,13 +218,65 @@
       "kind": "strip_stack",
       "width": 1100,
       "panels": [
-        {"label": "generic-1", "pdf": "generic-1.pdf", "page": 1, "crop_frac": [0.04, 0.22, 0.96, 0.46]},
-        {"label": "generic-2", "pdf": "generic-2.pdf", "page": 1, "crop_frac": [0.04, 0.22, 0.96, 0.46]},
-        {"label": "generic-3", "pdf": "generic-3.pdf", "page": 1, "crop_frac": [0.04, 0.22, 0.96, 0.46]},
-        {"label": "generic-4", "pdf": "generic-4.pdf", "page": 1, "crop_frac": [0.04, 0.22, 0.96, 0.46]},
-        {"label": "generic-5", "pdf": "generic-5.pdf", "page": 1, "crop_frac": [0.04, 0.22, 0.96, 0.46]}
+        {
+          "label": "generic-1",
+          "pdf": "generic-1.pdf",
+          "page": 1,
+          "crop_frac": [
+            0.04,
+            0.22,
+            0.96,
+            0.46
+          ]
+        },
+        {
+          "label": "generic-2",
+          "pdf": "generic-2.pdf",
+          "page": 1,
+          "crop_frac": [
+            0.04,
+            0.22,
+            0.96,
+            0.46
+          ]
+        },
+        {
+          "label": "generic-3",
+          "pdf": "generic-3.pdf",
+          "page": 1,
+          "crop_frac": [
+            0.04,
+            0.22,
+            0.96,
+            0.46
+          ]
+        },
+        {
+          "label": "generic-4",
+          "pdf": "generic-4.pdf",
+          "page": 1,
+          "crop_frac": [
+            0.04,
+            0.22,
+            0.96,
+            0.46
+          ]
+        },
+        {
+          "label": "generic-5",
+          "pdf": "generic-5.pdf",
+          "page": 1,
+          "crop_frac": [
+            0.04,
+            0.22,
+            0.96,
+            0.46
+          ]
+        }
       ],
-      "images": ["generic-1-5-usporedba.png"]
+      "images": [
+        "generic-1-5-usporedba.png"
+      ]
     },
     {
       "id": "formule-genericki",
@@ -171,38 +286,17 @@
       "command": ".venv/bin/deepcursive render examples/formule.md -o docs/gallery/formule-genericki.pdf --seed 1",
       "mode": "render",
       "input": "examples/formule.md",
-      "args": ["--seed", "1"],
-      "pdf": "formule-genericki.pdf",
-      "pages": [1],
-      "images": ["formule-genericki-p1.png"]
-    },
-    {
-      "id": "formule-scrawler",
-      "section": "e",
-      "title": "Formule — znakovi u stilu pisca iz jednog retka (Scrawler)",
-      "description": "Istih šest formula gdje znakove generira difuzijski model Scrawler iz samo jednog referentnog retka stila zebornito, uz provjeru sucem.",
-      "command": ".venv/bin/deepcursive render examples/formule.md -o docs/gallery/formule-scrawler.pdf --glyph-source scrawler --scrawler-ref zebornito --seed 1",
-      "mode": "render",
-      "input": "examples/formule.md",
-      "args": ["--glyph-source", "scrawler", "--scrawler-ref", "zebornito", "--seed", "1"],
-      "pdf": "formule-scrawler.pdf",
-      "pages": [1],
-      "images": ["formule-scrawler-p1.png"]
-    },
-    {
-      "id": "formule-usporedba-scrawler",
-      "section": "e",
-      "title": "Usporedba: generički znakovi vs. znakovi u stilu pisca iz jednog retka",
-      "description": "Isti niz formula jedan uz drugi: lijevo generički simboli, desno znakovi generirani u rukopisu pisca iz jednog uzorka.",
-      "command": ".venv/bin/deepcursive render examples/formule.md -o docs/gallery/formule-scrawler.pdf --glyph-source scrawler --scrawler-ref zebornito --seed 1",
-      "mode": "montage",
-      "kind": "side_by_side",
-      "width": 1150,
-      "panels": [
-        {"label": "Generički simboli (--glyph-source bank)", "image": "formule-genericki-p1.png", "crop_frac": [0.04, 0.04, 0.96, 0.72]},
-        {"label": "Znakovi pisca iz 1 retka (--glyph-source scrawler)", "image": "formule-scrawler-p1.png", "crop_frac": [0.04, 0.04, 0.96, 0.72]}
+      "args": [
+        "--seed",
+        "1"
       ],
-      "images": ["formule-usporedba-scrawler.png"]
+      "pdf": "formule-genericki.pdf",
+      "pages": [
+        1
+      ],
+      "images": [
+        "formule-genericki-p1.png"
+      ]
     },
     {
       "id": "formule-model",
@@ -212,35 +306,56 @@
       "command": ".venv/bin/deepcursive render examples/formule.md -o docs/gallery/formule-model.pdf --engine model --seed 1 --verbose",
       "mode": "render",
       "input": "examples/formule.md",
-      "args": ["--engine", "model", "--seed", "1"],
+      "args": [
+        "--engine",
+        "model",
+        "--seed",
+        "1"
+      ],
       "pdf": "formule-model.pdf",
-      "pages": [1],
-      "images": ["formule-model-p1.png"]
+      "pages": [
+        1
+      ],
+      "images": [
+        "formule-model-p1.png"
+      ]
     },
     {
       "id": "vezani-tekst-primjer",
       "section": "g",
-      "title": "Vezani tekst (--text-engine model) — primjer.md (uskoro u main)",
-      "description": "Povezani pisani rukopis generiran tekstualnim modelom u stilu zebornito uz formule na kockastom papiru (grana feat/text-render, uskoro u main).",
-      "command": ".venv/bin/deepcursive render examples/primjer.md -o outputs/vezani-primjer.pdf --style zebornito --text-engine model --grid",
+      "title": "Vezani tekst (--text-engine model) — primjer.md",
+      "description": "Povezani pisani rukopis generiran tekstualnim modelom prema javnom piscu iz skupa CROHME (crohme-j025), uz generičke formule na kockastom papiru.",
+      "command": ".venv/bin/deepcursive render examples/primjer.md -o outputs/vezani-primjer.pdf --text-engine model --text-style crohme-j025 --grid --seed 1",
       "mode": "static",
-      "source_pdf": "~/projekti/deepcursive-wt/text-render/outputs/text-render/v4/primjer.pdf",
+      "source_pdf": "~/projekti/deepcursive/outputs/text-render/generic/primjer.pdf",
       "pdf": "vezani-tekst-primjer.pdf",
-      "source_images": ["~/projekti/deepcursive-wt/text-render/outputs/text-render/v4/primjer-p-2.png"],
-      "images": ["vezani-tekst-primjer-p2.png"]
+      "source_images": [
+        "~/projekti/deepcursive/outputs/text-render/generic/primjer-p2.png"
+      ],
+      "images": [
+        "vezani-tekst-primjer-p2.png"
+      ]
     },
     {
       "id": "remarkable-rmdoc",
       "section": "h",
       "title": "Izvoz za reMarkable (.rmdoc, uredivi potezi)",
       "description": "Izravni izvoz u reMarkable v6 bilježnicu (.rmdoc) s uredivim potezima olovke Fineliner; slika je rekonstruirana čitanjem poteza natrag iz .rmdoc arhive.",
-      "command": ".venv/bin/deepcursive render examples/primjer.md -o docs/gallery/primjer-remarkable.rmdoc --style zebornito --grid --seed 1",
+      "command": ".venv/bin/deepcursive render examples/primjer.md -o docs/gallery/primjer-remarkable.rmdoc --grid --seed 1",
       "mode": "rmdoc",
       "input": "examples/primjer.md",
-      "args": ["--style", "zebornito", "--grid", "--seed", "1"],
+      "args": [
+        "--grid",
+        "--seed",
+        "1"
+      ],
       "rmdoc": "primjer-remarkable.rmdoc",
-      "pages": [1],
-      "images": ["primjer-remarkable-p1.png"]
+      "pages": [
+        1
+      ],
+      "images": [
+        "primjer-remarkable-p1.png"
+      ]
     },
     {
       "id": "trening-model-formula",
@@ -251,8 +366,12 @@
       "mode": "static",
       "grayscale": false,
       "width": 1200,
-      "source_images": ["~/dojo/98 Prilozi/deepcursive/trening-dosad.png"],
-      "images": ["trening-model-formula.png"]
+      "source_images": [
+        "~/dojo/98 Prilozi/deepcursive/trening-dosad.png"
+      ],
+      "images": [
+        "trening-model-formula.png"
+      ]
     },
     {
       "id": "napredak-modela",
@@ -263,8 +382,20 @@
       "mode": "static",
       "grayscale": false,
       "width": 1200,
-      "source_images": ["docs/gallery/progress/01-validacijski-gubitak.png", "docs/gallery/progress/02-citljivost-po-modelu.png", "docs/gallery/progress/03-pokrivenost-benchmark.png", "docs/gallery/progress/04-personalizacija-teksta.png", "docs/gallery/progress/05-isti-izraz-kroz-generacije.png"],
-      "images": ["progress/01-validacijski-gubitak.png", "progress/02-citljivost-po-modelu.png", "progress/03-pokrivenost-benchmark.png", "progress/04-personalizacija-teksta.png", "progress/05-isti-izraz-kroz-generacije.png"]
+      "source_images": [
+        "docs/gallery/progress/01-validacijski-gubitak.png",
+        "docs/gallery/progress/02-citljivost-po-modelu.png",
+        "docs/gallery/progress/03-pokrivenost-benchmark.png",
+        "docs/gallery/progress/04-personalizacija-teksta.png",
+        "docs/gallery/progress/05-isti-izraz-kroz-generacije.png"
+      ],
+      "images": [
+        "progress/01-validacijski-gubitak.png",
+        "progress/02-citljivost-po-modelu.png",
+        "progress/03-pokrivenost-benchmark.png",
+        "progress/04-personalizacija-teksta.png",
+        "progress/05-isti-izraz-kroz-generacije.png"
+      ]
     }
   ]
 }

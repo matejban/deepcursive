@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# Package model weights, generic symbol bank, and owner handwriting style pack
-# ('zebornito') from the local data/ directory into outputs/release/ for a
+# Package model weights and the generic symbol bank from the local data/ directory into outputs/release/ for a
 # private GitHub Release.
 #
 # Never publishes anything and never modifies data/.
@@ -17,7 +16,6 @@ RELEASE_TAG="${DEEPCURSIVE_RELEASE_TAG:-mcp-beta}"
 RELEASE_REPO="${DEEPCURSIVE_RELEASE_REPO:-matejban/deepcursive}"
 INCLUDE_M=1
 INCLUDE_SYMBOLS=1
-INCLUDE_ZEBORNITO=1
 DRY_RUN=0
 
 usage() {
@@ -36,7 +34,6 @@ Options:
                     (default: matejban/deepcursive)
   --no-m            Skip formula model M (runs/full-v2-m)
   --no-symbols      Skip pre-built generic symbol bank (styles/generic)
-  --no-zebornito    Skip owner handwriting style pack 'zebornito'
   --dry-run         Show what would be packaged without writing archives
   -h, --help        Show this help and exit
 
@@ -44,7 +41,6 @@ Archives produced (when source files are present):
   deepcursive-formula-s-nosynth.tar.gz   Model S (human-only, CC BY-NC-SA 4.0)
   deepcursive-formula-m.tar.gz           Model M (optional, CC BY-NC-SA 4.0)
   deepcursive-generic-symbols.tar.gz     Generic symbol bank (CC BY-NC-SA 4.0)
-  deepcursive-style-zebornito.tar.gz     Owner style 'zebornito' (default, author permission)
   SHA256SUMS.txt                         SHA-256 checksums for all archives
 EOF
 }
@@ -77,10 +73,6 @@ while [[ $# -gt 0 ]]; do
       ;;
     --no-symbols)
       INCLUDE_SYMBOLS=0
-      shift
-      ;;
-    --no-zebornito)
-      INCLUDE_ZEBORNITO=0
       shift
       ;;
     --dry-run)
@@ -158,50 +150,6 @@ Notes:
 - Scrawler-open weights are NOT included in DeepCursive releases; they are
   downloaded directly from upstream (Levos06/Scrawler-open) and carry their
   own non-commercial research restrictions (BRUSH dataset).
-EOF
-}
-
-write_zebornito_license() {
-  local dest="$1"
-  cat >"$dest" <<'EOF'
-License Notice — DeepCursive Owner Handwriting Style Pack ('zebornito')
-=======================================================================
-
-Artifact: Owner handwriting style pack 'zebornito' (symbol bank + text style
-          reference lines with transcriptions + Croatian diacritics)
-
-Author: the DeepCursive project author
-Origin: Extracted from the author's own handwritten notes (not derived from
-        Google MathWriting).
-
-Contents & Permission:
-- This pack contains the author's personal handwriting strokes together with
-  their reference transcriptions.
-- The author has explicitly permitted sharing this handwriting
-  style pack and its transcriptions with DeepCursive users.
-- Keep this attribution notice if redistributed.
-- Note: When DeepCursive renders symbols missing from 'zebornito', it falls
-  back to the generic MathWriting-derived bank (CC BY-NC-SA 4.0, non-commercial).
-EOF
-}
-
-write_zebornito_readme() {
-  local dest="$1"
-  cat >"$dest" <<'EOF'
-DeepCursive Style Pack: zebornito
-=================================
-
-This directory contains the DeepCursive author's personal handwriting style
-pack named 'zebornito' (formula/text symbol bank + reference lines with
-transcriptions + Croatian diacritic marks).
-
-The author has explicitly permitted sharing these handwriting strokes and
-transcriptions for use with DeepCursive.
-
-Usage:
-  deepcursive render notes.md -o notes.pdf --style zebornito
-
-See LICENSE.txt in this directory for attribution and fallback license details.
 EOF
 }
 
@@ -360,107 +308,6 @@ PY
   fi
 fi
 
-# 4. Owner handwriting style pack ('zebornito', included by default; packaged from styles/tinf or styles/zebornito)
-if [[ "$INCLUDE_ZEBORNITO" -eq 1 ]]; then
-  ZEB_SRC=""
-  if [[ -f "$DATA_DIR/styles/tinf/bank.npz" ]]; then
-    ZEB_SRC="$DATA_DIR/styles/tinf"
-  elif [[ -f "$DATA_DIR/styles/zebornito/bank.npz" ]]; then
-    ZEB_SRC="$DATA_DIR/styles/zebornito"
-  fi
-  if [[ -n "$ZEB_SRC" ]]; then
-    ARCHIVE="$OUT_DIR/deepcursive-style-zebornito.tar.gz"
-    if [[ "$DRY_RUN" -eq 1 ]]; then
-      echo "  [would build] $ARCHIVE (from $ZEB_SRC -> styles/zebornito)"
-    else
-      STAGE_Z="$STAGING/zebornito"
-      DST_Z="$STAGE_Z/styles/zebornito"
-      mkdir -p "$DST_Z"
-
-      # Copy only runtime files read by rendering (excludes report.json and variants.json):
-      #   - bank.npz (symbols.py / styles.py)
-      #   - meta.json (styles.py / mcp_tools.py)
-      #   - text_style.json, ref_lines.jsonl, ref_primary.npy, diacritics.json (textmodel/style_store.py / scrawler_glyphs.py)
-      cp "$ZEB_SRC/bank.npz" "$DST_Z/bank.npz"
-      for bin_name in ref_primary.npy diacritics.json; do
-        if [[ -f "$ZEB_SRC/$bin_name" ]]; then
-          cp "$ZEB_SRC/$bin_name" "$DST_Z/$bin_name"
-        fi
-      done
-
-      # Sanitize metadata files and rename style internally to 'zebornito' without touching source data/.
-      "$PYTHON_BIN" - "$ZEB_SRC" "$DST_Z" <<'PY'
-import json, pathlib, sys
-
-src_dir = pathlib.Path(sys.argv[1])
-dst_dir = pathlib.Path(sys.argv[2])
-
-def clean_value(val):
-    if isinstance(val, dict):
-        return {k: clean_value(v) for k, v in val.items()}
-    if isinstance(val, list):
-        return [clean_value(v) for v in val]
-    if isinstance(val, str):
-        if "/Users/" in val or val.startswith(("/home/", "/private/", "/var/")):
-            return pathlib.PurePosixPath(val).name
-        return val
-    return val
-
-# 1. meta.json
-meta_src = src_dir / "meta.json"
-if meta_src.is_file():
-    meta = clean_value(json.loads(meta_src.read_text(encoding="utf-8")))
-    meta["name"] = "zebornito"
-    meta.setdefault("description", "rukopis autora (zebornito)")
-    meta["license"] = (
-        "Author's personal handwriting with transcriptions ('zebornito'); "
-        "shared with the author's explicit permission (not derived from MathWriting)"
-    )
-    (dst_dir / "meta.json").write_text(
-        json.dumps(meta, indent=2, ensure_ascii=False) + "\n",
-        encoding="utf-8",
-    )
-
-# 2. text_style.json
-ts_src = src_dir / "text_style.json"
-if ts_src.is_file():
-    ts = clean_value(json.loads(ts_src.read_text(encoding="utf-8")))
-    ts["name"] = "zebornito"
-    ts["sources"] = ["zebornito"]
-    if isinstance(ts.get("checkpoint"), str) and ("/" in ts["checkpoint"] or "\\" in ts["checkpoint"]):
-        ts["checkpoint"] = None
-    (dst_dir / "text_style.json").write_text(
-        json.dumps(ts, indent=2, ensure_ascii=False) + "\n",
-        encoding="utf-8",
-    )
-
-# 3. ref_lines.jsonl (transcriptions and strokes are kept per author permission; paths & style name cleaned)
-rl_src = src_dir / "ref_lines.jsonl"
-if rl_src.is_file():
-    out_lines = []
-    for raw in rl_src.read_text(encoding="utf-8").splitlines():
-        raw = raw.strip()
-        if not raw:
-            continue
-        rec = clean_value(json.loads(raw))
-        src_val = str(rec.get("source", ""))
-        if src_val in ("", "tinf") or "/" in src_val or "\\" in src_val:
-            rec["source"] = "zebornito"
-        out_lines.append(json.dumps(rec, ensure_ascii=False))
-    (dst_dir / "ref_lines.jsonl").write_text("\n".join(out_lines) + "\n", encoding="utf-8")
-PY
-
-      write_zebornito_license "$DST_Z/LICENSE.txt"
-      write_zebornito_readme "$DST_Z/README.txt"
-      verify_no_local_paths "$STAGE_Z"
-      create_tarball "$STAGE_Z" "styles/zebornito" "$ARCHIVE"
-    fi
-    BUILT_ARCHIVES+=("$ARCHIVE")
-  else
-    echo "note: skipping owner style 'zebornito' ($DATA_DIR/styles/{tinf,zebornito}/bank.npz not found)"
-  fi
-fi
-
 SUMS_FILE="$OUT_DIR/SHA256SUMS.txt"
 if [[ "$DRY_RUN" -eq 1 ]]; then
   echo "  [would write] $SUMS_FILE"
@@ -489,7 +336,7 @@ printf 'gh release create %s \\\n' "$RELEASE_TAG"
 printf '  --repo %s \\\n' "$RELEASE_REPO"
 printf '  --prerelease \\\n'
 printf '  --title "%s" \\\n' "$RELEASE_TAG"
-printf '  --notes "Pre-release assets for DeepCursive (%s). Formula models and generic symbols are derived from Google MathWriting (CC BY-NC-SA 4.0, non-commercial only). Style zebornito is the author'\''s personal handwriting with transcriptions, shared with the author'\''s explicit permission. Scrawler-open is NOT redistributed here and is downloaded from upstream by scripts/setup.sh --with-scrawler." \\\n' "$RELEASE_TAG"
+printf '  --notes "Pre-release assets for DeepCursive (%s). Formula models and generic symbols are derived from Google MathWriting (CC BY-NC-SA 4.0, non-commercial only). Scrawler-open is NOT redistributed here and is downloaded from upstream by scripts/setup.sh --with-scrawler." \\\n' "$RELEASE_TAG"
 for archive in "${BUILT_ARCHIVES[@]}"; do
   rel="${archive#"$REPO_ROOT/"}"
   printf '  %s \\\n' "$rel"

@@ -10,16 +10,12 @@ import stat
 import subprocess
 import sys
 import tarfile
-import zipfile
 
 import pytest
 
 from deepcursive.models_download import ASSETS, CHECKSUMS_FILENAME, sha256_file
-from deepcursive.paths import REPO_ROOT, data_dir
-from deepcursive.render import parse, render_document
-from deepcursive.styles import load_style
+from deepcursive.paths import REPO_ROOT
 from deepcursive.symbols import SymbolBank
-from deepcursive.textmodel import load_text_style
 
 SETUP_SH = REPO_ROOT / "scripts" / "setup.sh"
 SETUP_PS1 = REPO_ROOT / "scripts" / "setup.ps1"
@@ -108,14 +104,6 @@ def _build_tiny_release(release_dir: Path, synthetic_bank: SymbolBank) -> dict[s
                 "styles/generic/LICENSE.txt": b"CC BY-NC-SA 4.0\n",
             },
         ),
-        ASSETS["zebornito"].filename: _make_tar(
-            release_dir / ASSETS["zebornito"].filename,
-            {
-                "styles/zebornito/bank.npz": bank_bytes,
-                "styles/zebornito/meta.json": b'{"version": 2, "kind": "personal", "name": "zebornito"}\n',
-                "styles/zebornito/LICENSE.txt": b"Author permission\n",
-            },
-        ),
     }
     (release_dir / CHECKSUMS_FILENAME).write_text(
         "".join(f"{d}  {name}\n" for name, d in sums.items()),
@@ -130,7 +118,7 @@ def test_setup_sh_help():
     assert proc.returncode == 0, proc.stderr
     assert "--with-model" in proc.stdout
     assert "--with-scrawler" in proc.stdout
-    assert "--no-zebornito" in proc.stdout
+    assert "zebornito" not in proc.stdout
     assert "--from-mathwriting" in proc.stdout
     assert "--dry-run" in proc.stdout
     assert "--data-dir" in proc.stdout
@@ -151,11 +139,8 @@ def test_setup_sh_dry_run_basic_and_full_touch_nothing(tmp_path: Path):
     assert not empty_data.exists()
     assert "DRY RUN" in proc.stdout
     assert "CC BY-NC-SA 4.0" in proc.stdout
-    assert "zebornito" in proc.stdout
-
-    proc_no_zeb = _run_bash(SETUP_SH, "--dry-run", "--no-zebornito", "--data-dir", str(empty_data))
-    assert proc_no_zeb.returncode == 0, proc_no_zeb.stderr
-    assert "skipped (--no-zebornito)" in proc_no_zeb.stdout
+    # The owner's personal style pack is no longer distributed.
+    assert "zebornito" not in proc.stdout
 
     proc_all = _run_bash(
         SETUP_SH,
@@ -169,7 +154,7 @@ def test_setup_sh_dry_run_basic_and_full_touch_nothing(tmp_path: Path):
     assert not empty_data.exists()
     assert ".venv-eval" in proc_all.stdout
     assert "Scrawler-open" in proc_all.stdout
-    assert "zebornito" in proc_all.stdout
+    assert "zebornito" not in proc_all.stdout
     assert "Apache-2.0" in proc_all.stdout
 
 
@@ -179,9 +164,6 @@ def test_setup_sh_dry_run_respects_existing_data(tmp_path: Path):
     gen_dir = existing_data / "styles" / "generic"
     gen_dir.mkdir(parents=True)
     (gen_dir / "bank.npz").write_bytes(b"placeholder")
-    zeb_dir = existing_data / "styles" / "zebornito"
-    zeb_dir.mkdir(parents=True)
-    (zeb_dir / "bank.npz").write_bytes(b"placeholder")
     sentinel = existing_data / "personal.txt"
     sentinel.write_text("keep", encoding="utf-8")
 
@@ -193,12 +175,12 @@ def test_setup_sh_dry_run_respects_existing_data(tmp_path: Path):
 
 
 @pytest.mark.skipif(shutil.which("bash") is None, reason="bash not available")
-def test_setup_sh_installs_generic_and_zebornito_by_default(tmp_path: Path, synthetic_bank: SymbolBank):
+def test_setup_sh_installs_only_generic_symbols_by_default(tmp_path: Path, synthetic_bank: SymbolBank):
     fake_repo, mw_sentinel = _setup_sandbox_repo(tmp_path)
     release_dir = tmp_path / "release"
     _build_tiny_release(release_dir, synthetic_bank)
 
-    # Default setup installs both generic symbols and zebornito.
+    # Default setup installs the generic symbols and no personal style.
     data_a = tmp_path / "data-default"
     proc = _run_bash(
         fake_repo / "scripts" / "setup.sh",
@@ -209,22 +191,13 @@ def test_setup_sh_installs_generic_and_zebornito_by_default(tmp_path: Path, synt
     )
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert (data_a / "styles" / "generic" / "bank.npz").is_file()
-    assert (data_a / "styles" / "zebornito" / "bank.npz").is_file()
+    assert not (data_a / "styles" / "zebornito").exists()
     assert not mw_sentinel.exists()
 
-    # --no-zebornito installs generic symbols only.
-    data_b = tmp_path / "data-no-zeb"
-    proc_no = _run_bash(
-        fake_repo / "scripts" / "setup.sh",
-        "--no-zebornito",
-        "--data-dir",
-        str(data_b),
-        env={"DEEPCURSIVE_RELEASE_URL": str(release_dir)},
-        cwd=fake_repo,
-    )
-    assert proc_no.returncode == 0, proc_no.stdout + proc_no.stderr
-    assert (data_b / "styles" / "generic" / "bank.npz").is_file()
-    assert not (data_b / "styles" / "zebornito").exists()
+    # The removed --no-zebornito option is now an unknown option.
+    proc_old = _run_bash(fake_repo / "scripts" / "setup.sh", "--no-zebornito", cwd=fake_repo)
+    assert proc_old.returncode == 2
+    assert "unknown option" in proc_old.stderr
 
 
 @pytest.mark.skipif(shutil.which("bash") is None, reason="bash not available")
@@ -272,7 +245,7 @@ def test_make_release_assets_help_and_end_to_end(tmp_path: Path):
     help_proc = _run_bash(RELEASE_SH, "--help")
     assert help_proc.returncode == 0, help_proc.stderr
     assert "--data-dir" in help_proc.stdout
-    assert "--no-zebornito" in help_proc.stdout
+    assert "zebornito" not in help_proc.stdout
     assert "--dry-run" in help_proc.stdout
 
     # Build a synthetic data directory with local styles/tinf (and private paths to sanitize).
@@ -346,7 +319,7 @@ def test_make_release_assets_help_and_end_to_end(tmp_path: Path):
     dry = _run_bash(RELEASE_SH, "--dry-run", "--data-dir", str(fake_data), "--out-dir", str(out_dir))
     assert dry.returncode == 0, dry.stderr
     assert not out_dir.exists()
-    assert "deepcursive-style-zebornito.tar.gz" in dry.stdout
+    assert "zebornito" not in dry.stdout
 
     # Missing Python must fail loudly instead of copying unsanitized meta.json!
     no_py = _run_bash(
@@ -361,19 +334,20 @@ def test_make_release_assets_help_and_end_to_end(tmp_path: Path):
     assert "Python" in no_py.stderr
     assert not (tmp_path / "no-py-out" / "deepcursive-generic-symbols.tar.gz").exists()
 
-    # Real run builds all 4 archives + SHA256SUMS.txt and prints gh release create --prerelease
+    # Real run builds all 3 archives + SHA256SUMS.txt and prints gh release create --prerelease
     run = _run_bash(RELEASE_SH, "--data-dir", str(fake_data), "--out-dir", str(out_dir), "--tag", "v-test")
     assert run.returncode == 0, run.stderr
     assert "gh release create v-test" in run.stdout
     assert "--prerelease" in run.stdout
-    assert "zebornito" in run.stdout
+    assert "zebornito" not in run.stdout
 
     expected = [
         "deepcursive-formula-s-nosynth.tar.gz",
         "deepcursive-formula-m.tar.gz",
         "deepcursive-generic-symbols.tar.gz",
-        "deepcursive-style-zebornito.tar.gz",
     ]
+    # The personal styles/tinf pack present in data/ must never be packaged.
+    assert sorted(p.name for p in out_dir.glob("*.tar.gz")) == sorted(expected)
     for name in expected:
         arc = out_dir / name
         assert arc.is_file()
@@ -388,29 +362,9 @@ def test_make_release_assets_help_and_end_to_end(tmp_path: Path):
                 meta_member = [m for m in members if m.endswith("meta.json")][0]
                 meta_data = json.loads(tar.extractfile(meta_member).read().decode("utf-8"))
                 assert meta_data["source"] == "mathwriting-2024/symbols"
-            if name == "deepcursive-style-zebornito.tar.gz":
-                assert all(m.startswith("styles/zebornito") for m in members)
-                assert not any(m.endswith("report.json") for m in members)
-                assert not any(m.endswith("variants.json") for m in members)
-                assert any(m.endswith("/README.txt") for m in members)
-
-                meta_z = json.loads(tar.extractfile("styles/zebornito/meta.json").read().decode("utf-8"))
-                assert meta_z["name"] == "zebornito"
-
-                ts_z = json.loads(tar.extractfile("styles/zebornito/text_style.json").read().decode("utf-8"))
-                assert ts_z["name"] == "zebornito"
-                assert ts_z["sources"] == ["zebornito"]
-                assert ts_z["primary_text"] == "Primjer prijepisa"
-
-                rl_z = json.loads(
-                    tar.extractfile("styles/zebornito/ref_lines.jsonl").read().decode("utf-8").strip()
-                )
-                assert rl_z["source"] == "zebornito"
-                assert rl_z["text"] == "Primjer prijepisa"
-
-                lic_z = tar.extractfile("styles/zebornito/LICENSE.txt").read().decode("utf-8")
-                assert "transcriptions" in lic_z.lower()
-                assert "permission" in lic_z.lower()
+            for m in tar.getmembers():
+                if m.isfile():
+                    assert b"tinf-bank" not in tar.extractfile(m).read(), f"personal style leaked into {name}"
 
     # Original data/ was not modified
     assert json.loads((fake_data / "styles" / "generic" / "meta.json").read_text(encoding="utf-8")) == orig_meta
@@ -420,93 +374,12 @@ def test_make_release_assets_help_and_end_to_end(tmp_path: Path):
         assert name in sums
 
 
-@pytest.mark.data
-@pytest.mark.skipif(shutil.which("bash") is None, reason="bash not available")
-def test_packaged_zebornito_matches_tinf_pdf_and_has_no_local_paths(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-):
-    real_data = data_dir()
-    real_tinf = real_data / "styles" / "tinf"
-    real_generic = real_data / "styles" / "generic"
-    if not (real_tinf / "bank.npz").is_file() or not (real_generic / "bank.npz").is_file():
-        pytest.skip("real styles/tinf or styles/generic not available under $DEEPCURSIVE_DATA")
-
-    # Stage a lightweight source data dir referencing real styles/tinf & styles/generic (read-only)
-    # and a tiny stub checkpoint so make_release_assets.sh runs fast without copying 100 MB weights.
-    src_data = tmp_path / "src-data"
-    (src_data / "runs" / "abl-s-nosynth").mkdir(parents=True)
-    (src_data / "runs" / "abl-s-nosynth" / "last.pt").write_bytes(b"stub")
-    (src_data / "runs" / "abl-s-nosynth" / "config.json").write_text('{"preset": "s"}\n', encoding="utf-8")
-    (src_data / "styles").mkdir(parents=True)
-    os.symlink(real_tinf, src_data / "styles" / "tinf")
-    os.symlink(real_generic, src_data / "styles" / "generic")
-
-    out_rel = tmp_path / "release"
-    proc = _run_bash(
-        RELEASE_SH,
-        "--no-m",
-        "--data-dir",
-        str(src_data),
-        "--out-dir",
-        str(out_rel),
-    )
-    assert proc.returncode == 0, proc.stdout + proc.stderr
-
-    zeb_arc = out_rel / "deepcursive-style-zebornito.tar.gz"
-    gen_arc = out_rel / "deepcursive-generic-symbols.tar.gz"
-    assert zeb_arc.is_file()
-    assert gen_arc.is_file()
-
-    # Verify zero /Users/ paths anywhere inside both style archives (including inside bank.npz).
-    for arc in (zeb_arc, gen_arc):
-        with tarfile.open(arc, "r:gz") as tar:
-            for member in tar.getmembers():
-                if not member.isfile():
-                    continue
-                raw = tar.extractfile(member).read()
-                if member.name.endswith(".npz"):
-                    import io
-
-                    with zipfile.ZipFile(io.BytesIO(raw), "r") as zf:
-                        for zname in zf.namelist():
-                            zraw = zf.read(zname)
-                            assert b"/Users/" not in zraw, f"/Users/ in {arc.name}:{member.name}:{zname}"
-                            assert "/Users/".encode("utf-32le") not in zraw
-                            assert "/Users/".encode("utf-32be") not in zraw
-                elif member.name.endswith((".json", ".jsonl", ".txt")):
-                    assert b"/Users/" not in raw, f"/Users/ in {arc.name}:{member.name}"
-
-    # Render a small document with original 'tinf' first.
-    sample_md = "# Teorija informacije\n\nEntropija: č ć š ž đ i $H(X) = -\\sum_{i=1}^n p_i \\log_2 p_i$.\n"
-    doc = parse(sample_md, "markdown")
-
-    writer_tinf = load_style("tinf", seed=7)
-    res_tinf = render_document(doc, seed=7, writer=writer_tinf)
-
-    # Unpack packaged zebornito + generic into a clean isolated DEEPCURSIVE_DATA directory.
-    unpacked_data = tmp_path / "unpacked-data"
-    unpacked_data.mkdir()
-    for arc in (gen_arc, zeb_arc):
-        with tarfile.open(arc, "r:gz") as tar:
-            tar.extractall(unpacked_data, filter="data")
-
-    monkeypatch.setenv("DEEPCURSIVE_DATA", str(unpacked_data))
-    ts = load_text_style("zebornito")
-    assert ts.name == "zebornito"
-    assert len(ts.ref_lines) >= 1
-    assert (unpacked_data / "styles" / "zebornito" / "ref_primary.npy").is_file()
-
-    writer_zeb = load_style("zebornito", seed=7)
-    res_zeb = render_document(doc, seed=7, writer=writer_zeb)
-
-    assert res_zeb.pdf == res_tinf.pdf
-
-
 def test_setup_ps1_and_issue_template_exist():
     assert SETUP_PS1.is_file()
     ps_text = SETUP_PS1.read_text(encoding="utf-8")
-    for token in ("-WithModel", "-WithScrawler", "-NoZebornito", "-FromMathwriting", "-DryRun", "CC BY-NC-SA 4.0", "NOT been"):
+    for token in ("-WithModel", "-WithScrawler", "-FromMathwriting", "-DryRun", "CC BY-NC-SA 4.0", "NOT been"):
         assert token in ps_text
+    assert "zebornito" not in ps_text.lower()
 
     assert ISSUE_TEMPLATE.is_file()
     tpl_text = ISSUE_TEMPLATE.read_text(encoding="utf-8")

@@ -2,10 +2,9 @@
 # Idempotent setup script for DeepCursive (macOS and Linux, no sudo).
 #
 # Creates .venv, installs deepcursive in editable mode, and prepares data:
-#   - basic (default): generic handwritten symbol bank (~1.1 MB) + owner style
-#     pack 'zebornito' (~0.5 MB) from Hugging Face (mbanban/deepcursive-assets) or
-#     $DEEPCURSIVE_RELEASE_URL (disable 'zebornito' with --no-zebornito;
-#     build generic symbols from public MathWriting ~2.9 GB only with explicit
+#   - basic (default): generic handwritten symbol bank (~1.1 MB) from Hugging
+#     Face (mbanban/deepcursive-assets) or $DEEPCURSIVE_RELEASE_URL (build
+#     generic symbols from public MathWriting ~2.9 GB only with explicit
 #     --from-mathwriting or interactive confirmation)
 #   - --with-model:    formula model weights + isolated .venv-eval judge env
 #   - --with-scrawler: Levos06/Scrawler-open clone + bilingual weights + optional MathJax npm ci
@@ -24,7 +23,6 @@ EVAL_PYTHON_OVERRIDE=""
 WITH_MODEL=0
 MODEL_NAME="m-nosynth"
 WITH_SCRAWLER=0
-INCLUDE_ZEBORNITO=1
 WITH_REMARKABLE=0
 WITH_MCP=0
 FROM_MATHWRITING=0
@@ -41,11 +39,9 @@ and never deletes existing files in data/.
 
 Options:
   (no flags)              Basic setup: .venv + editable install + generic symbol bank
-                          (~1.1 MB) + owner handwriting style 'zebornito' (~0.5 MB)
-                          downloaded from Hugging Face (stops with the
+                          (~1.1 MB) downloaded from Hugging Face (stops with the
                           real error if unavailable instead of silently downloading
                           2.9 GB MathWriting)
-  --no-zebornito          Skip owner handwriting style pack 'zebornito'
   --with-model            Also install PyTorch, download formula model weights,
                           and create .venv-eval (TexTeller verification judge)
   --model m-nosynth|s-nosynth|m
@@ -94,10 +90,6 @@ while [[ $# -gt 0 ]]; do
       ;;
     --with-scrawler)
       WITH_SCRAWLER=1
-      shift
-      ;;
-    --no-zebornito)
-      INCLUDE_ZEBORNITO=0
       shift
       ;;
     --with-remarkable)
@@ -293,7 +285,7 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-# Step 2: Basic data — generic symbol bank + owner style 'zebornito'
+# Step 2: Basic data — generic symbol bank
 # ---------------------------------------------------------------------------
 GENERIC_BANK="$DATA_DIR/styles/generic/bank.npz"
 EXCERPT_BANK="$DATA_DIR/styles/generic-excerpt/bank.npz"
@@ -401,45 +393,6 @@ else
         record_action "generic symbols: downloaded MathWriting + built ($(size_of "$DATA_DIR/mathwriting-2024"), bank $(size_of "$DATA_DIR/styles/generic"))"
       fi
     fi
-  fi
-fi
-
-# Owner handwriting style pack 'zebornito' (included by default; opt out with --no-zebornito)
-ZEB_BANK="$DATA_DIR/styles/zebornito/bank.npz"
-echo ""
-if [[ "$INCLUDE_ZEBORNITO" -eq 0 ]]; then
-  echo "[style] Owner handwriting style 'zebornito': skipped (--no-zebornito)"
-elif [[ "$FROM_MATHWRITING" -eq 1 || "$MATHWRITING_EXCERPT" -eq 1 || "$USED_MATHWRITING_FALLBACK" -eq 1 ]]; then
-  echo "[style] Owner handwriting style 'zebornito': skipped (MathWriting-only mode)"
-  WARNINGS+=("Skipped style 'zebornito' because MathWriting-only mode was used. Run '.venv/bin/deepcursive download-models --with-zebornito' when huggingface.co is reachable.")
-elif [[ "$FORCE" -eq 0 && -f "$ZEB_BANK" ]]; then
-  echo "[style] Owner handwriting style 'zebornito': already present ($ZEB_BANK)"
-  record_action "style 'zebornito': already present ($(size_of "$DATA_DIR/styles/zebornito"))"
-else
-  echo "[style] Owner handwriting style pack 'zebornito'"
-  if [[ "$DRY_RUN" -eq 1 ]]; then
-    echo "  [dry-run] $VENV_DIR/bin/deepcursive download-models --with-zebornito --dest '$DATA_DIR'"
-    record_action "style 'zebornito': would download (~0.5 MB)"
-  else
-    ZEB_ARGS=(download-models --with-zebornito --dest "$DATA_DIR")
-    if [[ "$FORCE" -eq 1 ]]; then
-      ZEB_ARGS+=(--force)
-    fi
-    ZEB_ERR_FILE="$(mktemp "${TMPDIR:-/tmp}/deepcursive-zeb-err.XXXXXX")"
-    ZEB_RC=0
-    "$VENV_DIR/bin/deepcursive" "${ZEB_ARGS[@]}" 2>"$ZEB_ERR_FILE" || ZEB_RC=$?
-    ZEB_ERR="$(cat "$ZEB_ERR_FILE")"
-    rm -f "$ZEB_ERR_FILE"
-    if [[ -n "$ZEB_ERR" ]]; then
-      printf '%s\n' "$ZEB_ERR" >&2
-    fi
-    if [[ "$ZEB_RC" -ne 0 ]]; then
-      echo "" >&2
-      echo "error: failed to download owner handwriting style 'zebornito' (exit code $ZEB_RC)." >&2
-      echo "Fix the error above (or pass --no-zebornito to skip style 'zebornito')." >&2
-      exit "$ZEB_RC"
-    fi
-    record_action "style 'zebornito': ready ($(size_of "$DATA_DIR/styles/zebornito"))"
   fi
 fi
 
@@ -574,7 +527,6 @@ if [[ "$DRY_RUN" -eq 0 ]]; then
   [[ -d "$EVAL_VENV_DIR" ]] && printf "  %-36s %s\n" ".venv-eval" "$(size_of "$EVAL_VENV_DIR")"
   [[ -d "$DATA_DIR/styles/generic" ]] && printf "  %-36s %s\n" "data/styles/generic" "$(size_of "$DATA_DIR/styles/generic")"
   [[ -d "$DATA_DIR/styles/generic-excerpt" ]] && printf "  %-36s %s\n" "data/styles/generic-excerpt" "$(size_of "$DATA_DIR/styles/generic-excerpt")"
-  [[ -d "$DATA_DIR/styles/zebornito" ]] && printf "  %-36s %s\n" "data/styles/zebornito" "$(size_of "$DATA_DIR/styles/zebornito")"
   [[ -d "$DATA_DIR/mathwriting-2024" ]] && printf "  %-36s %s\n" "data/mathwriting-2024" "$(size_of "$DATA_DIR/mathwriting-2024")"
   [[ -d "$DATA_DIR/models/formula-m-nosynth" ]] && printf "  %-36s %s\n" "data/models/formula-m-nosynth" "$(size_of "$DATA_DIR/models/formula-m-nosynth")"
   [[ -d "$DATA_DIR/runs/abl-s-nosynth" ]] && printf "  %-36s %s\n" "data/runs/abl-s-nosynth" "$(size_of "$DATA_DIR/runs/abl-s-nosynth")"
@@ -594,9 +546,6 @@ echo ""
 echo "Licenses:"
 echo "  - DeepCursive code:                MIT License (LICENSE)"
 echo "  - MathWriting & generic symbols:   CC BY-NC-SA 4.0 (non-commercial only; Google MathWriting)"
-if [[ "$INCLUDE_ZEBORNITO" -eq 1 && "$FROM_MATHWRITING" -eq 0 && "$MATHWRITING_EXCERPT" -eq 0 && "$USED_MATHWRITING_FALLBACK" -eq 0 ]]; then
-  echo "  - Style 'zebornito':               Author's personal handwriting with transcriptions, shared with permission"
-fi
 if [[ "$WITH_MODEL" -eq 1 ]]; then
   echo "  - Formula model weights:           CC BY-NC-SA 4.0 (non-commercial only; trained on MathWriting)"
   echo "  - TexTeller judge (.venv-eval):    Apache-2.0 (downloaded from Hugging Face on first use)"
@@ -608,9 +557,6 @@ fi
 echo ""
 echo "Next command to render a sample PDF:"
 echo "  .venv/bin/deepcursive render examples/primjer.md -o outputs/primjer.pdf --verbose"
-if [[ "$INCLUDE_ZEBORNITO" -eq 1 && "$FROM_MATHWRITING" -eq 0 && "$MATHWRITING_EXCERPT" -eq 0 && "$USED_MATHWRITING_FALLBACK" -eq 0 ]]; then
-  echo "  .venv/bin/deepcursive render examples/primjer.md -o outputs/primjer-zebornito.pdf --style zebornito --verbose"
-fi
 if [[ "$WITH_MCP" -eq 1 ]]; then
   echo ""
   echo "Connect with Claude (MCP):"
